@@ -1,0 +1,245 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+
+import 'models.dart';
+
+class ApiException implements Exception {
+  final int statusCode;
+  final String message;
+  ApiException(this.statusCode, this.message);
+
+  @override
+  String toString() => 'ApiException($statusCode): $message';
+}
+
+class CheckTrackResult {
+  final bool exists;
+  final Track? track;
+  CheckTrackResult({required this.exists, this.track});
+}
+
+class ApiClient {
+  String baseUrl;
+  String? token;
+  String? username;
+
+  ApiClient({this.baseUrl = 'http://localhost:8080', this.token, this.username});
+
+  Map<String, String> get _headers => {
+        'Content-Type': 'application/json',
+        if (token != null && token!.isNotEmpty) 'Authorization': 'Bearer $token',
+      };
+
+  Uri _uri(String path, [Map<String, String>? query]) {
+    final cleanBase = baseUrl.replaceAll(RegExp(r'/+$'), '');
+    return Uri.parse('$cleanBase$path').replace(queryParameters: query);
+  }
+
+  Future<Map<String, dynamic>> health() async {
+    final resp = await http.get(_uri('/api/health'));
+    return _decode(resp);
+  }
+
+  Future<String> login(String username, String password) async {
+    final resp = await http.post(
+      _uri('/api/auth/login'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'username': username, 'password': password}),
+    );
+    final data = _decode(resp);
+    token = data['token'] as String;
+    this.username = data['username'] as String;
+    return token!;
+  }
+
+  Future<CheckTrackResult> checkTrack(String sha256Hex, String filename) async {
+    final resp = await http.post(
+      _uri('/api/tracks/check'),
+      headers: _headers,
+      body: jsonEncode({'sha256': sha256Hex, 'original_filename': filename}),
+    );
+    final data = _decode(resp);
+    final exists = data['exists'] as bool? ?? false;
+    return CheckTrackResult(
+      exists: exists,
+      track: exists && data['track'] != null
+          ? Track.fromJson(data['track'] as Map<String, dynamic>)
+          : null,
+    );
+  }
+
+  Future<String> computeFileSha256(File file) async {
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString();
+  }
+
+  Future<Track> uploadFile(File file, {void Function(double progress)? onProgress}) async {
+    final totalBytes = await file.length();
+    final req = http.StreamedRequest('POST', _uri('/api/tracks/upload'));
+    if (token != null && token!.isNotEmpty) {
+      req.headers['Authorization'] = 'Bearer $token';
+    }
+    req.headers['X-Filename'] = p.basename(file.path);
+    req.contentLength = totalBytes;
+
+    var sent = 0;
+    file.openRead().listen(
+      (chunk) {
+        sent += chunk.length;
+        req.sink.add(chunk);
+        if (totalBytes > 0 && onProgress != null) {
+          onProgress((sent / totalBytes).clamp(0.0, 1.0));
+        }
+      },
+      onDone: () => req.sink.close(),
+      onError: (e) => req.sink.addError(e),
+    );
+
+    final streamedResp = await req.send();
+    final resp = await http.Response.fromStream(streamedResp);
+    final data = _decode(resp);
+    return Track.fromJson(data['track'] as Map<String, dynamic>);
+  }
+
+  Future<List<Track>> listTracks({String sort = 'uploaded_at', String order = 'desc', String? uploadedBy}) async {
+    final q = <String, String>{'sort': sort, 'order': order};
+    if (uploadedBy != null && uploadedBy.isNotEmpty) q['uploaded_by'] = uploadedBy;
+    final resp = await http.get(_uri('/api/tracks', q), headers: _headers);
+    final data = _decode(resp);
+    return (data['tracks'] as List<dynamic>? ?? const [])
+        .map((e) => Track.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<ArtistSummary>> listArtists() async {
+    final resp = await http.get(_uri('/api/artists'), headers: _headers);
+    final data = _decode(resp);
+    return (data['artists'] as List<dynamic>? ?? const [])
+        .map((e) => ArtistSummary.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<AlbumSummary>> listAlbums({String? artist}) async {
+    final q = artist != null && artist.isNotEmpty ? {'artist': artist} : null;
+    final resp = await http.get(_uri('/api/albums', q), headers: _headers);
+    final data = _decode(resp);
+    return (data['albums'] as List<dynamic>? ?? const [])
+        .map((e) => AlbumSummary.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<SearchResult> search({String q = '', String? artist, String? album, String? uploadedBy}) async {
+    final params = <String, String>{};
+    if (q.isNotEmpty) params['q'] = q;
+    if (artist != null && artist.isNotEmpty) params['artist'] = artist;
+    if (album != null && album.isNotEmpty) params['album'] = album;
+    if (uploadedBy != null && uploadedBy.isNotEmpty) params['uploaded_by'] = uploadedBy;
+    final resp = await http.get(_uri('/api/search', params), headers: _headers);
+    return SearchResult.fromJson(_decode(resp));
+  }
+
+  Future<List<PlaylistSummary>> listPlaylists({String q = ''}) async {
+    final params = q.isNotEmpty ? {'q': q} : null;
+    final resp = await http.get(_uri('/api/playlists', params), headers: _headers);
+    final data = _decode(resp);
+    return (data['playlists'] as List<dynamic>? ?? const [])
+        .map((e) => PlaylistSummary.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<PlaylistDetail> createPlaylist(String name, List<String> trackSha256s) async {
+    final resp = await http.post(
+      _uri('/api/playlists'),
+      headers: _headers,
+      body: jsonEncode({'name': name, 'track_sha256s': trackSha256s}),
+    );
+    return PlaylistDetail.fromJson(_decode(resp));
+  }
+
+  Future<PlaylistDetail> getPlaylist(String id) async {
+    final resp = await http.get(_uri('/api/playlists/$id'), headers: _headers);
+    return PlaylistDetail.fromJson(_decode(resp));
+  }
+
+  Future<PlaylistDetail> updatePlaylist(String id, {String? name, List<String>? trackSha256s}) async {
+    final resp = await http.put(
+      _uri('/api/playlists/$id'),
+      headers: _headers,
+      body: jsonEncode({
+        if (name != null) 'name': name,
+        if (trackSha256s != null) 'track_sha256s': trackSha256s,
+      }),
+    );
+    return PlaylistDetail.fromJson(_decode(resp));
+  }
+
+  Future<void> deletePlaylist(String id) async {
+    final resp = await http.delete(_uri('/api/playlists/$id'), headers: _headers);
+    _decode(resp);
+  }
+
+  Future<PlayerState> playPlaylist(String id, {bool replaceQueue = true}) async {
+    final resp = await http.post(
+      _uri('/api/playlists/$id/play'),
+      headers: _headers,
+      body: jsonEncode({'replace_queue': replaceQueue}),
+    );
+    return PlayerState.fromJson(_decode(resp));
+  }
+
+  Future<PlayerState> playTrack(String sha256) async {
+    final resp = await http.post(
+      _uri('/api/player/play'),
+      headers: _headers,
+      body: jsonEncode({'sha256': sha256}),
+    );
+    return PlayerState.fromJson(_decode(resp));
+  }
+
+  Future<PlayerState> pause() async => _playerAction('/api/player/pause');
+  Future<PlayerState> resume() async => _playerAction('/api/player/resume');
+  Future<PlayerState> stop() async => _playerAction('/api/player/stop');
+  Future<PlayerState> next() async => _playerAction('/api/player/next');
+  Future<PlayerState> previous() async => _playerAction('/api/player/previous');
+
+  Future<PlayerState> seek(int positionMs) async =>
+      _playerAction('/api/player/seek', {'position_ms': positionMs});
+
+  Future<PlayerState> setVolume(double volume) async =>
+      _playerAction('/api/player/volume', {'volume': volume});
+
+  Future<PlayerState> setMode({bool? shuffle, String? repeat}) async =>
+      _playerAction('/api/player/mode', {
+        if (shuffle != null) 'shuffle': shuffle,
+        if (repeat != null) 'repeat': repeat,
+      });
+
+  Future<PlayerState> queueAction(String action, {String? sha256, int? index}) async =>
+      _playerAction('/api/player/queue', {
+        'action': action,
+        if (sha256 != null) 'sha256': sha256,
+        if (index != null) 'index': index,
+      });
+
+  Future<PlayerState> _playerAction(String path, [Map<String, dynamic>? body]) async {
+    final resp = await http.post(
+      _uri(path),
+      headers: _headers,
+      body: body != null ? jsonEncode(body) : null,
+    );
+    return PlayerState.fromJson(_decode(resp));
+  }
+
+  Map<String, dynamic> _decode(http.Response resp) {
+    final decoded = resp.body.isNotEmpty ? jsonDecode(resp.body) : <String, dynamic>{};
+    if (resp.statusCode >= 400) {
+      final msg = decoded is Map<String, dynamic> ? (decoded['error']?.toString() ?? resp.body) : resp.body;
+      throw ApiException(resp.statusCode, msg);
+    }
+    return decoded as Map<String, dynamic>;
+  }
+}

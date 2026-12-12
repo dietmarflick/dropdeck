@@ -1,0 +1,147 @@
+package ws
+
+import (
+	"context"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/dropdeck/backend/internal/player"
+)
+
+type Envelope struct {
+	Type string `json:"type"`
+	Data any    `json:"data"`
+}
+
+// Hub manages WebSocket clients and broadcasts real-time playback and library events.
+type Hub struct {
+	player player.Player
+
+	mu      sync.Mutex
+	clients map[*client]struct{}
+
+	stopCh chan struct{}
+}
+
+type client struct {
+	conn *websocket.Conn
+	send chan Envelope
+}
+
+func NewHub(p player.Player) *Hub {
+	h := &Hub{
+		player:  p,
+		clients: make(map[*client]struct{}),
+		stopCh:  make(chan struct{}),
+	}
+	go h.run()
+	return h
+}
+
+func (h *Hub) run() {
+	sub, unsub := h.player.Subscribe()
+	defer unsub()
+
+	for {
+		select {
+		case <-h.stopCh:
+			return
+		case st, ok := <-sub:
+			if !ok {
+				return
+			}
+			h.broadcast(Envelope{Type: "player_state", Data: st})
+		}
+	}
+}
+
+func (h *Hub) Close() {
+	close(h.stopCh)
+}
+
+func (h *Hub) BroadcastLibraryUpdated(sha256 string) {
+	h.broadcast(Envelope{
+		Type: "library_updated",
+		Data: map[string]string{"sha256": sha256},
+	})
+}
+
+func (h *Hub) BroadcastError(msg string) {
+	h.broadcast(Envelope{
+		Type: "error",
+		Data: map[string]string{"message": msg},
+	})
+}
+
+func (h *Hub) broadcast(env Envelope) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.clients {
+		select {
+		case c.send <- env:
+		default:
+		}
+	}
+}
+
+// ServeHTTP upgrades an HTTP request to a WebSocket connection.
+func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+
+	c := &client{
+		conn: conn,
+		send: make(chan Envelope, 32),
+	}
+
+	h.mu.Lock()
+	h.clients[c] = struct{}{}
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		delete(h.clients, c)
+		h.mu.Unlock()
+		close(c.send)
+	}()
+
+	// Send initial snapshot immediately
+	c.send <- Envelope{Type: "player_state", Data: h.player.State()}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	go func() {
+		defer cancel()
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case env, ok := <-c.send:
+			if !ok {
+				return
+			}
+			writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
+			err := wsjson.Write(writeCtx, conn, env)
+			writeCancel()
+			if err != nil {
+				return
+			}
+		}
+	}
+}

@@ -1,0 +1,33 @@
+# Runtime data & local state
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Go
+backend/bin/
+backend/dist/
+*.exe
+*.test
+*.out
+coverage.out
+
+# Flutter / Dart
+client/.dart_tool/
+client/.packages
+client/build/
+client/.flutter-plugins
+client/.flutter-plugins-dependencies
+client/ios/Flutter/ephemeral/
+client/macos/Flutter/ephemeral/
+client/linux/flutter/ephemeral/
+client/windows/flutter/ephemeral/
+client/.metadata

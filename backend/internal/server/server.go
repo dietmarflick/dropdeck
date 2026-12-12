@@ -1,0 +1,588 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/dropdeck/backend/internal/auth"
+	"github.com/dropdeck/backend/internal/db"
+	"github.com/dropdeck/backend/internal/library"
+	"github.com/dropdeck/backend/internal/player"
+	"github.com/dropdeck/backend/internal/playlist"
+	"github.com/dropdeck/backend/internal/ws"
+)
+
+// Server wires all REST and WebSocket handlers.
+type Server struct {
+	store     *db.Store
+	auth      *auth.Service
+	library   *library.Service
+	playlists *playlist.Service
+	player    player.Player
+	hub       *ws.Hub
+	audioMode string
+}
+
+func New(
+	store *db.Store,
+	authSvc *auth.Service,
+	libSvc *library.Service,
+	plSvc *playlist.Service,
+	p player.Player,
+	hub *ws.Hub,
+	audioMode string,
+) *Server {
+	return &Server{
+		store:     store,
+		auth:      authSvc,
+		library:   libSvc,
+		playlists: plSvc,
+		player:    p,
+		hub:       hub,
+		audioMode: audioMode,
+	}
+}
+
+// Handler returns the root http.Handler with routing and CORS middleware.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Public routes
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+
+	// Protected routes
+	protected := http.NewServeMux()
+	protected.HandleFunc("POST /api/auth/password", s.handleSetPassword)
+
+	protected.HandleFunc("POST /api/tracks/check", s.handleCheckTrack)
+	protected.HandleFunc("POST /api/tracks/upload", s.handleUploadTrack)
+	protected.HandleFunc("GET /api/tracks", s.handleListTracks)
+	protected.HandleFunc("GET /api/artists", s.handleListArtists)
+	protected.HandleFunc("GET /api/albums", s.handleListAlbums)
+	protected.HandleFunc("GET /api/search", s.handleSearch)
+
+	protected.HandleFunc("GET /api/playlists", s.handleListPlaylists)
+	protected.HandleFunc("POST /api/playlists", s.handleCreatePlaylist)
+	protected.HandleFunc("GET /api/playlists/{id}", s.handleGetPlaylist)
+	protected.HandleFunc("PUT /api/playlists/{id}", s.handleUpdatePlaylist)
+	protected.HandleFunc("DELETE /api/playlists/{id}", s.handleDeletePlaylist)
+	protected.HandleFunc("POST /api/playlists/{id}/play", s.handlePlayPlaylist)
+
+	protected.HandleFunc("GET /api/player/state", s.handlePlayerState)
+	protected.HandleFunc("POST /api/player/play", s.handlePlayerPlay)
+	protected.HandleFunc("POST /api/player/pause", s.handlePlayerPause)
+	protected.HandleFunc("POST /api/player/resume", s.handlePlayerResume)
+	protected.HandleFunc("POST /api/player/stop", s.handlePlayerStop)
+	protected.HandleFunc("POST /api/player/next", s.handlePlayerNext)
+	protected.HandleFunc("POST /api/player/previous", s.handlePlayerPrevious)
+	protected.HandleFunc("POST /api/player/seek", s.handlePlayerSeek)
+	protected.HandleFunc("POST /api/player/volume", s.handlePlayerVolume)
+	protected.HandleFunc("POST /api/player/mode", s.handlePlayerMode)
+	protected.HandleFunc("POST /api/player/queue", s.handlePlayerQueue)
+
+	protected.Handle("GET /api/ws", s.hub)
+
+	mux.Handle("/api/", s.auth.Middleware(protected))
+	return corsMiddleware(mux)
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Filename")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"audio_mode": s.audioMode,
+	})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	token, user, err := s.auth.LoginOrRegister(r.Context(), req.Username, req.Password)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			status = http.StatusUnauthorized
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":        token,
+		"username":     user.Username,
+		"has_password": user.HasPassword,
+	})
+}
+
+func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.auth.SetPassword(r.Context(), username, req.Password); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "has_password": req.Password != ""})
+}
+
+func (s *Server) handleCheckTrack(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	var req struct {
+		SHA256           string `json:"sha256"`
+		OriginalFilename string `json:"original_filename"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.SHA256) == "" {
+		writeError(w, http.StatusBadRequest, "sha256 is required")
+		return
+	}
+	exists, track, err := s.library.CheckAndClaim(r.Context(), req.SHA256, username)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !exists {
+		writeJSON(w, http.StatusOK, map[string]any{"exists": false})
+		return
+	}
+	s.hub.BroadcastLibraryUpdated(track.SHA256)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"exists": true,
+		"track":  track,
+	})
+}
+
+func (s *Server) handleUploadTrack(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+
+	var (
+		reader   io.Reader
+		filename string
+	)
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(512 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart form")
+			return
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "missing 'file' form field")
+			return
+		}
+		defer file.Close()
+		reader = file
+		filename = header.Filename
+	} else {
+		filename = r.Header.Get("X-Filename")
+		if filename == "" {
+			filename = r.URL.Query().Get("filename")
+		}
+		if filename == "" {
+			writeError(w, http.StatusBadRequest, "X-Filename header or filename query parameter required for raw upload")
+			return
+		}
+		reader = r.Body
+	}
+
+	track, created, err := s.library.SaveUpload(r.Context(), reader, filename, username)
+	if err != nil {
+		if errors.Is(err, library.ErrUnsupportedFormat) {
+			writeError(w, http.StatusUnsupportedMediaType, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	s.hub.BroadcastLibraryUpdated(track.SHA256)
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{
+		"created": created,
+		"track":   track,
+	})
+}
+
+func (s *Server) handleListTracks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+
+	tracks, err := s.store.ListTracks(r.Context(), db.TrackFilter{
+		Sort:       q.Get("sort"),
+		Order:      q.Get("order"),
+		UploadedBy: q.Get("uploaded_by"),
+		Artist:     q.Get("artist"),
+		Album:      q.Get("album"),
+		Limit:      limit,
+		Offset:     offset,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tracks": tracks})
+}
+
+func (s *Server) handleListArtists(w http.ResponseWriter, r *http.Request) {
+	artists, err := s.store.ListArtists(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artists": artists})
+}
+
+func (s *Server) handleListAlbums(w http.ResponseWriter, r *http.Request) {
+	albums, err := s.store.ListAlbums(r.Context(), r.URL.Query().Get("artist"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"albums": albums})
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	q := r.URL.Query()
+	res, err := s.store.Search(
+		r.Context(),
+		username,
+		q.Get("q"),
+		q.Get("artist"),
+		q.Get("album"),
+		q.Get("uploaded_by"),
+	)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListPlaylists(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	pls, err := s.playlists.List(r.Context(), username, r.URL.Query().Get("q"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"playlists": pls})
+}
+
+func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	var req struct {
+		Name         string   `json:"name"`
+		TrackSHA256s []string `json:"track_sha256s"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	pl, err := s.playlists.Create(r.Context(), username, req.Name, req.TrackSHA256s)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, pl)
+}
+
+func (s *Server) handleGetPlaylist(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	id := r.PathValue("id")
+	pl, err := s.playlists.Get(r.Context(), username, id)
+	if errors.Is(err, playlist.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "playlist not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, pl)
+}
+
+func (s *Server) handleUpdatePlaylist(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	id := r.PathValue("id")
+	var req struct {
+		Name         string   `json:"name"`
+		TrackSHA256s []string `json:"track_sha256s"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	pl, err := s.playlists.Update(r.Context(), username, id, req.Name, req.TrackSHA256s)
+	if errors.Is(err, playlist.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "playlist not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, pl)
+}
+
+func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	id := r.PathValue("id")
+	err := s.playlists.Delete(r.Context(), username, id)
+	if errors.Is(err, playlist.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "playlist not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handlePlayPlaylist(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	id := r.PathValue("id")
+	var req struct {
+		ReplaceQueue *bool `json:"replace_queue"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	pl, err := s.playlists.Get(r.Context(), username, id)
+	if errors.Is(err, playlist.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "playlist not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	replace := true
+	if req.ReplaceQueue != nil {
+		replace = *req.ReplaceQueue
+	}
+
+	if replace {
+		if err := s.player.ReplaceQueueAndPlay(pl.Tracks); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	} else {
+		if err := s.player.QueueAdd(pl.Tracks...); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerPlay(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SHA256 string `json:"sha256"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	if strings.TrimSpace(req.SHA256) == "" {
+		if err := s.player.Resume(); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, s.player.State())
+		return
+	}
+
+	track, err := s.store.GetTrack(r.Context(), strings.TrimSpace(req.SHA256))
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "track not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.player.PlayTrack(track); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerPause(w http.ResponseWriter, r *http.Request) {
+	if err := s.player.Pause(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerResume(w http.ResponseWriter, r *http.Request) {
+	if err := s.player.Resume(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerStop(w http.ResponseWriter, r *http.Request) {
+	if err := s.player.Stop(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerNext(w http.ResponseWriter, r *http.Request) {
+	if err := s.player.Next(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerPrevious(w http.ResponseWriter, r *http.Request) {
+	if err := s.player.Previous(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerSeek(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PositionMs int64 `json:"position_ms"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.player.SeekTo(req.PositionMs); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerVolume(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Volume float64 `json:"volume"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.player.SetVolume(req.Volume); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerMode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Shuffle *bool              `json:"shuffle"`
+		Repeat  *player.RepeatMode `json:"repeat"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.player.SetMode(req.Shuffle, req.Repeat); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handlePlayerQueue(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+		SHA256 string `json:"sha256"`
+		Index  int    `json:"index"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+
+	switch req.Action {
+	case "clear":
+		if err := s.player.QueueClear(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	case "remove":
+		if err := s.player.QueueRemove(req.Index); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	case "add", "play_next":
+		track, err := s.store.GetTrack(r.Context(), strings.TrimSpace(req.SHA256))
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "track not found")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if req.Action == "play_next" {
+			err = s.player.QueuePlayNext(track)
+		} else {
+			err = s.player.QueueAdd(track)
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported queue action")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}

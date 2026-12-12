@@ -1,0 +1,483 @@
+package player
+
+import (
+	"errors"
+	"math/rand"
+	"sync"
+	"time"
+
+	"github.com/dropdeck/backend/internal/db"
+)
+
+var (
+	ErrEmptyQueue   = errors.New("queue is empty")
+	ErrInvalidIndex = errors.New("queue index out of range")
+)
+
+// TrackPathResolver resolves a Track to its local file path on disk.
+type TrackPathResolver func(track db.Track) string
+
+// Manager implements Player using a pluggable AudioBackend.
+type Manager struct {
+	backend     AudioBackend
+	resolvePath TrackPathResolver
+
+	mu         sync.Mutex
+	status     Status
+	queue      []db.Track
+	queueIndex int
+	volume     float64
+	shuffle    bool
+	repeat     RepeatMode
+	durationMs int64
+	playGen    uint64
+
+	subsMu sync.Mutex
+	subs   map[chan State]struct{}
+
+	stopTicker chan struct{}
+	closed     bool
+}
+
+func NewManager(backend AudioBackend, resolvePath TrackPathResolver) *Manager {
+	m := &Manager{
+		backend:     backend,
+		resolvePath: resolvePath,
+		status:      StatusStopped,
+		queue:       []db.Track{},
+		queueIndex:  -1,
+		volume:      0.85,
+		repeat:      RepeatOff,
+		subs:        make(map[chan State]struct{}),
+		stopTicker:  make(chan struct{}),
+	}
+	go m.positionLoop()
+	return m
+}
+
+func (m *Manager) positionLoop() {
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.stopTicker:
+			return
+		case <-ticker.C:
+			m.mu.Lock()
+			playing := m.status == StatusPlaying
+			m.mu.Unlock()
+			if playing {
+				m.notify()
+			}
+		}
+	}
+}
+
+func (m *Manager) State() State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapshotLocked()
+}
+
+func (m *Manager) snapshotLocked() State {
+	qCopy := make([]db.Track, len(m.queue))
+	copy(qCopy, m.queue)
+
+	var current *db.Track
+	var posMs int64
+	durMs := m.durationMs
+	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) {
+		t := m.queue[m.queueIndex]
+		current = &t
+		if m.status != StatusStopped {
+			posMs = m.backend.PositionMs()
+		}
+		if durMs == 0 {
+			durMs = t.DurationMs
+		}
+	}
+
+	return State{
+		Status:       m.status,
+		CurrentTrack: current,
+		PositionMs:   posMs,
+		DurationMs:   durMs,
+		Volume:       m.volume,
+		Shuffle:      m.shuffle,
+		Repeat:       m.repeat,
+		QueueIndex:   m.queueIndex,
+		Queue:        qCopy,
+	}
+}
+
+func (m *Manager) Subscribe() (<-chan State, func()) {
+	ch := make(chan State, 16)
+	m.subsMu.Lock()
+	m.subs[ch] = struct{}{}
+	m.subsMu.Unlock()
+
+	ch <- m.State()
+
+	unsub := func() {
+		m.subsMu.Lock()
+		if _, ok := m.subs[ch]; ok {
+			delete(m.subs, ch)
+			close(ch)
+		}
+		m.subsMu.Unlock()
+	}
+	return ch, unsub
+}
+
+func (m *Manager) notify() {
+	st := m.State()
+	m.subsMu.Lock()
+	defer m.subsMu.Unlock()
+	for ch := range m.subs {
+		select {
+		case ch <- st:
+		default:
+			// Drop oldest if subscriber is slow
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- st:
+			default:
+			}
+		}
+	}
+}
+
+func (m *Manager) PlayTrack(track db.Track) error {
+	m.mu.Lock()
+	// If track is already in queue, jump to it; otherwise append and play.
+	idx := -1
+	for i, t := range m.queue {
+		if t.SHA256 == track.SHA256 {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		m.queue = append(m.queue, track)
+		idx = len(m.queue) - 1
+	}
+	err := m.startAtLocked(idx)
+	m.mu.Unlock()
+	m.notify()
+	return err
+}
+
+func (m *Manager) startAtLocked(idx int) error {
+	if idx < 0 || idx >= len(m.queue) {
+		return ErrInvalidIndex
+	}
+	m.playGen++
+	gen := m.playGen
+	m.queueIndex = idx
+	track := m.queue[idx]
+	path := m.resolvePath(track)
+
+	durMs, err := m.backend.Play(path, m.volume, func() {
+		m.onTrackFinished(gen)
+	})
+	if err != nil {
+		m.status = StatusStopped
+		return err
+	}
+	if durMs > 0 {
+		m.durationMs = durMs
+	} else {
+		m.durationMs = track.DurationMs
+	}
+	m.status = StatusPlaying
+	return nil
+}
+
+func (m *Manager) onTrackFinished(gen uint64) {
+	m.mu.Lock()
+	if m.playGen != gen || m.status != StatusPlaying {
+		m.mu.Unlock()
+		return
+	}
+	if m.repeat == RepeatOne && m.queueIndex >= 0 && m.queueIndex < len(m.queue) {
+		_ = m.startAtLocked(m.queueIndex)
+		m.mu.Unlock()
+		m.notify()
+		return
+	}
+	nextIdx := m.nextIndexLocked()
+	if nextIdx == -1 {
+		m.status = StatusStopped
+		m.mu.Unlock()
+		m.notify()
+		return
+	}
+	_ = m.startAtLocked(nextIdx)
+	m.mu.Unlock()
+	m.notify()
+}
+
+func (m *Manager) nextIndexLocked() int {
+	if len(m.queue) == 0 {
+		return -1
+	}
+	if m.shuffle && len(m.queue) > 1 {
+		for {
+			cand := rand.Intn(len(m.queue))
+			if cand != m.queueIndex {
+				return cand
+			}
+		}
+	}
+	if m.queueIndex+1 < len(m.queue) {
+		return m.queueIndex + 1
+	}
+	if m.repeat == RepeatAll {
+		return 0
+	}
+	return -1
+}
+
+func (m *Manager) Pause() error {
+	m.mu.Lock()
+	if m.status == StatusPlaying {
+		if err := m.backend.Pause(); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		m.status = StatusPaused
+	}
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+func (m *Manager) Resume() error {
+	m.mu.Lock()
+	switch m.status {
+	case StatusPaused:
+		if err := m.backend.Resume(); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		m.status = StatusPlaying
+	case StatusStopped:
+		if len(m.queue) == 0 {
+			m.mu.Unlock()
+			return ErrEmptyQueue
+		}
+		idx := m.queueIndex
+		if idx < 0 || idx >= len(m.queue) {
+			idx = 0
+		}
+		if err := m.startAtLocked(idx); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+	}
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+func (m *Manager) Stop() error {
+	m.mu.Lock()
+	m.playGen++
+	err := m.backend.Stop()
+	m.status = StatusStopped
+	m.mu.Unlock()
+	m.notify()
+	return err
+}
+
+func (m *Manager) Next() error {
+	m.mu.Lock()
+	if len(m.queue) == 0 {
+		m.mu.Unlock()
+		return ErrEmptyQueue
+	}
+	nextIdx := m.nextIndexLocked()
+	if nextIdx == -1 {
+		m.playGen++
+		_ = m.backend.Stop()
+		m.status = StatusStopped
+		m.mu.Unlock()
+		m.notify()
+		return nil
+	}
+	err := m.startAtLocked(nextIdx)
+	m.mu.Unlock()
+	m.notify()
+	return err
+}
+
+func (m *Manager) Previous() error {
+	m.mu.Lock()
+	if len(m.queue) == 0 {
+		m.mu.Unlock()
+		return ErrEmptyQueue
+	}
+	// If > 3 seconds into track, restart current track
+	if m.status != StatusStopped && m.backend.PositionMs() > 3000 && m.queueIndex >= 0 {
+		err := m.backend.SeekTo(0)
+		m.mu.Unlock()
+		m.notify()
+		return err
+	}
+	prevIdx := m.queueIndex - 1
+	if prevIdx < 0 {
+		if m.repeat == RepeatAll {
+			prevIdx = len(m.queue) - 1
+		} else {
+			prevIdx = 0
+		}
+	}
+	err := m.startAtLocked(prevIdx)
+	m.mu.Unlock()
+	m.notify()
+	return err
+}
+
+func (m *Manager) SeekTo(positionMs int64) error {
+	m.mu.Lock()
+	if m.status == StatusStopped {
+		m.mu.Unlock()
+		return nil
+	}
+	if positionMs < 0 {
+		positionMs = 0
+	}
+	err := m.backend.SeekTo(positionMs)
+	m.mu.Unlock()
+	m.notify()
+	return err
+}
+
+func (m *Manager) SetVolume(vol float64) error {
+	if vol < 0 {
+		vol = 0
+	} else if vol > 1 {
+		vol = 1
+	}
+	m.mu.Lock()
+	m.volume = vol
+	err := m.backend.SetVolume(vol)
+	m.mu.Unlock()
+	m.notify()
+	return err
+}
+
+func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode) error {
+	m.mu.Lock()
+	if shuffle != nil {
+		m.shuffle = *shuffle
+	}
+	if repeat != nil {
+		switch *repeat {
+		case RepeatOff, RepeatOne, RepeatAll:
+			m.repeat = *repeat
+		}
+	}
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+func (m *Manager) QueueAdd(tracks ...db.Track) error {
+	m.mu.Lock()
+	m.queue = append(m.queue, tracks...)
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+func (m *Manager) QueuePlayNext(track db.Track) error {
+	m.mu.Lock()
+	if len(m.queue) == 0 || m.queueIndex < 0 {
+		m.queue = append(m.queue, track)
+	} else {
+		insertAt := m.queueIndex + 1
+		m.queue = append(m.queue, db.Track{})
+		copy(m.queue[insertAt+1:], m.queue[insertAt:])
+		m.queue[insertAt] = track
+	}
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+func (m *Manager) QueueRemove(index int) error {
+	m.mu.Lock()
+	if index < 0 || index >= len(m.queue) {
+		m.mu.Unlock()
+		return ErrInvalidIndex
+	}
+	m.queue = append(m.queue[:index], m.queue[index+1:]...)
+	if index < m.queueIndex {
+		m.queueIndex--
+	} else if index == m.queueIndex {
+		if len(m.queue) == 0 {
+			m.playGen++
+			_ = m.backend.Stop()
+			m.status = StatusStopped
+			m.queueIndex = -1
+		} else {
+			if m.queueIndex >= len(m.queue) {
+				m.queueIndex = 0
+			}
+			_ = m.startAtLocked(m.queueIndex)
+		}
+	}
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+func (m *Manager) QueueClear() error {
+	m.mu.Lock()
+	m.playGen++
+	_ = m.backend.Stop()
+	m.status = StatusStopped
+	m.queue = []db.Track{}
+	m.queueIndex = -1
+	m.durationMs = 0
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+func (m *Manager) ReplaceQueueAndPlay(tracks []db.Track) error {
+	m.mu.Lock()
+	m.playGen++
+	_ = m.backend.Stop()
+	m.queue = make([]db.Track, len(tracks))
+	copy(m.queue, tracks)
+	if len(m.queue) == 0 {
+		m.status = StatusStopped
+		m.queueIndex = -1
+		m.durationMs = 0
+		m.mu.Unlock()
+		m.notify()
+		return nil
+	}
+	err := m.startAtLocked(0)
+	m.mu.Unlock()
+	m.notify()
+	return err
+}
+
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	m.closed = true
+	close(m.stopTicker)
+	err := m.backend.Close()
+	m.mu.Unlock()
+	return err
+}

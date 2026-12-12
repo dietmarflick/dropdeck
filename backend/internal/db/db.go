@@ -1,0 +1,588 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var ErrNotFound = errors.New("not found")
+
+// Store wraps the SQLite database connection and provides library/user queries.
+type Store struct {
+	db *sql.DB
+}
+
+type User struct {
+	Username     string    `json:"username"`
+	PasswordHash string    `json:"-"`
+	HasPassword  bool      `json:"has_password"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type Track struct {
+	SHA256           string    `json:"sha256"`
+	Ext              string    `json:"ext"`
+	OriginalFilename string    `json:"original_filename"`
+	Title            string    `json:"title"`
+	Artist           string    `json:"artist"`
+	Album            string    `json:"album"`
+	TrackNumber      int       `json:"track_number"`
+	DurationMs       int64     `json:"duration_ms"`
+	FileSize         int64     `json:"file_size"`
+	UploadedBy       string    `json:"uploaded_by"`
+	Uploaders        []string  `json:"uploaders"`
+	UploadedAt       time.Time `json:"uploaded_at"`
+}
+
+type ArtistSummary struct {
+	Artist     string `json:"artist"`
+	TrackCount int    `json:"track_count"`
+	AlbumCount int    `json:"album_count"`
+}
+
+type AlbumSummary struct {
+	Album      string  `json:"album"`
+	Artist     string  `json:"artist"`
+	TrackCount int     `json:"track_count"`
+	Tracks     []Track `json:"tracks,omitempty"`
+}
+
+type PlaylistSummary struct {
+	ID         string    `json:"id"`
+	Username   string    `json:"username"`
+	Name       string    `json:"name"`
+	TrackCount int       `json:"track_count"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type SearchResult struct {
+	Tracks    []Track           `json:"tracks"`
+	Artists   []ArtistSummary   `json:"artists"`
+	Albums    []AlbumSummary    `json:"albums"`
+	Playlists []PlaylistSummary `json:"playlists"`
+}
+
+// Open initializes the SQLite database with WAL mode and runs schema migrations.
+func Open(path string) (*Store, error) {
+	sqldb, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Single writer connection prevents SQLITE_BUSY under concurrent uploads/requests.
+	sqldb.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA foreign_keys=ON;",
+		"PRAGMA busy_timeout=5000;",
+	}
+	for _, p := range pragmas {
+		if _, err := sqldb.Exec(p); err != nil {
+			sqldb.Close()
+			return nil, fmt.Errorf("exec %s: %w", p, err)
+		}
+	}
+
+	s := &Store{db: sqldb}
+	if err := s.migrate(); err != nil {
+		sqldb.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS users (
+	username      TEXT PRIMARY KEY,
+	password_hash TEXT NOT NULL DEFAULT '',
+	created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS tracks (
+	sha256            TEXT PRIMARY KEY,
+	ext               TEXT NOT NULL,
+	original_filename TEXT NOT NULL,
+	title             TEXT NOT NULL,
+	artist            TEXT NOT NULL,
+	album             TEXT NOT NULL,
+	track_number      INTEGER NOT NULL DEFAULT 0,
+	duration_ms       INTEGER NOT NULL DEFAULT 0,
+	file_size         INTEGER NOT NULL DEFAULT 0,
+	uploaded_by       TEXT NOT NULL REFERENCES users(username),
+	uploaded_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS track_uploaders (
+	track_sha256 TEXT NOT NULL REFERENCES tracks(sha256) ON DELETE CASCADE,
+	username     TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+	claimed_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (track_sha256, username)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
+	sha256 UNINDEXED,
+	title,
+	artist,
+	album,
+	original_filename,
+	content='tracks',
+	content_rowid='rowid'
+);
+
+CREATE TRIGGER IF NOT EXISTS tracks_ai AFTER INSERT ON tracks BEGIN
+	INSERT INTO tracks_fts(rowid, sha256, title, artist, album, original_filename)
+	VALUES (new.rowid, new.sha256, new.title, new.artist, new.album, new.original_filename);
+END;
+
+CREATE TRIGGER IF NOT EXISTS tracks_ad AFTER DELETE ON tracks BEGIN
+	INSERT INTO tracks_fts(tracks_fts, rowid, sha256, title, artist, album, original_filename)
+	VALUES ('delete', old.rowid, old.sha256, old.title, old.artist, old.album, old.original_filename);
+END;
+
+CREATE TRIGGER IF NOT EXISTS tracks_au AFTER UPDATE ON tracks BEGIN
+	INSERT INTO tracks_fts(tracks_fts, rowid, sha256, title, artist, album, original_filename)
+	VALUES ('delete', old.rowid, old.sha256, old.title, old.artist, old.album, old.original_filename);
+	INSERT INTO tracks_fts(rowid, sha256, title, artist, album, original_filename)
+	VALUES (new.rowid, new.sha256, new.title, new.artist, new.album, new.original_filename);
+END;
+
+CREATE TABLE IF NOT EXISTS playlists (
+	id          TEXT PRIMARY KEY,
+	username    TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+	name        TEXT NOT NULL,
+	track_count INTEGER NOT NULL DEFAULT 0,
+	updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
+CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
+CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_by ON tracks(uploaded_by);
+CREATE INDEX IF NOT EXISTS idx_playlists_username ON playlists(username);
+`
+	_, err := s.db.Exec(schema)
+	return err
+}
+
+func (s *Store) GetUser(ctx context.Context, username string) (User, error) {
+	var u User
+	err := s.db.QueryRowContext(ctx,
+		`SELECT username, password_hash, created_at FROM users WHERE username = ?`, username,
+	).Scan(&u.Username, &u.PasswordHash, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	u.HasPassword = u.PasswordHash != ""
+	return u, nil
+}
+
+func (s *Store) CreateUser(ctx context.Context, username, passwordHash string) (User, error) {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO users(username, password_hash) VALUES (?, ?)`,
+		username, passwordHash,
+	)
+	if err != nil {
+		return User{}, err
+	}
+	return s.GetUser(ctx, username)
+}
+
+func (s *Store) UpdateUserPassword(ctx context.Context, username, passwordHash string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET password_hash = ? WHERE username = ?`,
+		passwordHash, username,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) GetTrack(ctx context.Context, sha256 string) (Track, error) {
+	var t Track
+	err := s.db.QueryRowContext(ctx, `
+		SELECT sha256, ext, original_filename, title, artist, album, track_number, duration_ms, file_size, uploaded_by, uploaded_at
+		FROM tracks WHERE sha256 = ?`, sha256,
+	).Scan(
+		&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album,
+		&t.TrackNumber, &t.DurationMs, &t.FileSize, &t.UploadedBy, &t.UploadedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Track{}, ErrNotFound
+	}
+	if err != nil {
+		return Track{}, err
+	}
+	uploaders, err := s.getTrackUploaders(ctx, sha256)
+	if err != nil {
+		return Track{}, err
+	}
+	t.Uploaders = uploaders
+	return t, nil
+}
+
+func (s *Store) InsertTrack(ctx context.Context, t Track) (Track, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Track{}, err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO tracks(sha256, ext, original_filename, title, artist, album, track_number, duration_ms, file_size, uploaded_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.SHA256, t.Ext, t.OriginalFilename, t.Title, t.Artist, t.Album,
+		t.TrackNumber, t.DurationMs, t.FileSize, t.UploadedBy,
+	)
+	if err != nil {
+		return Track{}, err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO track_uploaders(track_sha256, username) VALUES (?, ?)`,
+		t.SHA256, t.UploadedBy,
+	)
+	if err != nil {
+		return Track{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Track{}, err
+	}
+	return s.GetTrack(ctx, t.SHA256)
+}
+
+func (s *Store) AddTrackUploader(ctx context.Context, sha256, username string) (Track, error) {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO track_uploaders(track_sha256, username) VALUES (?, ?)`,
+		sha256, username,
+	)
+	if err != nil {
+		return Track{}, err
+	}
+	return s.GetTrack(ctx, sha256)
+}
+
+func (s *Store) getTrackUploaders(ctx context.Context, sha256 string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT username FROM track_uploaders WHERE track_sha256 = ? ORDER BY claimed_at ASC`, sha256)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var uploaders []string
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		uploaders = append(uploaders, u)
+	}
+	return uploaders, rows.Err()
+}
+
+type TrackFilter struct {
+	Sort       string
+	Order      string
+	UploadedBy string
+	Artist     string
+	Album      string
+	Limit      int
+	Offset     int
+}
+
+func (s *Store) ListTracks(ctx context.Context, f TrackFilter) ([]Track, error) {
+	sortCol := map[string]string{
+		"title":       "t.title",
+		"artist":      "t.artist",
+		"album":       "t.album",
+		"uploaded_at": "t.uploaded_at",
+	}[f.Sort]
+	if sortCol == "" {
+		sortCol = "t.uploaded_at"
+	}
+	order := "DESC"
+	if strings.EqualFold(f.Order, "asc") {
+		order = "ASC"
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+
+	var where []string
+	var args []any
+	if f.UploadedBy != "" {
+		where = append(where, `EXISTS (SELECT 1 FROM track_uploaders tu WHERE tu.track_sha256 = t.sha256 AND tu.username = ?)`)
+		args = append(args, f.UploadedBy)
+	}
+	if f.Artist != "" {
+		where = append(where, `t.artist = ?`)
+		args = append(args, f.Artist)
+	}
+	if f.Album != "" {
+		where = append(where, `t.album = ?`)
+		args = append(args, f.Album)
+	}
+
+	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += fmt.Sprintf(" ORDER BY %s COLLATE NOCASE %s, t.track_number ASC LIMIT ? OFFSET ?", sortCol, order)
+	args = append(args, limit, f.Offset)
+
+	return s.queryTracks(ctx, query, args...)
+}
+
+func (s *Store) queryTracks(ctx context.Context, query string, args ...any) ([]Track, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	tracks := []Track{}
+	for rows.Next() {
+		var t Track
+		if err := rows.Scan(
+			&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album,
+			&t.TrackNumber, &t.DurationMs, &t.FileSize, &t.UploadedBy, &t.UploadedAt,
+		); err != nil {
+			return nil, err
+		}
+		tracks = append(tracks, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range tracks {
+		uploaders, err := s.getTrackUploaders(ctx, tracks[i].SHA256)
+		if err != nil {
+			return nil, err
+		}
+		tracks[i].Uploaders = uploaders
+	}
+	return tracks, nil
+}
+
+func (s *Store) ListArtists(ctx context.Context) ([]ArtistSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT artist, COUNT(*) AS track_count, COUNT(DISTINCT album) AS album_count
+		FROM tracks
+		GROUP BY artist
+		ORDER BY artist COLLATE NOCASE ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	artists := []ArtistSummary{}
+	for rows.Next() {
+		var a ArtistSummary
+		if err := rows.Scan(&a.Artist, &a.TrackCount, &a.AlbumCount); err != nil {
+			return nil, err
+		}
+		artists = append(artists, a)
+	}
+	return artists, rows.Err()
+}
+
+func (s *Store) ListAlbums(ctx context.Context, artistFilter string) ([]AlbumSummary, error) {
+	query := `
+		SELECT album, MIN(artist) AS artist, COUNT(*) AS track_count
+		FROM tracks`
+	var args []any
+	if artistFilter != "" {
+		query += ` WHERE artist = ?`
+		args = append(args, artistFilter)
+	}
+	query += ` GROUP BY album ORDER BY album COLLATE NOCASE ASC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	albums := []AlbumSummary{}
+	for rows.Next() {
+		var a AlbumSummary
+		if err := rows.Scan(&a.Album, &a.Artist, &a.TrackCount); err != nil {
+			return nil, err
+		}
+		albums = append(albums, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range albums {
+		tracks, err := s.ListTracks(ctx, TrackFilter{
+			Album: albums[i].Album,
+			Sort:  "title",
+			Order: "asc",
+		})
+		if err != nil {
+			return nil, err
+		}
+		albums[i].Tracks = tracks
+	}
+	return albums, nil
+}
+
+// Search performs FTS5 + filtered search across tracks, artists, albums, and user playlists.
+func (s *Store) Search(ctx context.Context, username, q, artist, album, uploadedBy string) (SearchResult, error) {
+	res := SearchResult{
+		Tracks:    []Track{},
+		Artists:   []ArtistSummary{},
+		Albums:    []AlbumSummary{},
+		Playlists: []PlaylistSummary{},
+	}
+
+	var where []string
+	var args []any
+	joinFTS := false
+
+	if strings.TrimSpace(q) != "" {
+		ftsQuery := buildFTSPrefixQuery(q)
+		if ftsQuery != "" {
+			joinFTS = true
+			where = append(where, `tracks_fts MATCH ?`)
+			args = append(args, ftsQuery)
+		}
+	}
+	if artist != "" {
+		where = append(where, `t.artist LIKE ?`)
+		args = append(args, "%"+artist+"%")
+	}
+	if album != "" {
+		where = append(where, `t.album LIKE ?`)
+		args = append(args, "%"+album+"%")
+	}
+	if uploadedBy != "" {
+		where = append(where, `EXISTS (SELECT 1 FROM track_uploaders tu WHERE tu.track_sha256 = t.sha256 AND tu.username = ?)`)
+		args = append(args, uploadedBy)
+	}
+
+	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
+	if joinFTS {
+		query += ` JOIN tracks_fts ON tracks_fts.rowid = t.rowid`
+	}
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	query += ` ORDER BY t.title COLLATE NOCASE ASC LIMIT 100`
+
+	tracks, err := s.queryTracks(ctx, query, args...)
+	if err != nil {
+		return res, err
+	}
+	res.Tracks = tracks
+
+	// Derive matching artists & albums from matched tracks or query string
+	artistSeen := map[string]bool{}
+	albumSeen := map[string]bool{}
+	for _, t := range tracks {
+		if !artistSeen[t.Artist] {
+			artistSeen[t.Artist] = true
+			res.Artists = append(res.Artists, ArtistSummary{Artist: t.Artist})
+		}
+		key := t.Album + "\x00" + t.Artist
+		if !albumSeen[key] {
+			albumSeen[key] = true
+			res.Albums = append(res.Albums, AlbumSummary{Album: t.Album, Artist: t.Artist})
+		}
+	}
+
+	if username != "" {
+		playlists, err := s.ListPlaylists(ctx, username, q)
+		if err != nil {
+			return res, err
+		}
+		res.Playlists = playlists
+	}
+
+	return res, nil
+}
+
+func buildFTSPrefixQuery(raw string) string {
+	tokens := strings.Fields(raw)
+	if len(tokens) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		cleaned := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+				return r
+			}
+			return -1
+		}, tok)
+		if cleaned != "" {
+			parts = append(parts, `"`+cleaned+`"*`)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func (s *Store) UpsertPlaylistIndex(ctx context.Context, p PlaylistSummary) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO playlists(id, username, name, track_count, updated_at)
+		VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			track_count = excluded.track_count,
+			updated_at = CURRENT_TIMESTAMP`,
+		p.ID, p.Username, p.Name, p.TrackCount,
+	)
+	return err
+}
+
+func (s *Store) DeletePlaylistIndex(ctx context.Context, id, username string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM playlists WHERE id = ? AND username = ?`, id, username)
+	return err
+}
+
+func (s *Store) ListPlaylists(ctx context.Context, username, q string) ([]PlaylistSummary, error) {
+	query := `SELECT id, username, name, track_count, updated_at FROM playlists WHERE username = ?`
+	args := []any{username}
+	if strings.TrimSpace(q) != "" {
+		query += ` AND name LIKE ?`
+		args = append(args, "%"+strings.TrimSpace(q)+"%")
+	}
+	query += ` ORDER BY updated_at DESC, name COLLATE NOCASE ASC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []PlaylistSummary{}
+	for rows.Next() {
+		var p PlaylistSummary
+		if err := rows.Scan(&p.ID, &p.Username, &p.Name, &p.TrackCount, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,74 @@
+package config
+
+import (
+	"flag"
+	"os"
+	"path/filepath"
+	"strconv"
+)
+
+// Config holds runtime configuration for the DropDeck server.
+type Config struct {
+	Addr       string
+	DataDir    string
+	SampleRate int
+	NoopPlayer bool
+}
+
+// Load parses flags and environment variables into a Config.
+func Load() Config {
+	cfg := Config{
+		Addr:       envOrDefault("DROPDECK_ADDR", ":8080"),
+		DataDir:    envOrDefault("DROPDECK_DATA_DIR", "./data"),
+		SampleRate: envIntOrDefault("DROPDECK_SAMPLE_RATE", 44100),
+		NoopPlayer: envBoolOrDefault("DROPDECK_NOOP_PLAYER", false),
+	}
+
+	flag.StringVar(&cfg.Addr, "addr", cfg.Addr, "HTTP listen address")
+	flag.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Directory for database, tracks, and user playlists")
+	flag.IntVar(&cfg.SampleRate, "sample-rate", cfg.SampleRate, "Audio output sample rate (Hz)")
+	flag.BoolVar(&cfg.NoopPlayer, "noop-player", cfg.NoopPlayer, "Use headless NoopPlayer instead of audio hardware")
+	flag.Parse()
+
+	return cfg
+}
+
+// TracksDir returns the global deduplicated audio storage directory.
+func (c Config) TracksDir() string {
+	return filepath.Join(c.DataDir, "tracks")
+}
+
+// UsersDir returns the root directory for per-user data and playlists.
+func (c Config) UsersDir() string {
+	return filepath.Join(c.DataDir, "users")
+}
+
+// DBPath returns the SQLite database file path.
+func (c Config) DBPath() string {
+	return filepath.Join(c.DataDir, "dropdeck.db")
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envIntOrDefault(key string, fallback int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func envBoolOrDefault(key string, fallback bool) bool {
+	if v := os.Getenv(key); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return fallback
+}
