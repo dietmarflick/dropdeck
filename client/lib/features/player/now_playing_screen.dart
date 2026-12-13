@@ -48,6 +48,15 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           appBar: AppBar(
             title: Text(widget.controller.isLocalActive ? 'Now Playing (Local)' : 'Now Playing (Remote)'),
             actions: [
+              if (track != null)
+                IconButton(
+                  tooltip: widget.controller.isTrackStarred(track) ? 'Unstar song' : 'Star song',
+                  icon: Icon(
+                    widget.controller.isTrackStarred(track) ? Icons.star : Icons.star_border,
+                    color: widget.controller.isTrackStarred(track) ? Colors.amber : Colors.white70,
+                  ),
+                  onPressed: () => widget.controller.toggleTrackStar(track),
+                ),
               IconButton(
                 tooltip: widget.controller.gapless ? 'Gapless: On' : 'Gapless: Off',
                 icon: Icon(

@@ -52,6 +52,8 @@ class SettingsService {
   static const _kPlaybackTarget = 'dropdeck_playback_target';
   static const _kGaplessPlayback = 'dropdeck_gapless_playback';
   static const _kCustomFolders = 'dropdeck_custom_music_folders';
+  static const _kStarredSha256s = 'dropdeck_starred_sha256s';
+  static const _kStarredLocalPaths = 'dropdeck_starred_local_paths';
 
   Future<ConnectionSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -80,5 +82,21 @@ class SettingsService {
     );
     await prefs.setBool(_kGaplessPlayback, settings.gaplessPlayback);
     await prefs.setStringList(_kCustomFolders, settings.customMusicFolders);
+  }
+
+  Future<({Set<String> sha256s, Set<String> localPaths})> loadStars() async {
+    final prefs = await SharedPreferences.getInstance();
+    final shas = prefs.getStringList(_kStarredSha256s) ?? const [];
+    final paths = prefs.getStringList(_kStarredLocalPaths) ?? const [];
+    return (
+      sha256s: shas.map((s) => s.toLowerCase()).toSet(),
+      localPaths: paths.toSet(),
+    );
+  }
+
+  Future<void> saveStars(Set<String> sha256s, Set<String> localPaths) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_kStarredSha256s, sha256s.toList()..sort());
+    await prefs.setStringList(_kStarredLocalPaths, localPaths.toList()..sort());
   }
 }

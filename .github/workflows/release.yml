@@ -124,6 +124,9 @@ jobs:
                   1,
               )
 
+          import re
+          text = re.sub(r'android:label="[^"]*"', 'android:label="DropDeck"', text, count=1)
+
           manifest_path.write_text(text, encoding="utf-8")
 
           kts_path = Path("android/build.gradle.kts")
@@ -181,13 +184,13 @@ jobs:
         run: |
           flutter build apk --release
           mkdir -p ../dist
-          cp build/app/outputs/flutter-apk/app-release.apk ../dist/dropdeck-client.apk
+          cp build/app/outputs/flutter-apk/app-release.apk ../dist/dropdeck.apk
 
       - name: Upload client APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: dropdeck-client-apk
-          path: dist/dropdeck-client.apk
+          path: dist/dropdeck.apk
           if-no-files-found: error
 
   release:
@@ -206,7 +209,7 @@ jobs:
 
       - name: Generate checksums
         working-directory: dist
-        run: sha256sum dropdeck-linux-arm64 dropdeck-linux-amd64 dropdeck-client.apk > SHA256SUMS.txt
+        run: sha256sum dropdeck-linux-arm64 dropdeck-linux-amd64 dropdeck.apk > SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

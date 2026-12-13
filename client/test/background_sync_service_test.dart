@@ -64,7 +64,7 @@ class _FakeSyncClient implements SyncBackendClient {
 
 void main() {
   group('BackgroundSyncService', () {
-    test('deduplicates existing tracks and uploads missing ones in background', () async {
+    test('does not bulk-upload on setEnabled; syncs only on demand and deduplicates', () async {
       final client = _FakeSyncClient(existingShas: {'sha_already.mp3'});
       final sync = BackgroundSyncService(client);
 
@@ -82,13 +82,49 @@ void main() {
       );
 
       sync.setEnabled(true, tracks: const [t1, t2]);
-      await sync.ensureSynced(t2);
-      await sync.ensureSynced(t1);
+      await Future<void>.delayed(Duration.zero);
+      expect(sync.syncedCount, 0);
+      expect(client.uploadedFiles, isEmpty);
+      expect(client.checkedOrder, isEmpty);
 
+      await sync.ensureSynced(t2);
+      expect(sync.syncedCount, 1);
+      expect(client.uploadedFiles, ['missing.mp3']);
+
+      await sync.ensureSynced(t1);
       expect(sync.syncedCount, 2);
       expect(client.uploadedFiles, ['missing.mp3']);
       expect(sync.remoteTrackForPath(t1.filePath)?.sha256, 'sha_already.mp3');
       expect(sync.remoteTrackForPath(t2.filePath)?.sha256, 'sha_missing.mp3');
+    });
+
+    test('excludes wav files from syncing', () async {
+      final client = _FakeSyncClient();
+      final sync = BackgroundSyncService(client);
+
+      const wav = LocalTrack(
+        filePath: '/tmp/song.wav',
+        filename: 'song.wav',
+        ext: '.wav',
+        fileSize: 500,
+      );
+      const mp3 = LocalTrack(
+        filePath: '/tmp/song.mp3',
+        filename: 'song.mp3',
+        ext: '.mp3',
+        fileSize: 200,
+      );
+
+      expect(BackgroundSyncService.isSyncable(wav), isFalse);
+      expect(BackgroundSyncService.isSyncable(mp3), isTrue);
+
+      sync.setEnabled(true, tracks: const [wav, mp3]);
+      expect(sync.totalCount, 1);
+      expect(sync.itemForPath(wav.filePath), isNull);
+
+      await expectLater(sync.ensureSynced(wav), throwsUnsupportedError);
+      expect(await sync.prefetchTrack(wav), isNull);
+      expect(client.uploadedFiles, isEmpty);
     });
   });
 }

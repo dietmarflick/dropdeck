@@ -96,6 +96,14 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
       return;
     }
     try {
+      if (!BackgroundSyncService.isSyncable(track)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('WAV files are local-only and cannot be added to remote playlists.')),
+          );
+        }
+        return;
+      }
       final remoteTrack = await c.backgroundSync.ensureSynced(track);
       final playlists = await c.api.listPlaylists();
       if (!mounted) return;
@@ -217,7 +225,10 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final filteredTracks = LocalLibraryService.filterTracks(c.localTracks, _searchCtrl.text);
+    final visibleTracks = c.playbackTarget == PlaybackTarget.remote
+        ? c.localTracks.where(BackgroundSyncService.isSyncable).toList()
+        : c.localTracks;
+    final filteredTracks = LocalLibraryService.filterTracks(visibleTracks, _searchCtrl.text);
     final artists = LocalLibraryService.groupArtists(filteredTracks);
     final albums = LocalLibraryService.groupAlbums(filteredTracks);
 
@@ -349,8 +360,6 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
     }
 
     final sync = c.backgroundSync;
-    if (sync.totalCount == 0) return const SizedBox.shrink();
-
     final active = sync.activeItem;
     if (sync.isSyncing && active != null) {
       final statusWord = switch (active.status) {
@@ -376,7 +385,7 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '$statusWord (${sync.syncedCount}/${sync.totalCount}): ${active.localTrack.title}',
+                    '$statusWord: ${active.localTrack.title}',
                     style: Theme.of(context).textTheme.bodySmall,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -386,22 +395,6 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
             ),
             const SizedBox(height: 4),
             LinearProgressIndicator(value: active.progress.clamp(0.0, 1.0), minHeight: 2),
-          ],
-        ),
-      );
-    }
-
-    if (sync.syncedCount == sync.totalCount) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-        child: Row(
-          children: [
-            const Icon(Icons.cloud_done, size: 15, color: Colors.greenAccent),
-            const SizedBox(width: 6),
-            Text(
-              'All ${sync.totalCount} local files synced to remote',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70),
-            ),
           ],
         ),
       );
@@ -477,7 +470,7 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (syncItem != null) ...[
+                if (syncItem != null && syncItem.status != SyncStatus.pending) ...[
                   _buildSyncIcon(syncItem),
                   const SizedBox(width: 6),
                 ],

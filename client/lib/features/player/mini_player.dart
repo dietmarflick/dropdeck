@@ -74,6 +74,16 @@ class MiniPlayerBar extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (track != null)
+                    IconButton(
+                      tooltip: controller.isTrackStarred(track) ? 'Unstar song' : 'Star song',
+                      icon: Icon(
+                        controller.isTrackStarred(track) ? Icons.star : Icons.star_border,
+                        size: 20,
+                        color: controller.isTrackStarred(track) ? Colors.amber : Colors.white70,
+                      ),
+                      onPressed: () => controller.toggleTrackStar(track),
+                    ),
                   IconButton(
                     tooltip: controller.isLocalActive ? 'Local volume' : 'Backend volume',
                     icon: const Icon(Icons.volume_up, size: 20),

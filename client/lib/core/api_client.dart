@@ -251,6 +251,23 @@ class ApiClient {
         'start_index': startIndex,
       });
 
+  Future<List<Track>> listStarredTracks() async {
+    final resp = await http.get(_uri('/api/stars'), headers: _headers);
+    final data = _decode(resp);
+    return (data['tracks'] as List<dynamic>? ?? [])
+        .map((e) => Track.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> setTrackStar(String sha256, bool starred) async {
+    final resp = await http.put(
+      _uri('/api/stars/$sha256'),
+      headers: _headers,
+      body: jsonEncode({'starred': starred}),
+    );
+    _decode(resp);
+  }
+
   Future<PlayerState> _playerAction(String path, [Map<String, dynamic>? body]) async {
     final resp = await http.post(
       _uri(path),

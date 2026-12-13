@@ -53,6 +53,25 @@ func (s *Service) TrackFilePath(sha256Hex, ext string) string {
 	return filepath.Join(s.tracksDir, strings.ToLower(sha256Hex)+strings.ToLower(ext))
 }
 
+// DeleteTrackFiles removes a track's audio file and any cached cover art from disk.
+func (s *Service) DeleteTrackFiles(sha256Hex, ext string) error {
+	sha := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if sha == "" {
+		return nil
+	}
+	audioPath := s.TrackFilePath(sha, ext)
+	if err := os.Remove(audioPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove track %s: %w", audioPath, err)
+	}
+	if s.coversDir != "" {
+		for _, coverExt := range []string{".jpg", ".png", ".webp", ".none"} {
+			p := filepath.Join(s.coversDir, sha+coverExt)
+			_ = os.Remove(p)
+		}
+	}
+	return nil
+}
+
 // CheckAndClaim checks if a SHA-256 already exists globally; if so, claims uploader attribution.
 func (s *Service) CheckAndClaim(ctx context.Context, sha256Hex, username string) (bool, db.Track, error) {
 	sha256Hex = strings.ToLower(strings.TrimSpace(sha256Hex))

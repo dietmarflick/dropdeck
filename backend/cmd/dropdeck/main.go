@@ -44,6 +44,36 @@ func main() {
 		log.Printf("warning: failed to sync playlists from disk: %v", err)
 	}
 
+	if cfg.WipeLibrary || cfg.WipeStale {
+		ctx := context.Background()
+		var (
+			deleted []db.Track
+			mode    string
+		)
+		if cfg.WipeLibrary {
+			mode = "full library"
+			deleted, err = store.WipeAllTracks(ctx)
+		} else {
+			mode = "unplayed or >30d stale tracks"
+			deleted, err = store.WipeStaleTracks(ctx, time.Now().UTC().AddDate(0, -1, 0))
+		}
+		if err != nil {
+			log.Fatalf("wipe %s: %v", mode, err)
+		}
+		removedSHAs := make(map[string]struct{}, len(deleted))
+		for _, t := range deleted {
+			removedSHAs[t.SHA256] = struct{}{}
+			if err := libSvc.DeleteTrackFiles(t.SHA256, t.Ext); err != nil {
+				log.Printf("warning: delete track files %s: %v", t.SHA256, err)
+			}
+		}
+		if err := plSvc.PruneMissingTracks(ctx, removedSHAs); err != nil {
+			log.Printf("warning: prune playlists: %v", err)
+		}
+		log.Printf("DropDeck wipe (%s) complete: removed %d track(s)", mode, len(deleted))
+		return
+	}
+
 	var (
 		audioBackend player.AudioBackend
 		audioMode    = "hardware"
@@ -64,6 +94,11 @@ func main() {
 
 	pm := player.NewManager(audioBackend, func(t db.Track) string {
 		return libSvc.TrackFilePath(t.SHA256, t.Ext)
+	})
+	pm.SetOnTrackStarted(func(t db.Track) {
+		if err := store.MarkTrackPlayed(context.Background(), t.SHA256); err != nil {
+			log.Printf("warning: mark track played %s: %v", t.SHA256, err)
+		}
 	})
 	defer pm.Close()
 

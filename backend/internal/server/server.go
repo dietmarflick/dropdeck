@@ -75,6 +75,9 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("DELETE /api/playlists/{id}", s.handleDeletePlaylist)
 	protected.HandleFunc("POST /api/playlists/{id}/play", s.handlePlayPlaylist)
 
+	protected.HandleFunc("GET /api/stars", s.handleListStars)
+	protected.HandleFunc("PUT /api/stars/{sha256}", s.handleSetStar)
+
 	protected.HandleFunc("GET /api/player/state", s.handlePlayerState)
 	protected.HandleFunc("POST /api/player/play", s.handlePlayerPlay)
 	protected.HandleFunc("POST /api/player/pause", s.handlePlayerPause)
@@ -628,6 +631,41 @@ func (s *Server) handlePlayerQueue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, s.player.State())
+}
+
+func (s *Server) handleListStars(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	tracks, err := s.store.ListStarredTracks(r.Context(), username)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tracks": tracks})
+}
+
+func (s *Server) handleSetStar(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	sha := r.PathValue("sha256")
+	var req struct {
+		Starred bool `json:"starred"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	err := s.store.SetTrackStar(r.Context(), username, sha, req.Starred)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "track not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sha256":  sha,
+		"starred": req.Starred,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
