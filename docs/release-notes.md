@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.3.1
+
+### Fixes & Improvements
+- **Album Grouping & `album_artist` Support**:
+  - Backend (`library`, `db`): Extract `album_artist` metadata, auto-migrate `tracks.album_artist`, and unify `ListAlbums` and `Search` using a shared `groupAlbums` helper grouped by normalized `(album, album_artist)` with a `"Various Artists"` fallback for untagged compilations.
+  - Client (`LocalTagReader`, `LocalLibraryService`): Parse ID3 `TP2`/`TPE2` and Vorbis `ALBUMARTIST`/`ALBUM ARTIST` tags, add `albumArtist` to track models, and group local albums by normalized `(album, albumArtist)` with case-insensitive artist deduplication.
+- **Manual Playlist Track Reordering**: Added drag-and-drop track reordering (`ReorderableListView`) in the playlist detail view with optimistic UI updates, versioned request tracking, and error rollback persisted via `PUT /api/playlists/{id}`.
+
+---
+
 ## v0.3.0
 
 ### Highlights
