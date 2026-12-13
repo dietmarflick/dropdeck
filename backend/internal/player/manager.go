@@ -424,11 +424,19 @@ func (m *Manager) QueueRemove(index int) error {
 			_ = m.backend.Stop()
 			m.status = StatusStopped
 			m.queueIndex = -1
+			m.durationMs = 0
 		} else {
 			if m.queueIndex >= len(m.queue) {
 				m.queueIndex = 0
 			}
-			_ = m.startAtLocked(m.queueIndex)
+			if m.status == StatusPlaying {
+				_ = m.startAtLocked(m.queueIndex)
+			} else {
+				m.playGen++
+				_ = m.backend.Stop()
+				m.status = StatusStopped
+				m.durationMs = m.queue[m.queueIndex].DurationMs
+			}
 		}
 	}
 	m.mu.Unlock()

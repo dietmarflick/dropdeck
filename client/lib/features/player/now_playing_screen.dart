@@ -3,10 +3,18 @@ import 'package:flutter/material.dart';
 import '../../core/controller.dart';
 import '../../core/models.dart';
 
-class NowPlayingScreen extends StatelessWidget {
+class NowPlayingScreen extends StatefulWidget {
   final DropDeckController controller;
 
   const NowPlayingScreen({super.key, required this.controller});
+
+  @override
+  State<NowPlayingScreen> createState() => _NowPlayingScreenState();
+}
+
+class _NowPlayingScreenState extends State<NowPlayingScreen> {
+  double? _draggingPositionMs;
+  double? _draggingVolume;
 
   String _nextRepeat(String current) {
     switch (current) {
@@ -27,12 +35,13 @@ class NowPlayingScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: controller,
+      animation: widget.controller,
       builder: (context, _) {
-        final st = controller.playerState;
+        final st = widget.controller.playerState;
         final track = st.currentTrack;
         final maxMs = st.durationMs > 0 ? st.durationMs.toDouble() : 1.0;
-        final posMs = st.positionMs.toDouble().clamp(0.0, maxMs);
+        final posMs = (_draggingPositionMs ?? st.positionMs.toDouble()).clamp(0.0, maxMs);
+        final vol = (_draggingVolume ?? st.volume).clamp(0.0, 1.0);
 
         return Scaffold(
           appBar: AppBar(
@@ -40,7 +49,7 @@ class NowPlayingScreen extends StatelessWidget {
             actions: [
               IconButton(
                 icon: const Icon(Icons.queue_music),
-                onPressed: () => _showQueueSheet(context, st),
+                onPressed: () => _showQueueSheet(context),
               ),
             ],
           ),
@@ -84,14 +93,18 @@ class NowPlayingScreen extends StatelessWidget {
                   value: posMs,
                   min: 0,
                   max: maxMs,
-                  onChanged: (v) => controller.api.seek(v.toInt()),
+                  onChanged: (v) => setState(() => _draggingPositionMs = v),
+                  onChangeEnd: (v) {
+                    setState(() => _draggingPositionMs = null);
+                    widget.controller.api.seek(v.toInt());
+                  },
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(formatDurationMs(st.positionMs), style: Theme.of(context).textTheme.bodySmall),
+                      Text(formatDurationMs(posMs.toInt()), style: Theme.of(context).textTheme.bodySmall),
                       Text(formatDurationMs(st.durationMs), style: Theme.of(context).textTheme.bodySmall),
                     ],
                   ),
@@ -105,32 +118,32 @@ class NowPlayingScreen extends StatelessWidget {
                         Icons.shuffle,
                         color: st.shuffle ? Theme.of(context).colorScheme.primary : Colors.white54,
                       ),
-                      onPressed: () => controller.api.setMode(shuffle: !st.shuffle),
+                      onPressed: () => widget.controller.api.setMode(shuffle: !st.shuffle),
                     ),
                     IconButton(
                       iconSize: 36,
                       icon: const Icon(Icons.skip_previous),
-                      onPressed: () => controller.api.previous(),
+                      onPressed: () => widget.controller.api.previous(),
                     ),
                     FilledButton(
                       style: FilledButton.styleFrom(
                         shape: const CircleBorder(),
                         padding: const EdgeInsets.all(18),
                       ),
-                      onPressed: () => st.isPlaying ? controller.api.pause() : controller.api.resume(),
+                      onPressed: () => st.isPlaying ? widget.controller.api.pause() : widget.controller.api.resume(),
                       child: Icon(st.isPlaying ? Icons.pause : Icons.play_arrow, size: 36),
                     ),
                     IconButton(
                       iconSize: 36,
                       icon: const Icon(Icons.skip_next),
-                      onPressed: () => controller.api.next(),
+                      onPressed: () => widget.controller.api.next(),
                     ),
                     IconButton(
                       icon: Icon(
                         _repeatIcon(st.repeat),
                         color: st.repeat != 'off' ? Theme.of(context).colorScheme.primary : Colors.white54,
                       ),
-                      onPressed: () => controller.api.setMode(repeat: _nextRepeat(st.repeat)),
+                      onPressed: () => widget.controller.api.setMode(repeat: _nextRepeat(st.repeat)),
                     ),
                   ],
                 ),
@@ -140,8 +153,12 @@ class NowPlayingScreen extends StatelessWidget {
                     const Icon(Icons.volume_down),
                     Expanded(
                       child: Slider(
-                        value: st.volume.clamp(0.0, 1.0),
-                        onChanged: (v) => controller.api.setVolume(v),
+                        value: vol,
+                        onChanged: (v) => setState(() => _draggingVolume = v),
+                        onChangeEnd: (v) {
+                          setState(() => _draggingVolume = null);
+                          widget.controller.api.setVolume(v);
+                        },
                       ),
                     ),
                     const Icon(Icons.volume_up),
@@ -156,53 +173,59 @@ class NowPlayingScreen extends StatelessWidget {
     );
   }
 
-  void _showQueueSheet(BuildContext context, PlayerState st) {
+  void _showQueueSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
-      builder: (ctx) => Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Row(
-              children: [
-                Text('Playback Queue (${st.queue.length})', style: Theme.of(ctx).textTheme.titleMedium),
-                const Spacer(),
-                TextButton(
-                  onPressed: () {
-                    controller.api.queueAction('clear');
-                    Navigator.pop(ctx);
-                  },
-                  child: const Text('Clear'),
+      builder: (ctx) => AnimatedBuilder(
+        animation: widget.controller,
+        builder: (ctx, _) {
+          final st = widget.controller.playerState;
+          return Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Row(
+                  children: [
+                    Text('Playback Queue (${st.queue.length})', style: Theme.of(ctx).textTheme.titleMedium),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () {
+                        widget.controller.api.queueAction('clear');
+                        Navigator.pop(ctx);
+                      },
+                      child: const Text('Clear'),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: st.queue.isEmpty
-                ? const Center(child: Text('Queue is empty'))
-                : ListView.builder(
-                    itemCount: st.queue.length,
-                    itemBuilder: (_, idx) {
-                      final t = st.queue[idx];
-                      final isCurrent = idx == st.queueIndex;
-                      return ListTile(
-                        leading: Icon(isCurrent ? Icons.equalizer : Icons.music_note),
-                        title: Text(
-                          t.title,
-                          style: isCurrent ? TextStyle(color: Theme.of(ctx).colorScheme.primary) : null,
-                        ),
-                        subtitle: Text('${t.artist} • ${t.album}'),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.close),
-                          onPressed: () => controller.api.queueAction('remove', index: idx),
-                        ),
-                        onTap: () => controller.api.playTrack(t.sha256),
-                      );
-                    },
-                  ),
-          ),
-        ],
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: st.queue.isEmpty
+                    ? const Center(child: Text('Queue is empty'))
+                    : ListView.builder(
+                        itemCount: st.queue.length,
+                        itemBuilder: (_, idx) {
+                          final t = st.queue[idx];
+                          final isCurrent = idx == st.queueIndex;
+                          return ListTile(
+                            leading: Icon(isCurrent ? Icons.equalizer : Icons.music_note),
+                            title: Text(
+                              t.title,
+                              style: isCurrent ? TextStyle(color: Theme.of(ctx).colorScheme.primary) : null,
+                            ),
+                            subtitle: Text('${t.artist} • ${t.album}'),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.close),
+                              onPressed: () => widget.controller.api.queueAction('remove', index: idx),
+                            ),
+                            onTap: () => widget.controller.api.playTrack(t.sha256),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	_ "modernc.org/sqlite"
 )
@@ -165,10 +166,17 @@ CREATE TABLE IF NOT EXISTS playlists (
 	updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS sessions (
+	token      TEXT PRIMARY KEY,
+	username   TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
 CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_by ON tracks(uploaded_by);
 CREATE INDEX IF NOT EXISTS idx_playlists_username ON playlists(username);
+CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 `
 	_, err := s.db.Exec(schema)
 	return err
@@ -213,6 +221,25 @@ func (s *Store) UpdateUserPassword(ctx context.Context, username, passwordHash s
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) CreateSession(ctx context.Context, token, username string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO sessions(token, username) VALUES (?, ?)`,
+		token, username,
+	)
+	return err
+}
+
+func (s *Store) GetSessionUsername(ctx context.Context, token string) (string, error) {
+	var username string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT username FROM sessions WHERE token = ?`, token,
+	).Scan(&username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return username, err
 }
 
 func (s *Store) GetTrack(ctx context.Context, sha256 string) (Track, error) {
@@ -309,10 +336,11 @@ type TrackFilter struct {
 
 func (s *Store) ListTracks(ctx context.Context, f TrackFilter) ([]Track, error) {
 	sortCol := map[string]string{
-		"title":       "t.title",
-		"artist":      "t.artist",
-		"album":       "t.album",
-		"uploaded_at": "t.uploaded_at",
+		"title":        "t.title COLLATE NOCASE",
+		"artist":       "t.artist COLLATE NOCASE",
+		"album":        "t.album COLLATE NOCASE",
+		"track_number": "t.track_number",
+		"uploaded_at":  "t.uploaded_at",
 	}[f.Sort]
 	if sortCol == "" {
 		sortCol = "t.uploaded_at"
@@ -345,7 +373,7 @@ func (s *Store) ListTracks(ctx context.Context, f TrackFilter) ([]Track, error) 
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
-	query += fmt.Sprintf(" ORDER BY %s COLLATE NOCASE %s, t.track_number ASC LIMIT ? OFFSET ?", sortCol, order)
+	query += fmt.Sprintf(" ORDER BY %s %s, t.track_number ASC, t.title COLLATE NOCASE ASC LIMIT ? OFFSET ?", sortCol, order)
 	args = append(args, limit, f.Offset)
 
 	return s.queryTracks(ctx, query, args...)
@@ -436,9 +464,10 @@ func (s *Store) ListAlbums(ctx context.Context, artistFilter string) ([]AlbumSum
 
 	for i := range albums {
 		tracks, err := s.ListTracks(ctx, TrackFilter{
-			Album: albums[i].Album,
-			Sort:  "title",
-			Order: "asc",
+			Artist: artistFilter,
+			Album:  albums[i].Album,
+			Sort:   "track_number",
+			Order:  "asc",
 		})
 		if err != nil {
 			return nil, err
@@ -497,19 +526,31 @@ func (s *Store) Search(ctx context.Context, username, q, artist, album, uploaded
 	}
 	res.Tracks = tracks
 
-	// Derive matching artists & albums from matched tracks or query string
-	artistSeen := map[string]bool{}
-	albumSeen := map[string]bool{}
+	// Derive matching artists & albums with accurate matched counts from matched tracks
+	artistIdx := map[string]int{}
+	artistAlbums := map[string]map[string]struct{}{}
+	albumIdx := map[string]int{}
 	for _, t := range tracks {
-		if !artistSeen[t.Artist] {
-			artistSeen[t.Artist] = true
+		idx, ok := artistIdx[t.Artist]
+		if !ok {
+			idx = len(res.Artists)
+			artistIdx[t.Artist] = idx
+			artistAlbums[t.Artist] = map[string]struct{}{}
 			res.Artists = append(res.Artists, ArtistSummary{Artist: t.Artist})
 		}
+		res.Artists[idx].TrackCount++
+		artistAlbums[t.Artist][t.Album] = struct{}{}
+		res.Artists[idx].AlbumCount = len(artistAlbums[t.Artist])
+
 		key := t.Album + "\x00" + t.Artist
-		if !albumSeen[key] {
-			albumSeen[key] = true
+		aIdx, ok := albumIdx[key]
+		if !ok {
+			aIdx = len(res.Albums)
+			albumIdx[key] = aIdx
 			res.Albums = append(res.Albums, AlbumSummary{Album: t.Album, Artist: t.Artist})
 		}
+		res.Albums[aIdx].TrackCount++
+		res.Albums[aIdx].Tracks = append(res.Albums[aIdx].Tracks, t)
 	}
 
 	if username != "" {
@@ -531,7 +572,7 @@ func buildFTSPrefixQuery(raw string) string {
 	parts := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
 		cleaned := strings.Map(func(r rune) rune {
-			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
 				return r
 			}
 			return -1
@@ -550,7 +591,8 @@ func (s *Store) UpsertPlaylistIndex(ctx context.Context, p PlaylistSummary) erro
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			track_count = excluded.track_count,
-			updated_at = CURRENT_TIMESTAMP`,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE playlists.username = excluded.username`,
 		p.ID, p.Username, p.Name, p.TrackCount,
 	)
 	return err

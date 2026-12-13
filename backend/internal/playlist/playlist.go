@@ -9,13 +9,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/dropdeck/backend/internal/db"
 )
 
-var ErrNotFound = errors.New("playlist not found")
+var (
+	ErrNotFound    = errors.New("playlist not found")
+	ErrInvalidName = errors.New("playlist name is required")
+	idPattern      = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+)
 
 // Playlist is the persisted JSON representation stored per user.
 type Playlist struct {
@@ -46,14 +51,17 @@ func (s *Service) userPlaylistsDir(username string) string {
 	return filepath.Join(s.usersDir, username, "playlists")
 }
 
-func (s *Service) playlistPath(username, id string) string {
-	return filepath.Join(s.userPlaylistsDir(username), id+".json")
+func (s *Service) playlistPath(username, id string) (string, error) {
+	if !idPattern.MatchString(id) {
+		return "", ErrNotFound
+	}
+	return filepath.Join(s.userPlaylistsDir(username), id+".json"), nil
 }
 
 func (s *Service) Create(ctx context.Context, username, name string, trackSHA256s []string) (PlaylistDetail, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return PlaylistDetail{}, errors.New("playlist name is required")
+		return PlaylistDetail{}, ErrInvalidName
 	}
 	if trackSHA256s == nil {
 		trackSHA256s = []string{}
@@ -81,7 +89,11 @@ func (s *Service) Create(ctx context.Context, username, name string, trackSHA256
 }
 
 func (s *Service) Get(ctx context.Context, username, id string) (PlaylistDetail, error) {
-	raw, err := os.ReadFile(s.playlistPath(username, id))
+	path, err := s.playlistPath(username, id)
+	if err != nil {
+		return PlaylistDetail{}, err
+	}
+	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return PlaylistDetail{}, ErrNotFound
 	}
@@ -132,7 +144,11 @@ func (s *Service) Update(ctx context.Context, username, id, name string, trackSH
 }
 
 func (s *Service) Delete(ctx context.Context, username, id string) error {
-	err := os.Remove(s.playlistPath(username, id))
+	path, err := s.playlistPath(username, id)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return ErrNotFound
 	}
@@ -146,16 +162,83 @@ func (s *Service) List(ctx context.Context, username, q string) ([]db.PlaylistSu
 	return s.store.ListPlaylists(ctx, username, q)
 }
 
+// SyncAllFromDisk scans per-user playlist JSON files on disk and ensures the SQLite index is up to date.
+func (s *Service) SyncAllFromDisk(ctx context.Context) error {
+	userEntries, err := os.ReadDir(s.usersDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	for _, ue := range userEntries {
+		if !ue.IsDir() {
+			continue
+		}
+		username := ue.Name()
+		if _, err := s.store.GetUser(ctx, username); err != nil {
+			continue
+		}
+		plDir := s.userPlaylistsDir(username)
+		files, err := os.ReadDir(plDir)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(plDir, f.Name()))
+			if err != nil {
+				continue
+			}
+			var pl Playlist
+			if err := json.Unmarshal(raw, &pl); err != nil {
+				continue
+			}
+			if !idPattern.MatchString(pl.ID) || pl.Name == "" {
+				continue
+			}
+			pl.Username = username
+			_ = s.syncIndex(ctx, pl)
+		}
+	}
+	return nil
+}
+
 func (s *Service) saveFile(pl Playlist) error {
 	dir := s.userPlaylistsDir(pl.Username)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path, err := s.playlistPath(pl.Username, pl.ID)
+	if err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(pl, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.playlistPath(pl.Username, pl.ID), data, 0o644)
+	tmp, err := os.CreateTemp(dir, ".playlist-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func (s *Service) syncIndex(ctx context.Context, pl Playlist) error {

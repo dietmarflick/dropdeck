@@ -15,11 +15,23 @@ class PlaylistsScreen extends StatefulWidget {
 class _PlaylistsScreenState extends State<PlaylistsScreen> {
   List<PlaylistSummary> _playlists = [];
   bool _loading = false;
+  bool _wasConnected = false;
 
   @override
   void initState() {
     super.initState();
+    _wasConnected = widget.controller.connected;
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant PlaylistsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nowConnected = widget.controller.connected;
+    if (nowConnected && !_wasConnected) {
+      _load();
+    }
+    _wasConnected = nowConnected;
   }
 
   Future<void> _load() async {

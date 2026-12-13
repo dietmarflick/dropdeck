@@ -18,6 +18,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
 
   bool _myUploadsOnly = false;
   bool _loading = false;
+  bool _wasConnected = false;
   int _lastRevision = -1;
 
   List<Track> _tracks = [];
@@ -29,15 +30,18 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
   void initState() {
     super.initState();
     _tabCtrl = TabController(length: 4, vsync: this);
+    _wasConnected = widget.controller.connected;
     _refresh();
   }
 
   @override
   void didUpdateWidget(covariant LibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_lastRevision != widget.controller.libraryRevision) {
+    final nowConnected = widget.controller.connected;
+    if ((nowConnected && !_wasConnected) || _lastRevision != widget.controller.libraryRevision) {
       _refresh();
     }
+    _wasConnected = nowConnected;
   }
 
   @override
@@ -145,6 +149,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
                         },
                       ),
                   ],
+                  onChanged: (_) => setState(() {}),
                   onSubmitted: (_) => _refresh(),
                 ),
               ),

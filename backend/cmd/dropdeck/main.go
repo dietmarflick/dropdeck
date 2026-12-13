@@ -39,6 +39,9 @@ func main() {
 		log.Fatalf("init library: %v", err)
 	}
 	plSvc := playlist.NewService(store, cfg.UsersDir())
+	if err := plSvc.SyncAllFromDisk(context.Background()); err != nil {
+		log.Printf("warning: failed to sync playlists from disk: %v", err)
+	}
 
 	var (
 		audioBackend player.AudioBackend
@@ -48,7 +51,7 @@ func main() {
 		audioBackend = player.NewNoopBackend()
 		audioMode = "noop"
 	} else {
-		beepBackend, err := player.NewBeepBackend(cfg.SampleRate)
+		beepBackend, err := player.NewBeepBackend(cfg.SampleRate, cfg.ALSADevice)
 		if err != nil {
 			log.Printf("audio hardware unavailable (%v), falling back to noop player", err)
 			audioBackend = player.NewNoopBackend()

@@ -86,6 +86,9 @@ func (s *Service) LoginOrRegister(ctx context.Context, username, password string
 	if err != nil {
 		return "", db.User{}, err
 	}
+	if err := s.store.CreateSession(ctx, tok, u.Username); err != nil {
+		return "", db.User{}, err
+	}
 	s.mu.Lock()
 	s.tokens[tok] = u.Username
 	s.mu.Unlock()
@@ -109,7 +112,7 @@ func (s *Service) SetPassword(ctx context.Context, username, newPassword string)
 // AuthenticateRequest resolves a user from Bearer token, ?token= query param, or Basic Auth.
 func (s *Service) AuthenticateRequest(r *http.Request) (string, error) {
 	if tok := r.URL.Query().Get("token"); tok != "" {
-		if username, ok := s.lookupToken(tok); ok {
+		if username, ok := s.lookupToken(r.Context(), tok); ok {
 			return username, nil
 		}
 	}
@@ -117,7 +120,7 @@ func (s *Service) AuthenticateRequest(r *http.Request) (string, error) {
 	authHeader := r.Header.Get("Authorization")
 	if strings.HasPrefix(authHeader, "Bearer ") {
 		tok := strings.TrimPrefix(authHeader, "Bearer ")
-		if username, ok := s.lookupToken(tok); ok {
+		if username, ok := s.lookupToken(r.Context(), tok); ok {
 			return username, nil
 		}
 		return "", ErrInvalidCredentials
@@ -154,7 +157,9 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		username, err := s.AuthenticateRequest(r)
 		if err != nil {
-			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 			return
 		}
 		ctx := context.WithValue(r.Context(), userCtxKey, username)
@@ -168,11 +173,22 @@ func UsernameFromContext(ctx context.Context) string {
 	return v
 }
 
-func (s *Service) lookupToken(tok string) (string, bool) {
+func (s *Service) lookupToken(ctx context.Context, tok string) (string, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	u, ok := s.tokens[tok]
-	return u, ok
+	s.mu.RUnlock()
+	if ok {
+		return u, true
+	}
+
+	u, err := s.store.GetSessionUsername(ctx, tok)
+	if err != nil {
+		return "", false
+	}
+	s.mu.Lock()
+	s.tokens[tok] = u
+	s.mu.Unlock()
+	return u, true
 }
 
 func (s *Service) ensureUserDirs(username string) error {

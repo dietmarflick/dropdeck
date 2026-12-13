@@ -17,6 +17,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _userCtrl;
   late final TextEditingController _passCtrl;
   bool _saving = false;
+  bool _dirty = false;
 
   @override
   void initState() {
@@ -24,6 +25,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _urlCtrl = TextEditingController(text: widget.controller.settings.baseUrl);
     _userCtrl = TextEditingController(text: widget.controller.settings.username);
     _passCtrl = TextEditingController(text: widget.controller.settings.password);
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_dirty) {
+      final s = widget.controller.settings;
+      if (_urlCtrl.text != s.baseUrl) _urlCtrl.text = s.baseUrl;
+      if (_userCtrl.text != s.username) _userCtrl.text = s.username;
+      if (_passCtrl.text != s.password) _passCtrl.text = s.password;
+    }
   }
 
   @override
@@ -44,7 +56,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (!mounted) return;
-    setState(() => _saving = false);
+    setState(() {
+      _saving = false;
+      _dirty = false;
+    });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(ok ? 'Connected to DropDeck server' : 'Connection failed: ${widget.controller.lastError ?? "unknown"}'),
@@ -84,6 +99,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 16),
         TextField(
           controller: _urlCtrl,
+          onChanged: (_) => _dirty = true,
           decoration: const InputDecoration(
             labelText: 'Backend URL',
             hintText: 'http://192.168.1.50:8080',
@@ -93,6 +109,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 12),
         TextField(
           controller: _userCtrl,
+          onChanged: (_) => _dirty = true,
           decoration: const InputDecoration(
             labelText: 'Username',
             border: OutlineInputBorder(),
@@ -102,6 +119,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         TextField(
           controller: _passCtrl,
           obscureText: true,
+          onChanged: (_) => _dirty = true,
           decoration: const InputDecoration(
             labelText: 'Password (optional)',
             helperText: 'Leave blank for passwordless user accounts',
