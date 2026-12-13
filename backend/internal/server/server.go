@@ -645,7 +645,7 @@ func (s *Server) handleListStars(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetStar(w http.ResponseWriter, r *http.Request) {
 	username := auth.UsernameFromContext(r.Context())
-	sha := r.PathValue("sha256")
+	sha := strings.ToLower(strings.TrimSpace(r.PathValue("sha256")))
 	var req struct {
 		Starred bool `json:"starred"`
 	}

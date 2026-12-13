@@ -217,6 +217,7 @@ func (s *Store) ensureColumn(table, column, colDef string) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	rows.Close()
 	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colDef))
 	return err
 }
@@ -702,7 +703,7 @@ func (s *Store) WipeStaleTracks(ctx context.Context, olderThan time.Time) ([]Tra
 	return s.deleteTracksWhere(
 		ctx,
 		`last_played_at IS NULL OR last_played_at < ?`,
-		[]any{olderThan.UTC()},
+		[]any{olderThan.UTC().Format("2006-01-02 15:04:05")},
 	)
 }
 

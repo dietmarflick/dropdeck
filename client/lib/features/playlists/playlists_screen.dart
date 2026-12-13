@@ -36,7 +36,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
 
   Future<void> _load() async {
     await widget.controller.refreshStarredTracks();
-    if (!widget.controller.connected) return;
+    if (!mounted || !widget.controller.connected) return;
     setState(() => _loading = true);
     try {
       final list = await widget.controller.api.listPlaylists();

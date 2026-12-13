@@ -502,12 +502,21 @@ func TestWipeLibraryAndStaleTracks(t *testing.T) {
 	}
 
 	// Wipe stale tracks (>30d or never played): t1 should be removed, t2 kept
-	deleted, err := store.WipeStaleTracks(ctx, time.Now().UTC().AddDate(0, -1, 0))
+	deleted, err := store.WipeStaleTracks(ctx, time.Now().UTC().AddDate(0, 0, -30))
 	if err != nil {
 		t.Fatalf("WipeStaleTracks: %v", err)
 	}
 	if len(deleted) != 1 || deleted[0].SHA256 != t1.SHA256 {
 		t.Fatalf("expected only t1 wiped, got %+v", deleted)
+	}
+
+	// Same-day cutoff 1 hour earlier must still keep recently played t2
+	deletedSameDay, err := store.WipeStaleTracks(ctx, time.Now().UTC().Add(-1*time.Hour))
+	if err != nil {
+		t.Fatalf("WipeStaleTracks same-day: %v", err)
+	}
+	if len(deletedSameDay) != 0 {
+		t.Fatalf("expected recently played t2 kept on same-day cutoff, got %+v", deletedSameDay)
 	}
 	if err := libSvc.DeleteTrackFiles(deleted[0].SHA256, deleted[0].Ext); err != nil {
 		t.Fatalf("DeleteTrackFiles: %v", err)
