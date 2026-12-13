@@ -40,6 +40,10 @@ class DropDeckController extends ChangeNotifier {
   List<LocalTrack> _remoteContextQueue = const [];
   int _remoteContextIndex = -1;
   String? _prefetchedNextPath;
+  int _remoteContextGen = 0;
+
+  static final RegExp _sha256Pattern = RegExp(r'^[0-9a-fA-F]{64}$');
+  static bool _isRemoteSha(String value) => _sha256Pattern.hasMatch(value);
 
   // Starred songs state (persisted locally + synced per-user on server)
   Set<String> starredSha256s = {};
@@ -437,6 +441,7 @@ class DropDeckController extends ChangeNotifier {
   }
 
   void _clearRemoteContextQueue() {
+    _remoteContextGen++;
     _remoteContextQueue = const [];
     _remoteContextIndex = -1;
     _prefetchedNextPath = null;
@@ -462,6 +467,7 @@ class DropDeckController extends ChangeNotifier {
   }
 
   Future<void> _prefetchNextContextTrack() async {
+    final gen = _remoteContextGen;
     final nextIdx = _remoteContextIndex + 1;
     if (!connected || nextIdx < 0 || nextIdx >= _remoteContextQueue.length) {
       return;
@@ -473,9 +479,12 @@ class DropDeckController extends ChangeNotifier {
     final remoteTrack = await backgroundSync.prefetchTrack(nextTrack);
     if (remoteTrack == null) return;
     // Ensure context hasn't changed while uploading
-    if (_remoteContextIndex + 1 != nextIdx || !connected) return;
-    final alreadyInQueue = remotePlayerState.queue.any((q) => q.sha256 == remoteTrack.sha256);
-    if (!alreadyInQueue) {
+    if (gen != _remoteContextGen || _remoteContextIndex + 1 != nextIdx || !connected) return;
+    final nextQueueIdx = remotePlayerState.queueIndex + 1;
+    final alreadyQueuedNext = nextQueueIdx >= 0 &&
+        nextQueueIdx < remotePlayerState.queue.length &&
+        remotePlayerState.queue[nextQueueIdx].sha256 == remoteTrack.sha256;
+    if (!alreadyQueuedNext) {
       try {
         remotePlayerState = await api.queueAction('add', sha256: remoteTrack.sha256);
         notifyListeners();
@@ -486,7 +495,7 @@ class DropDeckController extends ChangeNotifier {
   // --- Starred Songs & Dynamic Starred Playlist ---
 
   bool isTrackStarred(Track track) {
-    if (isLocalActive) {
+    if (!_isRemoteSha(track.sha256)) {
       if (starredLocalPaths.contains(track.sha256)) return true;
       final cachedSha = _localShaCache[track.sha256] ??
           backgroundSync.remoteTrackForPath(track.sha256)?.sha256;
@@ -500,7 +509,7 @@ class DropDeckController extends ChangeNotifier {
     final nextStarred = !currentlyStarred;
 
     String? sha;
-    if (isLocalActive) {
+    if (!_isRemoteSha(track.sha256)) {
       final path = track.sha256; // LocalTrack.toTrack uses filePath as sha256
       if (nextStarred) {
         starredLocalPaths = {...starredLocalPaths, path};
@@ -516,10 +525,11 @@ class DropDeckController extends ChangeNotifier {
       }
     } else {
       sha = track.sha256.toLowerCase();
-      // Also update any matching local path if synced
+      // Also update any matching local path if synced or hashed
       for (final lt in localTracks) {
-        final rt = backgroundSync.remoteTrackForPath(lt.filePath);
-        if (rt != null && rt.sha256.toLowerCase() == sha) {
+        final localSha = _localShaCache[lt.filePath] ??
+            backgroundSync.remoteTrackForPath(lt.filePath)?.sha256.toLowerCase();
+        if (localSha != null && localSha == sha) {
           if (nextStarred) {
             starredLocalPaths = {...starredLocalPaths, lt.filePath};
           } else {
@@ -558,9 +568,7 @@ class DropDeckController extends ChangeNotifier {
     try {
       final tracks = await api.listStarredTracks();
       remoteStarredTracks = tracks;
-      // Merge server stars into local SHA set
-      final serverShas = tracks.map((t) => t.sha256.toLowerCase()).toSet();
-      starredSha256s = {...starredSha256s, ...serverShas};
+      starredSha256s = tracks.map((t) => t.sha256.toLowerCase()).toSet();
       await settingsService.saveStars(starredSha256s, starredLocalPaths);
       notifyListeners();
     } catch (_) {}

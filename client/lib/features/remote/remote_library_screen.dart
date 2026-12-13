@@ -54,6 +54,22 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
     super.dispose();
   }
 
+  static List<AlbumSummary> _filterAlbums(List<AlbumSummary> albums) {
+    final out = <AlbumSummary>[];
+    for (final al in albums) {
+      final nonWav = al.tracks.where((t) => t.ext.toLowerCase() != '.wav').toList();
+      if (al.tracks.isEmpty || nonWav.isNotEmpty) {
+        out.add(AlbumSummary(
+          album: al.album,
+          artist: al.artist,
+          trackCount: al.tracks.isEmpty ? al.trackCount : nonWav.length,
+          tracks: nonWav,
+        ));
+      }
+    }
+    return out;
+  }
+
   Future<void> _refresh() async {
     if (!widget.controller.connected) return;
     _lastRevision = widget.controller.libraryRevision;
@@ -69,7 +85,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
         setState(() {
           _tracks = sr.tracks.where((t) => t.ext.toLowerCase() != '.wav').toList();
           _artists = sr.artists;
-          _albums = sr.albums;
+          _albums = _filterAlbums(sr.albums);
           _playlists = sr.playlists;
         });
       } else {
@@ -83,7 +99,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
         setState(() {
           _tracks = (results[0] as List<Track>).where((t) => t.ext.toLowerCase() != '.wav').toList();
           _artists = results[1] as List<ArtistSummary>;
-          _albums = results[2] as List<AlbumSummary>;
+          _albums = _filterAlbums(results[2] as List<AlbumSummary>);
           _playlists = results[3] as List<PlaylistSummary>;
         });
       }

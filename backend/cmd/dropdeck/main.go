@@ -55,7 +55,7 @@ func main() {
 			deleted, err = store.WipeAllTracks(ctx)
 		} else {
 			mode = "unplayed or >30d stale tracks"
-			deleted, err = store.WipeStaleTracks(ctx, time.Now().UTC().AddDate(0, -1, 0))
+			deleted, err = store.WipeStaleTracks(ctx, time.Now().UTC().AddDate(0, 0, -30))
 		}
 		if err != nil {
 			log.Fatalf("wipe %s: %v", mode, err)
