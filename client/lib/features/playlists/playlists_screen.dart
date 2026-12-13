@@ -236,32 +236,20 @@ class _PlaylistDetailPage extends StatefulWidget {
 
 class _PlaylistDetailPageState extends State<_PlaylistDetailPage> {
   late PlaylistDetail _detail;
+  late PlaylistDetail _lastSyncedDetail;
+  int _mutationVersion = 0;
+  int _lastSyncedVersion = 0;
 
   @override
   void initState() {
     super.initState();
     _detail = widget.detail;
+    _lastSyncedDetail = widget.detail;
   }
 
-  Future<void> _removeTrackAt(int idx) async {
-    final ids = _detail.tracks.map((t) => t.sha256).toList()..removeAt(idx);
-    final updated = await widget.controller.api.updatePlaylist(_detail.id, trackSha256s: ids);
-    if (!mounted) return;
-    setState(() => _detail = updated);
-    widget.onChanged();
-  }
-
-  Future<void> _reorderTracks(int oldIndex, int newIndex) async {
-    if (newIndex > oldIndex) {
-      newIndex -= 1;
-    }
-    if (oldIndex == newIndex) return;
-
-    final previous = _detail;
-    final tracks = [..._detail.tracks];
-    final moved = tracks.removeAt(oldIndex);
-    tracks.insert(newIndex, moved);
+  Future<void> _persistTrackOrder(List<Track> tracks, {required String errorPrefix}) async {
     final ids = tracks.map((t) => t.sha256).toList();
+    final version = ++_mutationVersion;
 
     setState(() {
       _detail = PlaylistDetail(
@@ -276,15 +264,40 @@ class _PlaylistDetailPageState extends State<_PlaylistDetailPage> {
     try {
       final updated = await widget.controller.api.updatePlaylist(_detail.id, trackSha256s: ids);
       if (!mounted) return;
-      setState(() => _detail = updated);
+      if (version >= _lastSyncedVersion) {
+        _lastSyncedVersion = version;
+        _lastSyncedDetail = updated;
+      }
+      if (version == _mutationVersion) {
+        setState(() => _detail = updated);
+      }
       widget.onChanged();
     } catch (e) {
       if (!mounted) return;
-      setState(() => _detail = previous);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to reorder playlist: $e')),
-      );
+      if (version == _mutationVersion) {
+        setState(() => _detail = _lastSyncedDetail);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$errorPrefix: $e')),
+        );
+      }
     }
+  }
+
+  Future<void> _removeTrackAt(int idx) async {
+    final tracks = [..._detail.tracks]..removeAt(idx);
+    await _persistTrackOrder(tracks, errorPrefix: 'Failed to remove track');
+  }
+
+  Future<void> _reorderTracks(int oldIndex, int newIndex) async {
+    if (newIndex > oldIndex) {
+      newIndex -= 1;
+    }
+    if (oldIndex == newIndex) return;
+
+    final tracks = [..._detail.tracks];
+    final moved = tracks.removeAt(oldIndex);
+    tracks.insert(newIndex, moved);
+    await _persistTrackOrder(tracks, errorPrefix: 'Failed to reorder playlist');
   }
 
   Key _itemKeyForIndex(int index) {

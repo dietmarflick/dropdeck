@@ -193,7 +193,7 @@ class LocalLibraryService {
       final explicitAlbumArtist = list
           .map((t) => t.albumArtist)
           .firstWhere((aa) => aa.isNotEmpty, orElse: () => '');
-      final distinctArtists = list.map((t) => t.artist).toSet();
+      final distinctArtists = list.map((t) => t.artist.trim().toLowerCase()).toSet();
       final displayArtist = explicitAlbumArtist.isNotEmpty
           ? explicitAlbumArtist
           : (distinctArtists.length == 1 ? list.first.artist : 'Various Artists');
