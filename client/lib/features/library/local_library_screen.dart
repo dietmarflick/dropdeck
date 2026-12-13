@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/background_sync_service.dart';
 import '../../core/controller.dart';
 import '../../core/local_library_service.dart';
 import '../../core/models.dart';
