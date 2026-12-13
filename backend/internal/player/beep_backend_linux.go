@@ -60,6 +60,12 @@ type BeepBackend struct {
 	volume   *effects.Volume
 	stopCh   chan struct{}
 	doneCh   chan struct{}
+
+	nextFile       *os.File
+	nextStreamer   beep.StreamSeekCloser
+	nextFormat     beep.Format
+	nextSrc        beep.Streamer
+	nextOnAdvanced func(int64)
 }
 
 func NewBeepBackend(sampleRate int, device string) (*BeepBackend, error) {
@@ -120,6 +126,7 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 	doneCh := make(chan struct{})
 
 	b.mu.Lock()
+	b.clearNextLocked()
 	b.file = f
 	b.streamer = streamer
 	b.format = format
@@ -137,6 +144,53 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 	return 0, nil
 }
 
+func (b *BeepBackend) PrepareNext(filePath string, onAdvanced func(int64)) error {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return fmt.Errorf("open next audio file: %w", err)
+	}
+
+	streamer, format, err := decodeAudio(f, filepath.Ext(filePath))
+	if err != nil {
+		f.Close()
+		return err
+	}
+
+	var src beep.Streamer = streamer
+	if format.SampleRate != b.sampleRate {
+		src = beep.Resample(4, format.SampleRate, b.sampleRate, streamer)
+	}
+
+	b.mu.Lock()
+	b.clearNextLocked()
+	b.nextFile = f
+	b.nextStreamer = streamer
+	b.nextFormat = format
+	b.nextSrc = src
+	b.nextOnAdvanced = onAdvanced
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *BeepBackend) ClearNext() {
+	b.mu.Lock()
+	b.clearNextLocked()
+	b.mu.Unlock()
+}
+
+func (b *BeepBackend) clearNextLocked() {
+	if b.nextStreamer != nil {
+		_ = b.nextStreamer.Close()
+		b.nextStreamer = nil
+	}
+	if b.nextFile != nil {
+		_ = b.nextFile.Close()
+		b.nextFile = nil
+	}
+	b.nextSrc = nil
+	b.nextOnAdvanced = nil
+}
+
 func (b *BeepBackend) streamLoop(src beep.Streamer, stopCh, doneCh chan struct{}, onFinished func()) {
 	defer close(doneCh)
 	const frames = 1024
@@ -152,7 +206,44 @@ func (b *BeepBackend) streamLoop(src beep.Streamer, stopCh, doneCh chan struct{}
 
 		b.mu.Lock()
 		n, ok := src.Stream(samples)
+		var advancedCb func(int64)
+		var advancedDurMs int64
+		if !ok && b.nextSrc != nil && b.ctrl != nil {
+			// Gapless transition: swap active streamer to preloaded next track without dropping ALSA.
+			oldStreamer := b.streamer
+			oldFile := b.file
+			b.streamer = b.nextStreamer
+			b.file = b.nextFile
+			b.format = b.nextFormat
+			b.ctrl.Streamer = b.nextSrc
+			advancedCb = b.nextOnAdvanced
+			if b.format.SampleRate > 0 && b.streamer.Len() > 0 {
+				advancedDurMs = b.format.SampleRate.D(b.streamer.Len()).Milliseconds()
+			}
+			b.nextStreamer = nil
+			b.nextFile = nil
+			b.nextSrc = nil
+			b.nextOnAdvanced = nil
+
+			if n < len(samples) {
+				n2, ok2 := src.Stream(samples[n:])
+				n += n2
+				ok = ok2
+			} else {
+				ok = true
+			}
+			if oldStreamer != nil {
+				_ = oldStreamer.Close()
+			}
+			if oldFile != nil {
+				_ = oldFile.Close()
+			}
+		}
 		b.mu.Unlock()
+
+		if advancedCb != nil {
+			go advancedCb(advancedDurMs)
+		}
 
 		if n > 0 {
 			for i := 0; i < n; i++ {
@@ -238,6 +329,7 @@ func (b *BeepBackend) Stop() error {
 	}
 
 	b.mu.Lock()
+	b.clearNextLocked()
 	if b.streamer != nil {
 		_ = b.streamer.Close()
 		b.streamer = nil

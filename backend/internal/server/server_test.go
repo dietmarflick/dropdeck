@@ -320,3 +320,66 @@ func TestUnicodeSearchAndAlbumArtistFilter(t *testing.T) {
 		t.Fatalf("expected tracks sorted by track_number, got %+v", albums[0].Tracks)
 	}
 }
+
+func TestPlayerModeGaplessAndQueueReplace(t *testing.T) {
+	handler, cleanup := newTestServer(t)
+	defer cleanup()
+
+	tok := loginUser(t, handler, "alice", "")
+
+	// Enable gapless mode via API
+	modeReq := httptest.NewRequest(http.MethodPost, "/api/player/mode", bytes.NewBufferString(`{"gapless":true}`))
+	modeReq.Header.Set("Authorization", "Bearer "+tok)
+	modeRec := httptest.NewRecorder()
+	handler.ServeHTTP(modeRec, modeReq)
+	if modeRec.Code != http.StatusOK {
+		t.Fatalf("mode failed: %d %s", modeRec.Code, modeRec.Body.String())
+	}
+	var st player.State
+	if err := json.Unmarshal(modeRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	if !st.Gapless {
+		t.Fatalf("expected gapless=true, got %+v", st)
+	}
+
+	// Upload two tracks and replace queue starting at index 1
+	wav1 := makeMinimalWAV()
+	wav2 := append(makeMinimalWAV(), 0x00, 0x00)
+	up1 := httptest.NewRequest(http.MethodPost, "/api/tracks/upload", bytes.NewReader(wav1))
+	up1.Header.Set("Authorization", "Bearer "+tok)
+	up1.Header.Set("X-Filename", "track1.wav")
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, up1)
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("upload 1 failed: %d", rec1.Code)
+	}
+	var r1 struct{ Track db.Track `json:"track"` }
+	_ = json.Unmarshal(rec1.Body.Bytes(), &r1)
+
+	up2 := httptest.NewRequest(http.MethodPost, "/api/tracks/upload", bytes.NewReader(wav2))
+	up2.Header.Set("Authorization", "Bearer "+tok)
+	up2.Header.Set("X-Filename", "track2.wav")
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, up2)
+	if rec2.Code != http.StatusCreated {
+		t.Fatalf("upload 2 failed: %d", rec2.Code)
+	}
+	var r2 struct{ Track db.Track `json:"track"` }
+	_ = json.Unmarshal(rec2.Body.Bytes(), &r2)
+
+	qBody := `{"action":"replace","track_sha256s":["` + r1.Track.SHA256 + `","` + r2.Track.SHA256 + `"],"start_index":1}`
+	qReq := httptest.NewRequest(http.MethodPost, "/api/player/queue", bytes.NewBufferString(qBody))
+	qReq.Header.Set("Authorization", "Bearer "+tok)
+	qRec := httptest.NewRecorder()
+	handler.ServeHTTP(qRec, qReq)
+	if qRec.Code != http.StatusOK {
+		t.Fatalf("queue replace failed: %d %s", qRec.Code, qRec.Body.String())
+	}
+	if err := json.Unmarshal(qRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal queue state: %v", err)
+	}
+	if len(st.Queue) != 2 || st.QueueIndex != 1 || st.CurrentTrack == nil || st.CurrentTrack.SHA256 != r2.Track.SHA256 {
+		t.Fatalf("unexpected state after queue replace: %+v", st)
+	}
+}

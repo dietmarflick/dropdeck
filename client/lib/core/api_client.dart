@@ -224,10 +224,11 @@ class ApiClient {
   Future<PlayerState> setVolume(double volume) async =>
       _playerAction('/api/player/volume', {'volume': volume});
 
-  Future<PlayerState> setMode({bool? shuffle, String? repeat}) async =>
+  Future<PlayerState> setMode({bool? shuffle, String? repeat, bool? gapless}) async =>
       _playerAction('/api/player/mode', {
         if (shuffle != null) 'shuffle': shuffle,
         if (repeat != null) 'repeat': repeat,
+        if (gapless != null) 'gapless': gapless,
       });
 
   Future<PlayerState> queueAction(String action, {String? sha256, int? index}) async =>
@@ -235,6 +236,13 @@ class ApiClient {
         'action': action,
         if (sha256 != null) 'sha256': sha256,
         if (index != null) 'index': index,
+      });
+
+  Future<PlayerState> replaceQueue(List<String> trackSha256s, {int startIndex = 0}) async =>
+      _playerAction('/api/player/queue', {
+        'action': 'replace',
+        'track_sha256s': trackSha256s,
+        'start_index': startIndex,
       });
 
   Future<PlayerState> _playerAction(String path, [Map<String, dynamic>? body]) async {

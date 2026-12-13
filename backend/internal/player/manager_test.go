@@ -59,12 +59,57 @@ func TestManagerQueueAndControls(t *testing.T) {
 
 	repeatAll := player.RepeatAll
 	shuf := true
-	if err := pm.SetMode(&shuf, &repeatAll); err != nil {
+	gapless := true
+	if err := pm.SetMode(&shuf, &repeatAll, &gapless); err != nil {
 		t.Fatalf("SetMode: %v", err)
 	}
 	st = pm.State()
-	if !st.Shuffle || st.Repeat != player.RepeatAll {
+	if !st.Shuffle || st.Repeat != player.RepeatAll || !st.Gapless {
 		t.Fatalf("unexpected mode: %+v", st)
+	}
+}
+
+func TestManagerGaplessPreloadAndAdvance(t *testing.T) {
+	backend := player.NewNoopBackend()
+	pm := player.NewManager(backend, func(tr db.Track) string { return "/tmp/" + tr.SHA256 + tr.Ext })
+	defer pm.Close()
+
+	t1 := db.Track{SHA256: "aaa", Ext: ".mp3", Title: "One", DurationMs: 120000}
+	t2 := db.Track{SHA256: "bbb", Ext: ".mp3", Title: "Two", DurationMs: 180000}
+	t3 := db.Track{SHA256: "ccc", Ext: ".mp3", Title: "Three", DurationMs: 90000}
+
+	if err := pm.ReplaceQueueAndPlay([]db.Track{t1, t2, t3}); err != nil {
+		t.Fatalf("ReplaceQueueAndPlay: %v", err)
+	}
+	if backend.PreparedNextPath() != "" {
+		t.Fatalf("expected no prepared next track when gapless is disabled, got %q", backend.PreparedNextPath())
+	}
+
+	gapless := true
+	if err := pm.SetMode(nil, nil, &gapless); err != nil {
+		t.Fatalf("SetMode gapless: %v", err)
+	}
+	if backend.PreparedNextPath() != "/tmp/bbb.mp3" {
+		t.Fatalf("expected /tmp/bbb.mp3 prepared, got %q", backend.PreparedNextPath())
+	}
+
+	if !backend.TriggerGaplessAdvance() {
+		t.Fatalf("expected TriggerGaplessAdvance to succeed")
+	}
+	st := pm.State()
+	if st.QueueIndex != 1 || st.CurrentTrack == nil || st.CurrentTrack.SHA256 != "bbb" {
+		t.Fatalf("expected queue index 1 (bbb), got %+v", st)
+	}
+	if backend.PreparedNextPath() != "/tmp/ccc.mp3" {
+		t.Fatalf("expected /tmp/ccc.mp3 prepared after advance, got %q", backend.PreparedNextPath())
+	}
+
+	gapless = false
+	if err := pm.SetMode(nil, nil, &gapless); err != nil {
+		t.Fatalf("SetMode gapless=false: %v", err)
+	}
+	if backend.PreparedNextPath() != "" {
+		t.Fatalf("expected prepared next track cleared when gapless disabled, got %q", backend.PreparedNextPath())
 	}
 }
 

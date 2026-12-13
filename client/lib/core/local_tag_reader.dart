@@ -1,0 +1,404 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+
+class ParsedAudioMetadata {
+  final String? title;
+  final String? artist;
+  final String? album;
+  final int trackNumber;
+  final int durationMs;
+
+  const ParsedAudioMetadata({
+    this.title,
+    this.artist,
+    this.album,
+    this.trackNumber = 0,
+    this.durationMs = 0,
+  });
+}
+
+/// Pure-Dart audio tag reader supporting MP3 (ID3v2.2/2.3/2.4 + ID3v1),
+/// FLAC (STREAMINFO + VORBIS_COMMENT), OGG (Vorbis comments), and WAV (fmt/data + LIST/INFO).
+/// Returns null title/artist/album when metadata is absent so callers can fall back to filename.
+class LocalTagReader {
+  static Future<ParsedAudioMetadata> readFile(File file) async {
+    final ext = p.extension(file.path).toLowerCase();
+    try {
+      final raf = await file.open();
+      try {
+        final fileLen = await raf.length();
+        if (fileLen <= 0) return const ParsedAudioMetadata();
+
+        // Read up to 256 KiB from the start of the file (covers almost all tag headers).
+        final headLen = fileLen < 262144 ? fileLen : 262144;
+        final head = await raf.read(headLen);
+
+        Uint8List? tail;
+        if (ext == '.mp3' && fileLen >= 128) {
+          await raf.setPosition(fileLen - 128);
+          tail = await raf.read(128);
+        }
+
+        return parseBytes(head, ext: ext, tail: tail);
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return const ParsedAudioMetadata();
+    }
+  }
+
+  static ParsedAudioMetadata parseBytes(
+    Uint8List head, {
+    required String ext,
+    Uint8List? tail,
+  }) {
+    switch (ext.toLowerCase()) {
+      case '.mp3':
+        return _parseMp3(head, tail);
+      case '.flac':
+        return _parseFlac(head);
+      case '.ogg':
+        return _parseOgg(head);
+      case '.wav':
+        return _parseWav(head);
+      default:
+        return const ParsedAudioMetadata();
+    }
+  }
+
+  static ParsedAudioMetadata _parseMp3(Uint8List head, Uint8List? tail) {
+    String? title;
+    String? artist;
+    String? album;
+    int trackNumber = 0;
+
+    // 1. Parse ID3v2 header if present.
+    if (head.length >= 10 &&
+        head[0] == 0x49 && // 'I'
+        head[1] == 0x44 && // 'D'
+        head[2] == 0x33) { // '3'
+      final majorVersion = head[3];
+      final flags = head[5];
+      final tagSize = _synchsafe32(head, 6);
+      var offset = 10;
+      final end = (10 + tagSize) < head.length ? (10 + tagSize) : head.length;
+
+      // Skip extended header if present (bit 6).
+      if ((flags & 0x40) != 0 && offset + 4 <= end) {
+        final extSize = majorVersion == 4
+            ? _synchsafe32(head, offset)
+            : _uint32BE(head, offset);
+        offset += majorVersion == 4 ? extSize : (4 + extSize);
+      }
+
+      if (majorVersion == 2) {
+        while (offset + 6 <= end) {
+          if (head[offset] == 0) break;
+          final frameId = latin1.decode(head.sublist(offset, offset + 3), allowInvalid: true);
+          final frameSize = (head[offset + 3] << 16) | (head[offset + 4] << 8) | head[offset + 5];
+          offset += 6;
+          if (frameSize <= 0 || offset + frameSize > end) break;
+          final payload = head.sublist(offset, offset + frameSize);
+          offset += frameSize;
+          final text = _decodeId3Text(payload);
+          if (frameId == 'TT2' && text.isNotEmpty) title ??= text;
+          if (frameId == 'TP1' && text.isNotEmpty) artist ??= text;
+          if (frameId == 'TAL' && text.isNotEmpty) album ??= text;
+          if (frameId == 'TRK' && trackNumber == 0) trackNumber = _parseTrackNum(text);
+        }
+      } else if (majorVersion == 3 || majorVersion == 4) {
+        while (offset + 10 <= end) {
+          if (head[offset] == 0) break;
+          final frameId = latin1.decode(head.sublist(offset, offset + 4), allowInvalid: true);
+          final frameSize = majorVersion == 4
+              ? _synchsafe32(head, offset + 4)
+              : _uint32BE(head, offset + 4);
+          offset += 10;
+          if (frameSize <= 0 || offset + frameSize > end) break;
+          final payload = head.sublist(offset, offset + frameSize);
+          offset += frameSize;
+          final text = _decodeId3Text(payload);
+          if (frameId == 'TIT2' && text.isNotEmpty) title ??= text;
+          if (frameId == 'TPE1' && text.isNotEmpty) artist ??= text;
+          if (frameId == 'TALB' && text.isNotEmpty) album ??= text;
+          if (frameId == 'TRCK' && trackNumber == 0) trackNumber = _parseTrackNum(text);
+        }
+      }
+    }
+
+    // 2. Fallback to ID3v1 trailer ("TAG", 128 bytes) for any missing fields.
+    final v1 = tail ?? (head.length >= 128 ? head.sublist(head.length - 128) : null);
+    if (v1 != null &&
+        v1.length >= 128 &&
+        v1[0] == 0x54 && // 'T'
+        v1[1] == 0x41 && // 'A'
+        v1[2] == 0x47) { // 'G'
+      final v1Title = _cleanNulls(latin1.decode(v1.sublist(3, 33), allowInvalid: true));
+      final v1Artist = _cleanNulls(latin1.decode(v1.sublist(33, 63), allowInvalid: true));
+      final v1Album = _cleanNulls(latin1.decode(v1.sublist(63, 93), allowInvalid: true));
+      if (title == null && v1Title.isNotEmpty) title = v1Title;
+      if (artist == null && v1Artist.isNotEmpty) artist = v1Artist;
+      if (album == null && v1Album.isNotEmpty) album = v1Album;
+      if (trackNumber == 0 && v1[125] == 0 && v1[126] > 0) {
+        trackNumber = v1[126];
+      }
+    }
+
+    return ParsedAudioMetadata(
+      title: title,
+      artist: artist,
+      album: album,
+      trackNumber: trackNumber,
+    );
+  }
+
+  static ParsedAudioMetadata _parseFlac(Uint8List data) {
+    if (data.length < 8 ||
+        data[0] != 0x66 || // 'f'
+        data[1] != 0x4C || // 'L'
+        data[2] != 0x61 || // 'a'
+        data[3] != 0x43) { // 'C'
+      return const ParsedAudioMetadata();
+    }
+
+    String? title;
+    String? artist;
+    String? album;
+    int trackNumber = 0;
+    int durationMs = 0;
+
+    var offset = 4;
+    while (offset + 4 <= data.length) {
+      final header = data[offset];
+      final isLast = (header & 0x80) != 0;
+      final blockType = header & 0x7F;
+      final blockLen = (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3];
+      offset += 4;
+      if (offset + blockLen > data.length) break;
+
+      if (blockType == 0 && blockLen >= 18) {
+        // STREAMINFO: bytes 10..17 contain 20-bit sampleRate, 3-bit channels, 5-bit bps, 36-bit totalSamples.
+        final b = data.sublist(offset + 10, offset + 18);
+        final sampleRate = (b[0] << 12) | (b[1] << 4) | ((b[2] & 0xF0) >> 4);
+        final totalSamples = ((b[3] & 0x0F) << 32) |
+            (b[4] << 24) |
+            (b[5] << 16) |
+            (b[6] << 8) |
+            b[7];
+        if (sampleRate > 0 && totalSamples > 0) {
+          durationMs = (totalSamples * 1000) ~/ sampleRate;
+        }
+      } else if (blockType == 4) {
+        // VORBIS_COMMENT
+        final comments = _parseVorbisComments(data.sublist(offset, offset + blockLen));
+        title ??= comments['TITLE'];
+        artist ??= comments['ARTIST'];
+        album ??= comments['ALBUM'];
+        if (trackNumber == 0 && comments['TRACKNUMBER'] != null) {
+          trackNumber = _parseTrackNum(comments['TRACKNUMBER']!);
+        }
+      }
+
+      offset += blockLen;
+      if (isLast) break;
+    }
+
+    return ParsedAudioMetadata(
+      title: title,
+      artist: artist,
+      album: album,
+      trackNumber: trackNumber,
+      durationMs: durationMs,
+    );
+  }
+
+  static ParsedAudioMetadata _parseOgg(Uint8List data) {
+    // Locate Vorbis comment header signature: 0x03 'v' 'o' 'r' 'b' 'i' 's'
+    const sig = [0x03, 0x76, 0x6F, 0x72, 0x62, 0x69, 0x73];
+    final idx = _indexOfBytes(data, sig);
+    if (idx < 0 || idx + sig.length >= data.length) {
+      return const ParsedAudioMetadata();
+    }
+    final comments = _parseVorbisComments(data.sublist(idx + sig.length));
+    return ParsedAudioMetadata(
+      title: comments['TITLE'],
+      artist: comments['ARTIST'],
+      album: comments['ALBUM'],
+      trackNumber: comments['TRACKNUMBER'] != null ? _parseTrackNum(comments['TRACKNUMBER']!) : 0,
+    );
+  }
+
+  static ParsedAudioMetadata _parseWav(Uint8List data) {
+    if (data.length < 12 ||
+        latin1.decode(data.sublist(0, 4), allowInvalid: true) != 'RIFF' ||
+        latin1.decode(data.sublist(8, 12), allowInvalid: true) != 'WAVE') {
+      return const ParsedAudioMetadata();
+    }
+
+    String? title;
+    String? artist;
+    String? album;
+    int trackNumber = 0;
+    int byteRate = 0;
+    int dataBytes = 0;
+
+    var offset = 12;
+    while (offset + 8 <= data.length) {
+      final chunkId = latin1.decode(data.sublist(offset, offset + 4), allowInvalid: true);
+      final chunkSize = _uint32LE(data, offset + 4);
+      offset += 8;
+
+      if (chunkId == 'fmt ' && offset + 16 <= data.length) {
+        byteRate = _uint32LE(data, offset + 8);
+      } else if (chunkId == 'data') {
+        dataBytes = chunkSize;
+      } else if (chunkId == 'LIST' && offset + 4 <= data.length) {
+        final listType = latin1.decode(data.sublist(offset, offset + 4), allowInvalid: true);
+        if (listType == 'INFO') {
+          var sub = offset + 4;
+          final listEnd = (offset + chunkSize) < data.length ? (offset + chunkSize) : data.length;
+          while (sub + 8 <= listEnd) {
+            final subId = latin1.decode(data.sublist(sub, sub + 4), allowInvalid: true);
+            final subSize = _uint32LE(data, sub + 4);
+            sub += 8;
+            if (sub + subSize > listEnd) break;
+            final val = _cleanNulls(utf8.decode(data.sublist(sub, sub + subSize), allowMalformed: true));
+            if (subId == 'INAM' && val.isNotEmpty) title ??= val;
+            if (subId == 'IART' && val.isNotEmpty) artist ??= val;
+            if (subId == 'IPRD' && val.isNotEmpty) album ??= val;
+            if (subId == 'ITRK' && trackNumber == 0) trackNumber = _parseTrackNum(val);
+            sub += subSize + (subSize & 1);
+          }
+        }
+      }
+
+      if (offset + chunkSize > data.length) break;
+      offset += chunkSize + (chunkSize & 1);
+    }
+
+    final durationMs = (byteRate > 0 && dataBytes > 0) ? (dataBytes * 1000) ~/ byteRate : 0;
+    return ParsedAudioMetadata(
+      title: title,
+      artist: artist,
+      album: album,
+      trackNumber: trackNumber,
+      durationMs: durationMs,
+    );
+  }
+
+  static Map<String, String> _parseVorbisComments(Uint8List data) {
+    final result = <String, String>{};
+    if (data.length < 8) return result;
+    final vendorLen = _uint32LE(data, 0);
+    var offset = 4 + vendorLen;
+    if (offset + 4 > data.length) return result;
+    final count = _uint32LE(data, offset);
+    offset += 4;
+    for (var i = 0; i < count; i++) {
+      if (offset + 4 > data.length) break;
+      final len = _uint32LE(data, offset);
+      offset += 4;
+      if (len < 0 || offset + len > data.length) break;
+      final entry = utf8.decode(data.sublist(offset, offset + len), allowMalformed: true);
+      offset += len;
+      final eq = entry.indexOf('=');
+      if (eq > 0) {
+        final key = entry.substring(0, eq).toUpperCase().trim();
+        final val = entry.substring(eq + 1).trim();
+        if (val.isNotEmpty && !result.containsKey(key)) {
+          result[key] = val;
+        }
+      }
+    }
+    return result;
+  }
+
+  static String _decodeId3Text(Uint8List payload) {
+    if (payload.isEmpty) return '';
+    final encoding = payload[0];
+    final bytes = payload.sublist(1);
+    if (bytes.isEmpty) return '';
+
+    switch (encoding) {
+      case 0: // ISO-8859-1
+        return _cleanNulls(latin1.decode(bytes, allowInvalid: true));
+      case 1: // UTF-16 with BOM
+        return _cleanNulls(_decodeUtf16WithBom(bytes));
+      case 2: // UTF-16BE without BOM
+        return _cleanNulls(_decodeUtf16(bytes, littleEndian: false));
+      case 3: // UTF-8
+        return _cleanNulls(utf8.decode(bytes, allowMalformed: true));
+      default:
+        return _cleanNulls(utf8.decode(payload, allowMalformed: true));
+    }
+  }
+
+  static String _decodeUtf16WithBom(Uint8List bytes) {
+    if (bytes.length < 2) return '';
+    var littleEndian = false;
+    var start = 0;
+    if (bytes[0] == 0xFF && bytes[1] == 0xFE) {
+      littleEndian = true;
+      start = 2;
+    } else if (bytes[0] == 0xFE && bytes[1] == 0xFF) {
+      littleEndian = false;
+      start = 2;
+    }
+    return _decodeUtf16(bytes.sublist(start), littleEndian: littleEndian);
+  }
+
+  static String _decodeUtf16(Uint8List bytes, {required bool littleEndian}) {
+    final codeUnits = <int>[];
+    for (var i = 0; i + 1 < bytes.length; i += 2) {
+      final unit = littleEndian
+          ? (bytes[i] | (bytes[i + 1] << 8))
+          : ((bytes[i] << 8) | bytes[i + 1]);
+      if (unit == 0) break;
+      codeUnits.add(unit);
+    }
+    return String.fromCharCodes(codeUnits);
+  }
+
+  static String _cleanNulls(String s) {
+    final nul = s.indexOf('\u0000');
+    final trimmed = nul >= 0 ? s.substring(0, nul) : s;
+    return trimmed.trim();
+  }
+
+  static int _parseTrackNum(String raw) {
+    final slash = raw.indexOf('/');
+    final part = (slash >= 0 ? raw.substring(0, slash) : raw).trim();
+    return int.tryParse(part) ?? 0;
+  }
+
+  static int _synchsafe32(Uint8List b, int offset) =>
+      ((b[offset] & 0x7F) << 21) |
+      ((b[offset + 1] & 0x7F) << 14) |
+      ((b[offset + 2] & 0x7F) << 7) |
+      (b[offset + 3] & 0x7F);
+
+  static int _uint32BE(Uint8List b, int offset) =>
+      (b[offset] << 24) | (b[offset + 1] << 16) | (b[offset + 2] << 8) | b[offset + 3];
+
+  static int _uint32LE(Uint8List b, int offset) =>
+      b[offset] | (b[offset + 1] << 8) | (b[offset + 2] << 16) | (b[offset + 3] << 24);
+
+  static int _indexOfBytes(Uint8List haystack, List<int> needle) {
+    if (needle.isEmpty || haystack.length < needle.length) return -1;
+    for (var i = 0; i <= haystack.length - needle.length; i++) {
+      var matched = true;
+      for (var j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) return i;
+    }
+    return -1;
+  }
+}

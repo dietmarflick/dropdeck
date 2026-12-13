@@ -29,6 +29,7 @@ type Manager struct {
 	volume     float64
 	shuffle    bool
 	repeat     RepeatMode
+	gapless    bool
 	durationMs int64
 	playGen    uint64
 
@@ -105,6 +106,7 @@ func (m *Manager) snapshotLocked() State {
 		Volume:       m.volume,
 		Shuffle:      m.shuffle,
 		Repeat:       m.repeat,
+		Gapless:      m.gapless,
 		QueueIndex:   m.queueIndex,
 		Queue:        qCopy,
 	}
@@ -193,7 +195,50 @@ func (m *Manager) startAtLocked(idx int) error {
 		m.durationMs = track.DurationMs
 	}
 	m.status = StatusPlaying
+	m.syncPreparedNextLocked()
 	return nil
+}
+
+func (m *Manager) syncPreparedNextLocked() {
+	if !m.gapless || (m.status != StatusPlaying && m.status != StatusPaused) {
+		m.backend.ClearNext()
+		return
+	}
+	nextIdx := -1
+	if m.repeat == RepeatOne && m.queueIndex >= 0 && m.queueIndex < len(m.queue) {
+		nextIdx = m.queueIndex
+	} else {
+		nextIdx = m.nextIndexLocked()
+	}
+	if nextIdx < 0 || nextIdx >= len(m.queue) {
+		m.backend.ClearNext()
+		return
+	}
+	gen := m.playGen
+	nextTrack := m.queue[nextIdx]
+	path := m.resolvePath(nextTrack)
+	if err := m.backend.PrepareNext(path, func(durMs int64) {
+		m.onGaplessAdvanced(gen, nextIdx, durMs)
+	}); err != nil {
+		m.backend.ClearNext()
+	}
+}
+
+func (m *Manager) onGaplessAdvanced(gen uint64, nextIdx int, durMs int64) {
+	m.mu.Lock()
+	if m.playGen != gen || m.status != StatusPlaying || nextIdx < 0 || nextIdx >= len(m.queue) {
+		m.mu.Unlock()
+		return
+	}
+	m.queueIndex = nextIdx
+	if durMs > 0 {
+		m.durationMs = durMs
+	} else {
+		m.durationMs = m.queue[nextIdx].DurationMs
+	}
+	m.syncPreparedNextLocked()
+	m.mu.Unlock()
+	m.notify()
 }
 
 func (m *Manager) onTrackFinished(gen uint64) {
@@ -370,7 +415,7 @@ func (m *Manager) SetVolume(vol float64) error {
 	return err
 }
 
-func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode) error {
+func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool) error {
 	m.mu.Lock()
 	if shuffle != nil {
 		m.shuffle = *shuffle
@@ -381,6 +426,10 @@ func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode) error {
 			m.repeat = *repeat
 		}
 	}
+	if gapless != nil {
+		m.gapless = *gapless
+	}
+	m.syncPreparedNextLocked()
 	m.mu.Unlock()
 	m.notify()
 	return nil
@@ -389,6 +438,7 @@ func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode) error {
 func (m *Manager) QueueAdd(tracks ...db.Track) error {
 	m.mu.Lock()
 	m.queue = append(m.queue, tracks...)
+	m.syncPreparedNextLocked()
 	m.mu.Unlock()
 	m.notify()
 	return nil
@@ -404,6 +454,7 @@ func (m *Manager) QueuePlayNext(track db.Track) error {
 		copy(m.queue[insertAt+1:], m.queue[insertAt:])
 		m.queue[insertAt] = track
 	}
+	m.syncPreparedNextLocked()
 	m.mu.Unlock()
 	m.notify()
 	return nil
@@ -439,6 +490,7 @@ func (m *Manager) QueueRemove(index int) error {
 			}
 		}
 	}
+	m.syncPreparedNextLocked()
 	m.mu.Unlock()
 	m.notify()
 	return nil
@@ -458,6 +510,10 @@ func (m *Manager) QueueClear() error {
 }
 
 func (m *Manager) ReplaceQueueAndPlay(tracks []db.Track) error {
+	return m.ReplaceQueueAndPlayAt(tracks, 0)
+}
+
+func (m *Manager) ReplaceQueueAndPlayAt(tracks []db.Track, startIndex int) error {
 	m.mu.Lock()
 	m.playGen++
 	_ = m.backend.Stop()
@@ -471,7 +527,10 @@ func (m *Manager) ReplaceQueueAndPlay(tracks []db.Track) error {
 		m.notify()
 		return nil
 	}
-	err := m.startAtLocked(0)
+	if startIndex < 0 || startIndex >= len(m.queue) {
+		startIndex = 0
+	}
+	err := m.startAtLocked(startIndex)
 	m.mu.Unlock()
 	m.notify()
 	return err

@@ -101,6 +101,20 @@ jobs:
                   1,
               )
 
+          if "android.permission.READ_MEDIA_AUDIO" not in text:
+              text = text.replace(
+                  "<application",
+                  '    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>\n    <application',
+                  1,
+              )
+
+          if "android.permission.READ_EXTERNAL_STORAGE" not in text:
+              text = text.replace(
+                  "<application",
+                  '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n    <application',
+                  1,
+              )
+
           if "android:usesCleartextTraffic" not in text:
               text = text.replace(
                   "<application",
