@@ -86,7 +86,7 @@ jobs:
             fi
           fi
 
-      - name: Configure Android manifest for LAN HTTP/WebSocket
+      - name: Configure Android manifest and SDK for LAN HTTP/WebSocket
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -109,6 +109,45 @@ jobs:
               )
 
           manifest_path.write_text(text, encoding="utf-8")
+
+          kts_path = Path("android/build.gradle.kts")
+          groovy_path = Path("android/build.gradle")
+          if kts_path.exists():
+              kts_text = kts_path.read_text(encoding="utf-8")
+              if "com.android.library" not in kts_text:
+                  kts_text += """
+          subprojects {
+              if (!state.executed) {
+                  afterEvaluate {
+                      if (plugins.hasPlugin("com.android.library")) {
+                          extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
+                              if ((compileSdk ?: 0) < 36) {
+                                  compileSdk = 36
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+          """
+                  kts_path.write_text(kts_text, encoding="utf-8")
+          elif groovy_path.exists():
+              groovy_text = groovy_path.read_text(encoding="utf-8")
+              if "com.android.library" not in groovy_text:
+                  groovy_text += """
+          subprojects { subproject ->
+              if (!subproject.state.executed) {
+                  subproject.afterEvaluate {
+                      if (subproject.plugins.hasPlugin("com.android.library")) {
+                          subproject.android {
+                              compileSdkVersion 36
+                          }
+                      }
+                  }
+              }
+          }
+          """
+                  groovy_path.write_text(groovy_text, encoding="utf-8")
           PY
 
       - name: Install dependencies
