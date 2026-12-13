@@ -38,3 +38,4 @@ Optional environment variables:
 - [Architecture & Sync Flow](docs/architecture.md) — System design, Mermaid diagrams, and storage layout.
 - [Development & Operations](docs/development.md) — Building from source, cross-compilation, manual `systemd` setup, and CLI flags (`--help`, `--wipe-stale`, `--wipe-library`).
 - [API Reference](docs/api.md) — REST endpoints and WebSocket (`/api/ws`) protocol.
+- [Release Notes](docs/release-notes.md) — Changelog for DropDeck releases.
