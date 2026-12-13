@@ -128,6 +128,7 @@ class LocalLibraryService {
               tagTitle: meta.title,
               tagArtist: meta.artist,
               tagAlbum: meta.album,
+              tagAlbumArtist: meta.albumArtist,
               trackNumber: meta.trackNumber,
               durationMs: meta.durationMs,
             ),
@@ -177,7 +178,7 @@ class LocalLibraryService {
   static List<LocalAlbumSummary> groupAlbums(List<LocalTrack> tracks) {
     final byAlbum = <String, List<LocalTrack>>{};
     for (final t in tracks) {
-      final key = '${t.album}\u0000${t.artist}';
+      final key = '${t.album.trim().toLowerCase()}\u0000${t.albumArtist.trim().toLowerCase()}';
       byAlbum.putIfAbsent(key, () => []).add(t);
     }
     final result = byAlbum.entries.map((entry) {
@@ -189,13 +190,24 @@ class LocalLibraryService {
           }
           return a.title.toLowerCase().compareTo(b.title.toLowerCase());
         });
+      final explicitAlbumArtist = list
+          .map((t) => t.albumArtist)
+          .firstWhere((aa) => aa.isNotEmpty, orElse: () => '');
+      final distinctArtists = list.map((t) => t.artist).toSet();
+      final displayArtist = explicitAlbumArtist.isNotEmpty
+          ? explicitAlbumArtist
+          : (distinctArtists.length == 1 ? list.first.artist : 'Various Artists');
       return LocalAlbumSummary(
         album: list.first.album,
-        artist: list.first.artist,
+        artist: displayArtist,
         tracks: list,
       );
     }).toList();
-    result.sort((a, b) => a.album.toLowerCase().compareTo(b.album.toLowerCase()));
+    result.sort((a, b) {
+      final albumCmp = a.album.toLowerCase().compareTo(b.album.toLowerCase());
+      if (albumCmp != 0) return albumCmp;
+      return a.artist.toLowerCase().compareTo(b.artist.toLowerCase());
+    });
     return result;
   }
 }

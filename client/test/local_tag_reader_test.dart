@@ -143,5 +143,43 @@ void main() {
       final cover = LocalTagReader.parseCoverArtBytes(mp3Bytes, ext: '.mp3');
       expect(cover, fakePng);
     });
+
+    test('extracts ID3v2.3 TPE2 albumArtist frame', () {
+      List<int> textFrame(String id, String value) {
+        final payload = [0, ...latin1.encode(value)];
+        final len = payload.length;
+        return [
+          ...ascii.encode(id),
+          (len >> 24) & 0xFF,
+          (len >> 16) & 0xFF,
+          (len >> 8) & 0xFF,
+          len & 0xFF,
+          0, 0,
+          ...payload,
+        ];
+      }
+
+      final frames = [
+        ...textFrame('TIT2', 'Collab Song'),
+        ...textFrame('TPE1', 'Guest Artist'),
+        ...textFrame('TPE2', 'Main Album Artist'),
+        ...textFrame('TALB', 'Collab Album'),
+      ];
+      final tagSize = frames.length;
+      final mp3Bytes = Uint8List.fromList([
+        0x49, 0x44, 0x33, 3, 0, 0,
+        (tagSize >> 21) & 0x7F,
+        (tagSize >> 14) & 0x7F,
+        (tagSize >> 7) & 0x7F,
+        tagSize & 0x7F,
+        ...frames,
+      ]);
+
+      final meta = LocalTagReader.parseBytes(mp3Bytes, ext: '.mp3');
+      expect(meta.title, 'Collab Song');
+      expect(meta.artist, 'Guest Artist');
+      expect(meta.albumArtist, 'Main Album Artist');
+      expect(meta.album, 'Collab Album');
+    });
   });
 }

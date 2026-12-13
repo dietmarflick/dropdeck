@@ -147,6 +147,7 @@ func (s *Service) SaveUpload(ctx context.Context, r io.Reader, originalFilename,
 		Title:            meta.Title,
 		Artist:           meta.Artist,
 		Album:            meta.Album,
+		AlbumArtist:      meta.AlbumArtist,
 		TrackNumber:      meta.TrackNumber,
 		DurationMs:       meta.DurationMs,
 		FileSize:         size,
@@ -173,6 +174,7 @@ type extractedMeta struct {
 	Title       string
 	Artist      string
 	Album       string
+	AlbumArtist string
 	TrackNumber int
 	DurationMs  int64
 }
@@ -199,6 +201,9 @@ func extractMetadata(filePath, originalFilename, ext string) extractedMeta {
 			}
 			if al := strings.TrimSpace(m.Album()); al != "" {
 				meta.Album = al
+			}
+			if aa := strings.TrimSpace(m.AlbumArtist()); aa != "" {
+				meta.AlbumArtist = aa
 			}
 			trackNum, _ := m.Track()
 			meta.TrackNumber = trackNum

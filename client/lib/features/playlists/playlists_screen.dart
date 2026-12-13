@@ -244,10 +244,58 @@ class _PlaylistDetailPageState extends State<_PlaylistDetailPage> {
   }
 
   Future<void> _removeTrackAt(int idx) async {
-    final ids = [..._detail.trackSha256s]..removeAt(idx);
+    final ids = _detail.tracks.map((t) => t.sha256).toList()..removeAt(idx);
     final updated = await widget.controller.api.updatePlaylist(_detail.id, trackSha256s: ids);
+    if (!mounted) return;
     setState(() => _detail = updated);
     widget.onChanged();
+  }
+
+  Future<void> _reorderTracks(int oldIndex, int newIndex) async {
+    if (newIndex > oldIndex) {
+      newIndex -= 1;
+    }
+    if (oldIndex == newIndex) return;
+
+    final previous = _detail;
+    final tracks = [..._detail.tracks];
+    final moved = tracks.removeAt(oldIndex);
+    tracks.insert(newIndex, moved);
+    final ids = tracks.map((t) => t.sha256).toList();
+
+    setState(() {
+      _detail = PlaylistDetail(
+        id: _detail.id,
+        username: _detail.username,
+        name: _detail.name,
+        trackSha256s: ids,
+        tracks: tracks,
+      );
+    });
+
+    try {
+      final updated = await widget.controller.api.updatePlaylist(_detail.id, trackSha256s: ids);
+      if (!mounted) return;
+      setState(() => _detail = updated);
+      widget.onChanged();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _detail = previous);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to reorder playlist: $e')),
+      );
+    }
+  }
+
+  Key _itemKeyForIndex(int index) {
+    final sha = _detail.tracks[index].sha256;
+    var occurrence = 0;
+    for (var i = 0; i < index; i++) {
+      if (_detail.tracks[i].sha256 == sha) {
+        occurrence++;
+      }
+    }
+    return ValueKey('$sha#$occurrence');
   }
 
   @override
@@ -268,17 +316,33 @@ class _PlaylistDetailPageState extends State<_PlaylistDetailPage> {
       ),
       body: _detail.tracks.isEmpty
           ? const Center(child: Text('This playlist is empty. Add tracks from the Library tab.'))
-          : ListView.builder(
+          : ReorderableListView.builder(
+              buildDefaultDragHandles: false,
               itemCount: _detail.tracks.length,
+              onReorder: _reorderTracks,
               itemBuilder: (context, index) {
                 final t = _detail.tracks[index];
                 return ListTile(
+                  key: _itemKeyForIndex(index),
                   leading: Text('${index + 1}'),
                   title: Text(t.title),
                   subtitle: Text('${t.artist} • ${t.album}'),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.remove_circle_outline),
-                    onPressed: () => _removeTrackAt(index),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Remove from playlist',
+                        icon: const Icon(Icons.remove_circle_outline),
+                        onPressed: () => _removeTrackAt(index),
+                      ),
+                      ReorderableDragStartListener(
+                        index: index,
+                        child: const Padding(
+                          padding: EdgeInsets.all(8),
+                          child: Icon(Icons.drag_handle),
+                        ),
+                      ),
+                    ],
                   ),
                 );
               },
