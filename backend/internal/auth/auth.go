@@ -109,6 +109,41 @@ func (s *Service) SetPassword(ctx context.Context, username, newPassword string)
 	return s.store.UpdateUserPassword(ctx, username, hash)
 }
 
+// Logout revokes a single session token from memory and SQLite.
+func (s *Service) Logout(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	s.mu.Lock()
+	delete(s.tokens, token)
+	s.mu.Unlock()
+	return s.store.DeleteSession(ctx, token)
+}
+
+// InvalidateUserSessions revokes all session tokens for a user.
+func (s *Service) InvalidateUserSessions(ctx context.Context, username string) error {
+	s.mu.Lock()
+	for tok, u := range s.tokens {
+		if u == username {
+			delete(s.tokens, tok)
+		}
+	}
+	s.mu.Unlock()
+	return s.store.DeleteSessionsForUser(ctx, username)
+}
+
+// TokenFromRequest extracts the bearer or query-param token from an HTTP request.
+func TokenFromRequest(r *http.Request) string {
+	if tok := r.URL.Query().Get("token"); tok != "" {
+		return tok
+	}
+	authHeader := r.Header.Get("Authorization")
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		return strings.TrimPrefix(authHeader, "Bearer ")
+	}
+	return ""
+}
+
 // AuthenticateRequest resolves a user from Bearer token, ?token= query param, or Basic Auth.
 func (s *Service) AuthenticateRequest(r *http.Request) (string, error) {
 	if tok := r.URL.Query().Get("token"); tok != "" {

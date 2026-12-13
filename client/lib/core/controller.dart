@@ -39,11 +39,38 @@ class DropDeckController extends ChangeNotifier {
 
   Future<void> init() async {
     settings = await settingsService.load();
-    if (settings.isConfigured) {
-      await connectWithSettings(settings);
-    } else {
+    if (!settings.isConfigured) {
       notifyListeners();
+      return;
     }
+
+    if (settings.token.isNotEmpty) {
+      api.baseUrl = settings.baseUrl;
+      api.token = settings.token;
+      api.username = settings.username;
+      lastError = null;
+      try {
+        playerState = await api.getPlayerState();
+        ws.connect(settings.baseUrl, settings.token);
+        connected = true;
+        notifyListeners();
+        return;
+      } on ApiException catch (e) {
+        if (e.statusCode != 401) {
+          connected = false;
+          lastError = e.toString();
+          notifyListeners();
+          return;
+        }
+      } catch (e) {
+        connected = false;
+        lastError = e.toString();
+        notifyListeners();
+        return;
+      }
+    }
+
+    await connectWithSettings(settings.copyWith(token: ''));
   }
 
   Future<bool> connectWithSettings(ConnectionSettings next) async {
@@ -54,6 +81,8 @@ class DropDeckController extends ChangeNotifier {
 
     try {
       final token = await api.login(next.username, next.password);
+      settings = next.copyWith(token: token);
+      await settingsService.save(settings);
       ws.connect(next.baseUrl, token);
       connected = true;
       notifyListeners();
