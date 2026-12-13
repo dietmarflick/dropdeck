@@ -41,13 +41,19 @@ type Manager struct {
 }
 
 func NewManager(backend AudioBackend, resolvePath TrackPathResolver) *Manager {
+	initialVol := 0.85
+	if vr, ok := backend.(interface{ InitialVolume() (float64, bool) }); ok {
+		if v, ok := vr.InitialVolume(); ok {
+			initialVol = v
+		}
+	}
 	m := &Manager{
 		backend:     backend,
 		resolvePath: resolvePath,
 		status:      StatusStopped,
 		queue:       []db.Track{},
 		queueIndex:  -1,
-		volume:      0.85,
+		volume:      initialVol,
 		repeat:      RepeatOff,
 		subs:        make(map[chan State]struct{}),
 		stopTicker:  make(chan struct{}),

@@ -12,7 +12,7 @@ class ConnectionSettings {
   final List<String> customMusicFolders;
 
   const ConnectionSettings({
-    this.baseUrl = 'http://localhost:8080',
+    this.baseUrl = 'http://localhost:8877',
     this.username = '',
     this.password = '',
     this.token = '',
@@ -58,7 +58,7 @@ class SettingsService {
     final targetStr = prefs.getString(_kPlaybackTarget);
     final target = targetStr == 'remote' ? PlaybackTarget.remote : PlaybackTarget.local;
     return ConnectionSettings(
-      baseUrl: prefs.getString(_kBaseUrl) ?? 'http://localhost:8080',
+      baseUrl: prefs.getString(_kBaseUrl) ?? 'http://localhost:8877',
       username: prefs.getString(_kUsername) ?? '',
       password: prefs.getString(_kPassword) ?? '',
       token: prefs.getString(_kToken) ?? '',

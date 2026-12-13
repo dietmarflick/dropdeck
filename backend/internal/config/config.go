@@ -9,27 +9,33 @@ import (
 
 // Config holds runtime configuration for the DropDeck server.
 type Config struct {
-	Addr       string
-	DataDir    string
-	SampleRate int
-	ALSADevice string
-	NoopPlayer bool
+	Addr          string
+	DataDir       string
+	SampleRate    int
+	ALSADevice    string
+	ALSAMixer     string
+	DiscoveryPort int
+	NoopPlayer    bool
 }
 
 // Load parses flags and environment variables into a Config.
 func Load() Config {
 	cfg := Config{
-		Addr:       envOrDefault("DROPDECK_ADDR", ":8080"),
-		DataDir:    envOrDefault("DROPDECK_DATA_DIR", "./data"),
-		SampleRate: envIntOrDefault("DROPDECK_SAMPLE_RATE", 44100),
-		ALSADevice: envOrDefault("DROPDECK_ALSA_DEVICE", "default"),
-		NoopPlayer: envBoolOrDefault("DROPDECK_NOOP_PLAYER", false),
+		Addr:          envOrDefault("DROPDECK_ADDR", ":8877"),
+		DataDir:       envOrDefault("DROPDECK_DATA_DIR", "./data"),
+		SampleRate:    envIntOrDefault("DROPDECK_SAMPLE_RATE", 44100),
+		ALSADevice:    envOrDefault("DROPDECK_ALSA_DEVICE", "default"),
+		ALSAMixer:     envOrDefault("DROPDECK_ALSA_MIXER", ""),
+		DiscoveryPort: envIntOrDefault("DROPDECK_DISCOVERY_PORT", 8877),
+		NoopPlayer:    envBoolOrDefault("DROPDECK_NOOP_PLAYER", false),
 	}
 
 	flag.StringVar(&cfg.Addr, "addr", cfg.Addr, "HTTP listen address")
 	flag.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Directory for database, tracks, and user playlists")
 	flag.IntVar(&cfg.SampleRate, "sample-rate", cfg.SampleRate, "Audio output sample rate (Hz)")
 	flag.StringVar(&cfg.ALSADevice, "alsa-device", cfg.ALSADevice, "ALSA playback device name on Linux (e.g., default, plughw:0,0)")
+	flag.StringVar(&cfg.ALSAMixer, "alsa-mixer", cfg.ALSAMixer, "ALSA hardware mixer control name (auto-detected if empty)")
+	flag.IntVar(&cfg.DiscoveryPort, "discovery-port", cfg.DiscoveryPort, "UDP port for LAN auto-discovery (0 to disable)")
 	flag.BoolVar(&cfg.NoopPlayer, "noop-player", cfg.NoopPlayer, "Use headless NoopPlayer instead of audio hardware")
 	flag.Parse()
 
@@ -39,6 +45,11 @@ func Load() Config {
 // TracksDir returns the global deduplicated audio storage directory.
 func (c Config) TracksDir() string {
 	return filepath.Join(c.DataDir, "tracks")
+}
+
+// CoversDir returns the cached track cover art directory.
+func (c Config) CoversDir() string {
+	return filepath.Join(c.DataDir, "covers")
 }
 
 // UsersDir returns the root directory for per-user data and playlists.

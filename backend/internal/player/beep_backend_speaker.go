@@ -92,7 +92,7 @@ func (g *gaplessStreamer) Err() error {
 	return nil
 }
 
-func NewBeepBackend(sampleRate int, _ string) (*BeepBackend, error) {
+func NewBeepBackend(sampleRate int, _, _ string) (*BeepBackend, error) {
 	if sampleRate <= 0 {
 		sampleRate = 44100
 	}

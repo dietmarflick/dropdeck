@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
 import '../../core/models.dart';
+import '../../widgets/cover_art.dart';
 
 class NowPlayingScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -68,15 +69,31 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             child: Column(
               children: [
                 const Spacer(),
-                Container(
-                  width: 220,
-                  height: 220,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1F2233),
-                    borderRadius: BorderRadius.circular(24),
+                if (track != null)
+                  widget.controller.isLocalActive
+                      ? CoverArtWidget.local(
+                          filePath: track.sha256,
+                          size: 220,
+                          borderRadius: 24,
+                          fallbackIcon: Icons.album,
+                        )
+                      : CoverArtWidget.remote(
+                          api: widget.controller.api,
+                          sha256: track.sha256,
+                          size: 220,
+                          borderRadius: 24,
+                          fallbackIcon: Icons.album,
+                        )
+                else
+                  Container(
+                    width: 220,
+                    height: 220,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1F2233),
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    child: const Icon(Icons.album, size: 110),
                   ),
-                  child: const Icon(Icons.album, size: 110),
-                ),
                 const SizedBox(height: 28),
                 Text(
                   track?.title ?? 'Nothing Playing',

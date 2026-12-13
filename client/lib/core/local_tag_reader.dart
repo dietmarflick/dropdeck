@@ -24,6 +24,39 @@ class ParsedAudioMetadata {
 /// FLAC (STREAMINFO + VORBIS_COMMENT), OGG (Vorbis comments), and WAV (fmt/data + LIST/INFO).
 /// Returns null title/artist/album when metadata is absent so callers can fall back to filename.
 class LocalTagReader {
+  static Future<Uint8List?> readCoverArt(File file) async {
+    final ext = p.extension(file.path).toLowerCase();
+    if (ext != '.mp3' && ext != '.flac' && ext != '.ogg') return null;
+    try {
+      final raf = await file.open();
+      try {
+        final fileLen = await raf.length();
+        if (fileLen <= 0) return null;
+        // Read up to 2 MiB from the start of the file to cover embedded cover art.
+        final headLen = fileLen < 2097152 ? fileLen : 2097152;
+        final head = await raf.read(headLen);
+        return parseCoverArtBytes(head, ext: ext);
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Uint8List? parseCoverArtBytes(Uint8List head, {required String ext}) {
+    switch (ext.toLowerCase()) {
+      case '.mp3':
+        return _parseMp3Cover(head);
+      case '.flac':
+        return _parseFlacCover(head);
+      case '.ogg':
+        return _parseOggCover(head);
+      default:
+        return null;
+    }
+  }
+
   static Future<ParsedAudioMetadata> readFile(File file) async {
     final ext = p.extension(file.path).toLowerCase();
     try {
@@ -386,6 +419,157 @@ class LocalTagReader {
 
   static int _uint32LE(Uint8List b, int offset) =>
       b[offset] | (b[offset + 1] << 8) | (b[offset + 2] << 16) | (b[offset + 3] << 24);
+
+  static Uint8List? _parseMp3Cover(Uint8List head) {
+    if (head.length < 10 || head[0] != 0x49 || head[1] != 0x44 || head[2] != 0x33) {
+      return null;
+    }
+    final majorVersion = head[3];
+    final flags = head[5];
+    final tagSize = _synchsafe32(head, 6);
+    var offset = 10;
+    final end = (10 + tagSize) < head.length ? (10 + tagSize) : head.length;
+
+    if ((flags & 0x40) != 0 && offset + 4 <= end) {
+      final extSize = majorVersion == 4 ? _synchsafe32(head, offset) : _uint32BE(head, offset);
+      offset += majorVersion == 4 ? extSize : (4 + extSize);
+    }
+
+    if (majorVersion == 2) {
+      while (offset + 6 <= end) {
+        if (head[offset] == 0) break;
+        final frameId = latin1.decode(head.sublist(offset, offset + 3), allowInvalid: true);
+        final frameSize = (head[offset + 3] << 16) | (head[offset + 4] << 8) | head[offset + 5];
+        offset += 6;
+        if (frameSize <= 0 || offset + frameSize > end) break;
+        final payload = head.sublist(offset, offset + frameSize);
+        offset += frameSize;
+        if (frameId == 'PIC') {
+          final img = _extractId3v22Pic(payload);
+          if (img != null) return img;
+        }
+      }
+    } else if (majorVersion == 3 || majorVersion == 4) {
+      while (offset + 10 <= end) {
+        if (head[offset] == 0) break;
+        final frameId = latin1.decode(head.sublist(offset, offset + 4), allowInvalid: true);
+        final frameSize = majorVersion == 4
+            ? _synchsafe32(head, offset + 4)
+            : _uint32BE(head, offset + 4);
+        offset += 10;
+        if (frameSize <= 0 || offset + frameSize > end) break;
+        final payload = head.sublist(offset, offset + frameSize);
+        offset += frameSize;
+        if (frameId == 'APIC') {
+          final img = _extractId3Apic(payload);
+          if (img != null) return img;
+        }
+      }
+    }
+    return null;
+  }
+
+  static Uint8List? _extractId3v22Pic(Uint8List payload) {
+    if (payload.length < 6) return null;
+    final encoding = payload[0];
+    // 1 byte encoding + 3 bytes image format + 1 byte picture type + null-terminated description
+    final descStart = 5;
+    final imgStart = _skipNullTerminated(payload, descStart, encoding);
+    if (imgStart < 0 || imgStart >= payload.length) return null;
+    return payload.sublist(imgStart);
+  }
+
+  static Uint8List? _extractId3Apic(Uint8List payload) {
+    if (payload.length < 4) return null;
+    final encoding = payload[0];
+    var pos = 1;
+    // Skip MIME type (always ISO-8859-1 null-terminated)
+    while (pos < payload.length && payload[pos] != 0) {
+      pos++;
+    }
+    pos++; // skip null terminator
+    if (pos >= payload.length) return null;
+    pos++; // skip picture type byte
+    final imgStart = _skipNullTerminated(payload, pos, encoding);
+    if (imgStart < 0 || imgStart >= payload.length) return null;
+    return payload.sublist(imgStart);
+  }
+
+  static int _skipNullTerminated(Uint8List data, int start, int encoding) {
+    if (start >= data.length) return -1;
+    if (encoding == 1 || encoding == 2) {
+      var pos = start;
+      while (pos + 1 < data.length) {
+        if (data[pos] == 0 && data[pos + 1] == 0) {
+          return pos + 2;
+        }
+        pos += 2;
+      }
+      return -1;
+    }
+    var pos = start;
+    while (pos < data.length && data[pos] != 0) {
+      pos++;
+    }
+    return pos < data.length ? pos + 1 : -1;
+  }
+
+  static Uint8List? _parseFlacCover(Uint8List data) {
+    if (data.length < 8 ||
+        data[0] != 0x66 ||
+        data[1] != 0x4C ||
+        data[2] != 0x61 ||
+        data[3] != 0x43) {
+      return null;
+    }
+    var offset = 4;
+    while (offset + 4 <= data.length) {
+      final header = data[offset];
+      final isLast = (header & 0x80) != 0;
+      final blockType = header & 0x7F;
+      final blockLen = (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3];
+      offset += 4;
+      if (offset + blockLen > data.length) break;
+      if (blockType == 6) {
+        final img = _parseFlacPictureBlock(data.sublist(offset, offset + blockLen));
+        if (img != null) return img;
+      }
+      offset += blockLen;
+      if (isLast) break;
+    }
+    return null;
+  }
+
+  static Uint8List? _parseOggCover(Uint8List data) {
+    const sig = [0x03, 0x76, 0x6F, 0x72, 0x62, 0x69, 0x73];
+    final idx = _indexOfBytes(data, sig);
+    if (idx < 0 || idx + sig.length >= data.length) return null;
+    final comments = _parseVorbisComments(data.sublist(idx + sig.length));
+    final b64 = comments['METADATA_BLOCK_PICTURE'];
+    if (b64 == null || b64.isEmpty) return null;
+    try {
+      return _parseFlacPictureBlock(base64Decode(b64));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Uint8List? _parseFlacPictureBlock(Uint8List block) {
+    if (block.length < 32) return null;
+    var offset = 4; // picture type
+    if (offset + 4 > block.length) return null;
+    final mimeLen = _uint32BE(block, offset);
+    offset += 4 + mimeLen;
+    if (offset + 4 > block.length) return null;
+    final descLen = _uint32BE(block, offset);
+    offset += 4 + descLen;
+    offset += 16; // width, height, color depth, indexed colors
+    if (offset + 4 > block.length) return null;
+    final dataLen = _uint32BE(block, offset);
+    offset += 4;
+    if (dataLen <= 0 || offset + dataLen > block.length) return null;
+    return block.sublist(offset, offset + dataLen);
+  }
 
   static int _indexOfBytes(Uint8List haystack, List<int> needle) {
     if (needle.isEmpty || haystack.length < needle.length) return -1;

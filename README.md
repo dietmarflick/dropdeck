@@ -31,14 +31,16 @@ DropDeck is a self-hosted, MPD-inspired remote audio player and shared music upl
 ```bash
 cd backend
 go mod tidy
-CGO_ENABLED=0 go run ./cmd/dropdeck --addr :8080 --data-dir ../data
+CGO_ENABLED=0 go run ./cmd/dropdeck --addr :8877 --data-dir ../data
 ```
 
 Environment variables (override flags):
-- `DROPDECK_ADDR` (default `:8080`)
+- `DROPDECK_ADDR` (default `:8877`)
 - `DROPDECK_DATA_DIR` (default `./data`)
 - `DROPDECK_SAMPLE_RATE` (default `44100`)
 - `DROPDECK_ALSA_DEVICE` (default `default`, Linux ALSA playback device)
+- `DROPDECK_ALSA_MIXER` (optional ALSA hardware mixer control, e.g. `Master`, `PCM`; auto-detected if unset)
+- `DROPDECK_DISCOVERY_PORT` (default `8877`, UDP port for LAN auto-discovery; `0` to disable)
 - `DROPDECK_NOOP_PLAYER` (default `false`)
 
 ### 2. Run the Flutter Client
@@ -48,7 +50,7 @@ flutter pub get
 flutter run
 ```
 
-In the app's **Settings** tab, enter your backend URL (e.g., `http://192.168.1.50:8080`), a username, and an optional password.
+In the app's **Settings** tab, tap **Scan LAN** to auto-discover your DropDeck backend on the local network (or enter its URL manually, e.g. `http://192.168.1.50:8877`), along with a username and optional password.
 
 ## Cross-Compilation (Pure Go, CGO-Free)
 
@@ -65,9 +67,20 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/dropdeck-linux-arm64 ./cmd
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/dropdeck-windows-amd64.exe ./cmd/dropdeck
 ```
 
-## Raspberry Pi Production Setup (`systemd`)
+## One-Line Linux / Raspberry Pi Installer & Updater (`systemd`)
 
-For always-on startup on a Raspberry Pi (or any Debian/systemd Linux host), use the unit file and installer in `deploy/systemd/`:
+To install or update the latest DropDeck backend release (`arm64` / `amd64`) as a `systemd` service with SHA-256 verification:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dietmarflick/dropdeck/main/deploy/install-latest.sh | sudo bash
+```
+
+Optional environment variables:
+- `DROPDECK_VERSION=v0.2.0` to pin a specific release tag (defaults to `latest`).
+- Existing `/etc/dropdeck/dropdeck.env` configuration is preserved during updates.
+
+<details>
+<summary>Manual Raspberry Pi / Debian systemd setup (from local binary)</summary>
 
 1. Copy the `dropdeck-linux-arm64` binary (built above or downloaded from GitHub Releases) to your Pi.
 2. Run the install script as root:
@@ -81,6 +94,8 @@ For always-on startup on a Raspberry Pi (or any Debian/systemd Linux host), use 
    sudo journalctl -u dropdeck -f
    ```
 
+</details>
+
 ## API Quick Reference
 
 Authentication: `Authorization: Bearer <token>` (from `/api/auth/login`) or `Authorization: Basic <base64>`.
@@ -89,7 +104,7 @@ Authentication: `Authorization: Bearer <token>` (from `/api/auth/login`) or `Aut
 | :--- | :--- |
 | **Auth & Health** | `GET /api/health`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/password` |
 | **Upload & Dedup** | `POST /api/tracks/check`, `POST /api/tracks/upload` |
-| **Library & Search** | `GET /api/search`, `GET /api/tracks`, `GET /api/artists`, `GET /api/albums` |
+| **Library & Search** | `GET /api/search`, `GET /api/tracks`, `GET /api/tracks/{sha256}/cover`, `GET /api/artists`, `GET /api/albums` |
 | **Playlists** | `GET /api/playlists`, `POST /api/playlists`, `GET/PUT/DELETE /api/playlists/{id}`, `POST /api/playlists/{id}/play` |
 | **Playback** | `GET /api/player/state`, `POST /api/player/{play,pause,resume,stop,next,previous,seek,volume,mode,queue}` |
 | **Live Sync** | `GET /api/ws?token=...` (WebSocket) |

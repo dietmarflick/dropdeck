@@ -51,6 +51,7 @@ type BeepBackend struct {
 	alsa       *alsaLib
 	pcm        uintptr
 	sampleRate beep.SampleRate
+	mixer      *alsaMixer
 
 	mu       sync.Mutex
 	file     *os.File
@@ -68,7 +69,7 @@ type BeepBackend struct {
 	nextOnAdvanced func(int64)
 }
 
-func NewBeepBackend(sampleRate int, device string) (*BeepBackend, error) {
+func NewBeepBackend(sampleRate int, device, mixerName string) (*BeepBackend, error) {
 	if sampleRate <= 0 {
 		sampleRate = 44100
 	}
@@ -91,7 +92,13 @@ func NewBeepBackend(sampleRate int, device string) (*BeepBackend, error) {
 		alsa:       lib,
 		pcm:        pcm,
 		sampleRate: beep.SampleRate(sampleRate),
+		mixer:      newALSAMixer(device, mixerName),
 	}, nil
+}
+
+// InitialVolume returns the current ALSA hardware mixer volume if available.
+func (b *BeepBackend) InitialVolume() (float64, bool) {
+	return b.mixer.GetVolume()
 }
 
 func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int64, error) {
@@ -114,7 +121,7 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 	}
 
 	ctrl := &beep.Ctrl{Streamer: src, Paused: false}
-	gain, silent := volumeToGain(vol)
+	gain, silent := b.effectiveGain(vol)
 	volFx := &effects.Volume{
 		Streamer: ctrl,
 		Base:     2,
@@ -360,11 +367,18 @@ func (b *BeepBackend) SeekTo(positionMs int64) error {
 	return b.streamer.Seek(target)
 }
 
+func (b *BeepBackend) effectiveGain(vol float64) (float64, bool) {
+	if b.mixer != nil && b.mixer.SetVolume(vol) {
+		return 0, vol <= 0.001
+	}
+	return volumeToGain(vol)
+}
+
 func (b *BeepBackend) SetVolume(vol float64) error {
+	gain, silent := b.effectiveGain(vol)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.volume != nil {
-		gain, silent := volumeToGain(vol)
 		b.volume.Volume = gain
 		b.volume.Silent = silent
 	}

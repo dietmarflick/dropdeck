@@ -33,13 +33,19 @@ var supportedExts = map[string]bool{
 type Service struct {
 	store     *db.Store
 	tracksDir string
+	coversDir string
 }
 
-func NewService(store *db.Store, tracksDir string) (*Service, error) {
+func NewService(store *db.Store, tracksDir, coversDir string) (*Service, error) {
 	if err := os.MkdirAll(tracksDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create tracks dir: %w", err)
 	}
-	return &Service{store: store, tracksDir: tracksDir}, nil
+	if coversDir != "" {
+		if err := os.MkdirAll(coversDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create covers dir: %w", err)
+		}
+	}
+	return &Service{store: store, tracksDir: tracksDir, coversDir: coversDir}, nil
 }
 
 // TrackFilePath returns the canonical global path for a track.
@@ -114,6 +120,7 @@ func (s *Service) SaveUpload(ctx context.Context, r io.Reader, originalFilename,
 	cleanupTmp = false
 
 	meta := extractMetadata(destPath, base, ext)
+	s.cacheCoverFromFile(sum, destPath)
 	newTrack := db.Track{
 		SHA256:           sum,
 		Ext:              ext,
@@ -182,6 +189,87 @@ func extractMetadata(filePath, originalFilename, ext string) extractedMeta {
 
 	meta.DurationMs = decodeDurationMs(filePath, ext)
 	return meta
+}
+
+// GetCoverPath returns the cached cover image path and MIME content type for a track.
+// If not yet cached, it lazily extracts embedded cover art from the stored track file.
+func (s *Service) GetCoverPath(ctx context.Context, sha256Hex string) (string, string, error) {
+	sha256Hex = strings.ToLower(strings.TrimSpace(sha256Hex))
+	if s.coversDir == "" {
+		return "", "", db.ErrNotFound
+	}
+
+	if path, mime, ok := s.findCachedCover(sha256Hex); ok {
+		return path, mime, nil
+	}
+	if _, err := os.Stat(filepath.Join(s.coversDir, sha256Hex+".none")); err == nil {
+		return "", "", db.ErrNotFound
+	}
+
+	track, err := s.store.GetTrack(ctx, sha256Hex)
+	if err != nil {
+		return "", "", err
+	}
+	s.cacheCoverFromFile(sha256Hex, s.TrackFilePath(track.SHA256, track.Ext))
+
+	if path, mime, ok := s.findCachedCover(sha256Hex); ok {
+		return path, mime, nil
+	}
+	return "", "", db.ErrNotFound
+}
+
+func (s *Service) findCachedCover(sha256Hex string) (string, string, bool) {
+	candidates := []struct {
+		ext  string
+		mime string
+	}{
+		{".jpg", "image/jpeg"},
+		{".png", "image/png"},
+		{".webp", "image/webp"},
+	}
+	for _, c := range candidates {
+		p := filepath.Join(s.coversDir, sha256Hex+c.ext)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p, c.mime, true
+		}
+	}
+	return "", "", false
+}
+
+func (s *Service) cacheCoverFromFile(sha256Hex, audioPath string) {
+	if s.coversDir == "" {
+		return
+	}
+	f, err := os.Open(audioPath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	m, err := tag.ReadFrom(f)
+	if err != nil {
+		return
+	}
+	pic := m.Picture()
+	if pic == nil || len(pic.Data) == 0 {
+		_ = os.WriteFile(filepath.Join(s.coversDir, sha256Hex+".none"), nil, 0o644)
+		return
+	}
+
+	ext := ".jpg"
+	switch strings.ToLower(strings.TrimSpace(pic.MIMEType)) {
+	case "image/png":
+		ext = ".png"
+	case "image/webp":
+		ext = ".webp"
+	default:
+		if strings.EqualFold(pic.Ext, "png") {
+			ext = ".png"
+		} else if strings.EqualFold(pic.Ext, "webp") {
+			ext = ".webp"
+		}
+	}
+	_ = os.WriteFile(filepath.Join(s.coversDir, sha256Hex+ext), pic.Data, 0o644)
 }
 
 func decodeDurationMs(filePath, ext string) int64 {

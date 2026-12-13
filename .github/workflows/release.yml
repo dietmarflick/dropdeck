@@ -37,20 +37,22 @@ jobs:
           go vet ./...
           go test ./...
 
-      - name: Build linux/arm64 binary
+      - name: Build linux/arm64 & linux/amd64 binaries
         env:
           CGO_ENABLED: "0"
           GOOS: linux
-          GOARCH: arm64
         run: |
           mkdir -p ../dist
-          go build -trimpath -ldflags="-s -w" -o ../dist/dropdeck-linux-arm64 ./cmd/dropdeck
+          GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../dist/dropdeck-linux-arm64 ./cmd/dropdeck
+          GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/dropdeck-linux-amd64 ./cmd/dropdeck
 
-      - name: Upload backend artifact
+      - name: Upload backend artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dropdeck-linux-arm64
-          path: dist/dropdeck-linux-arm64
+          name: dropdeck-backend-binaries
+          path: |
+            dist/dropdeck-linux-arm64
+            dist/dropdeck-linux-amd64
           if-no-files-found: error
 
   build-client:
@@ -167,6 +169,9 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Generate app launcher icons
+        run: dart run flutter_launcher_icons
+
       - name: Analyze & Test
         run: |
           flutter analyze --no-fatal-infos
@@ -201,7 +206,7 @@ jobs:
 
       - name: Generate checksums
         working-directory: dist
-        run: sha256sum dropdeck-linux-arm64 dropdeck-client.apk > SHA256SUMS.txt
+        run: sha256sum dropdeck-linux-arm64 dropdeck-linux-amd64 dropdeck-client.apk > SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

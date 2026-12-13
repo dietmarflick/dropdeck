@@ -13,6 +13,7 @@ import (
 	"github.com/dropdeck/backend/internal/auth"
 	"github.com/dropdeck/backend/internal/config"
 	"github.com/dropdeck/backend/internal/db"
+	"github.com/dropdeck/backend/internal/discovery"
 	"github.com/dropdeck/backend/internal/library"
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
@@ -34,7 +35,7 @@ func main() {
 	defer store.Close()
 
 	authSvc := auth.NewService(store, cfg.UsersDir())
-	libSvc, err := library.NewService(store, cfg.TracksDir())
+	libSvc, err := library.NewService(store, cfg.TracksDir(), cfg.CoversDir())
 	if err != nil {
 		log.Fatalf("init library: %v", err)
 	}
@@ -51,7 +52,7 @@ func main() {
 		audioBackend = player.NewNoopBackend()
 		audioMode = "noop"
 	} else {
-		beepBackend, err := player.NewBeepBackend(cfg.SampleRate, cfg.ALSADevice)
+		beepBackend, err := player.NewBeepBackend(cfg.SampleRate, cfg.ALSADevice, cfg.ALSAMixer)
 		if err != nil {
 			log.Printf("audio hardware unavailable (%v), falling back to noop player", err)
 			audioBackend = player.NewNoopBackend()
@@ -68,6 +69,14 @@ func main() {
 
 	hub := ws.NewHub(pm)
 	defer hub.Close()
+
+	disco, err := discovery.Start(cfg.DiscoveryPort, cfg.Addr, audioMode)
+	if err != nil {
+		log.Printf("warning: LAN discovery unavailable: %v", err)
+	} else if disco != nil {
+		defer disco.Close()
+		log.Printf("DropDeck LAN discovery listening on udp :%d", disco.Port())
+	}
 
 	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, audioMode)
 	httpSrv := &http.Server{
