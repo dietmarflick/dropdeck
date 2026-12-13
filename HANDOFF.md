@@ -14,6 +14,11 @@
   - **Persistence & Search:** `modernc.org/sqlite` (WAL mode + `busy_timeout=5000`, `SetMaxOpenConns(1)`) with `tracks_fts` FTS5 triggers in [db.go](file:///home/droid/repos/dropdeck/backend/internal/db/db.go).
   - **Global Deduplication & Playlists:** SHA-256 pre-upload check/claim + 1:1 storage in [library.go](file:///home/droid/repos/dropdeck/backend/internal/library/library.go); per-user JSON playlists with startup index sync in [playlist.go](file:///home/droid/repos/dropdeck/backend/internal/playlist/playlist.go).
   - **API & Live Sync:** REST handlers in [server.go](file:///home/droid/repos/dropdeck/backend/internal/server/server.go) and WebSocket hub (`/api/ws`) in [hub.go](file:///home/droid/repos/dropdeck/backend/internal/ws/hub.go).
+- **Auth & Session Persistence:**
+  - SQLite `sessions` persistence (`CreateSession`, `GetSessionUsername`, `DeleteSession`, `DeleteSessionsForUser`) in [db.go](file:///home/droid/repos/dropdeck/backend/internal/db/db.go), `Logout`/`InvalidateUserSessions` in [auth.go](file:///home/droid/repos/dropdeck/backend/internal/auth/auth.go), and `POST /api/auth/logout` in [server.go](file:///home/droid/repos/dropdeck/backend/internal/server/server.go), verified in [auth_test.go](file:///home/droid/repos/dropdeck/backend/internal/auth/auth_test.go).
+  - Flutter client persists the auth `token` in [settings_service.dart](file:///home/droid/repos/dropdeck/client/lib/core/settings_service.dart) and validates/reuses it on startup in [controller.dart](file:///home/droid/repos/dropdeck/client/lib/core/controller.dart).
+- **Raspberry Pi Production Setup:**
+  - `systemd` unit ([dropdeck.service](file:///home/droid/repos/dropdeck/deploy/systemd/dropdeck.service)), environment template ([dropdeck.env.example](file:///home/droid/repos/dropdeck/deploy/systemd/dropdeck.env.example)), and installer script ([install.sh](file:///home/droid/repos/dropdeck/deploy/systemd/install.sh)), documented in [README.md](file:///home/droid/repos/dropdeck/README.md).
 - **Flutter Client (`/client`):**
   - Core models, `shared_preferences` settings, HTTP client (SHA-256 pre-check + streamed upload progress), and auto-reconnecting WebSocket client in [client/lib/core/](file:///home/droid/repos/dropdeck/client/lib/core/controller.dart).
   - Material 3 dark-first UI screens in `client/lib/features/` (`library`, `upload`, `playlists`, `player`, `settings`).
@@ -25,7 +30,7 @@
 
 ## Verification Status
 
-- **Backend:** `CGO_ENABLED=0 go test ./...` and `CGO_ENABLED=0 go vet ./...` passing; cross-compiles cleanly.
+- **Backend:** `CGO_ENABLED=0 go test ./...` (`internal/auth`, `internal/player`, `internal/server`) and `CGO_ENABLED=0 go vet ./...` passing; cross-compiles cleanly.
 - **CI & Release:** Both [ci.yml](file:///home/droid/repos/dropdeck/.github/workflows/ci.yml) and [release.yml](file:///home/droid/repos/dropdeck/.github/workflows/release.yml) passing (`v0.1.0` published).
 - **End-to-End (Hardware + Mobile):** Verified `dropdeck-linux-arm64` running on Raspberry Pi (`:8877`, `audio=hardware`) with `dropdeck-client.apk` connected over LAN.
 
@@ -33,12 +38,8 @@
 
 ## Next Steps / Feature Planning
 
-1. **Raspberry Pi Production Setup:**
-   - Add a `systemd` service unit (and optional install script/docs) for always-on startup on the Pi.
-2. **Auth & Session Persistence:**
-   - Persist auth tokens in SQLite (or use HMAC-signed tokens) so client sessions survive backend restarts without re-login.
-3. **Client Platform & Testing:**
+1. **Client Platform & Testing:**
    - Optionally commit `client/android/` (or desktop/iOS runners) for custom app icons, release keystore signing, and native configuration.
    - Add widget/client tests beyond [models_test.dart](file:///home/droid/repos/dropdeck/client/test/models_test.dart) (e.g., `ApiClient` and key UI flows).
-4. **New Features:**
+2. **New Features:**
    - Ready to plan new features in the next session.
