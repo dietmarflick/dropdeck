@@ -64,7 +64,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -78,7 +78,12 @@ jobs:
       - name: Ensure Android platform files exist
         run: |
           if [ ! -d android ]; then
+            had_widget_test=false
+            [ -f test/widget_test.dart ] && had_widget_test=true
             flutter create --platforms=android --project-name dropdeck_client --org com.dropdeck .
+            if [ "$had_widget_test" = false ]; then
+              rm -f test/widget_test.dart
+            fi
           fi
 
       - name: Configure Android manifest for LAN HTTP/WebSocket
