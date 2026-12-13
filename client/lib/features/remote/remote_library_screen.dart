@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
 import '../../core/models.dart';
+import '../../widgets/cover_art.dart';
+import '../../widgets/remote_volume_sheet.dart';
 
 class RemoteLibraryScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -163,6 +165,16 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
                   _refresh();
                 },
               ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: 'Backend volume',
+                icon: const Icon(Icons.volume_up),
+                onPressed: () => showVolumeControlSheet(
+                  context,
+                  widget.controller,
+                  forceRemote: true,
+                ),
+              ),
             ],
           ),
         ),
@@ -200,7 +212,10 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
         itemBuilder: (context, index) {
           final t = _tracks[index];
           return ListTile(
-            leading: const CircleAvatar(child: Icon(Icons.music_note)),
+            leading: CoverArtWidget.remote(
+              api: widget.controller.api,
+              sha256: t.sha256,
+            ),
             title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(
               '${t.artist} • ${t.album}  •  by ${t.uploadedBy}',
@@ -263,7 +278,13 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
       itemBuilder: (context, index) {
         final al = _albums[index];
         return ExpansionTile(
-          leading: const CircleAvatar(child: Icon(Icons.album)),
+          leading: al.tracks.isNotEmpty
+              ? CoverArtWidget.remote(
+                  api: widget.controller.api,
+                  sha256: al.tracks.first.sha256,
+                  fallbackIcon: Icons.album,
+                )
+              : const CircleAvatar(child: Icon(Icons.album)),
           title: Text(al.album),
           subtitle: Text('${al.artist} • ${al.trackCount} tracks'),
           children: al.tracks

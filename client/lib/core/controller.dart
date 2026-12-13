@@ -366,9 +366,16 @@ class DropDeckController extends ChangeNotifier {
     if (isLocalActive) {
       await localPlayer.setVolume(volume);
     } else {
-      remotePlayerState = await api.setVolume(volume);
-      notifyListeners();
+      await setRemoteVolume(volume);
     }
+  }
+
+  /// Directly adjusts the remote backend playback/mixer volume regardless of
+  /// whether local or remote playback is currently active.
+  Future<void> setRemoteVolume(double volume) async {
+    if (!connected) return;
+    remotePlayerState = await api.setVolume(volume.clamp(0.0, 1.0));
+    notifyListeners();
   }
 
   Future<void> setMode({bool? shuffle, String? repeat, bool? gapless}) async {

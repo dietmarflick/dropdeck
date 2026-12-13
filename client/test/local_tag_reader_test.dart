@@ -109,5 +109,39 @@ void main() {
       final meta = LocalTagReader.parseBytes(bytes, ext: '.wav');
       expect(meta.durationMs, 2000);
     });
+
+    test('extracts ID3v2.3 APIC cover art from MP3', () {
+      final fakePng = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03]);
+      final apicPayload = Uint8List.fromList([
+        0, // ISO-8859-1
+        ...ascii.encode('image/png'),
+        0, // MIME null
+        3, // Front cover
+        0, // Empty description null
+        ...fakePng,
+      ]);
+      final len = apicPayload.length;
+      final frame = Uint8List.fromList([
+        ...ascii.encode('APIC'),
+        (len >> 24) & 0xFF,
+        (len >> 16) & 0xFF,
+        (len >> 8) & 0xFF,
+        len & 0xFF,
+        0, 0,
+        ...apicPayload,
+      ]);
+      final tagSize = frame.length;
+      final mp3Bytes = Uint8List.fromList([
+        0x49, 0x44, 0x33, 3, 0, 0,
+        (tagSize >> 21) & 0x7F,
+        (tagSize >> 14) & 0x7F,
+        (tagSize >> 7) & 0x7F,
+        tagSize & 0x7F,
+        ...frame,
+      ]);
+
+      final cover = LocalTagReader.parseCoverArtBytes(mp3Bytes, ext: '.mp3');
+      expect(cover, fakePng);
+    });
   });
 }

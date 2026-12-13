@@ -63,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/tracks/check", s.handleCheckTrack)
 	protected.HandleFunc("POST /api/tracks/upload", s.handleUploadTrack)
 	protected.HandleFunc("GET /api/tracks", s.handleListTracks)
+	protected.HandleFunc("GET /api/tracks/{sha256}/cover", s.handleGetTrackCover)
 	protected.HandleFunc("GET /api/artists", s.handleListArtists)
 	protected.HandleFunc("GET /api/albums", s.handleListAlbums)
 	protected.HandleFunc("GET /api/search", s.handleSearch)
@@ -263,6 +264,22 @@ func (s *Server) handleListTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": tracks})
+}
+
+func (s *Server) handleGetTrackCover(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha256")
+	coverPath, contentType, err := s.library.GetCoverPath(r.Context(), sha)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "cover not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	http.ServeFile(w, r, coverPath)
 }
 
 func (s *Server) handleListArtists(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import '../../core/controller.dart';
 import '../../core/local_library_service.dart';
 import '../../core/models.dart';
+import '../../widgets/cover_art.dart';
 
 class LocalLibraryScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -470,7 +471,7 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
               : null;
 
           return ListTile(
-            leading: const CircleAvatar(child: Icon(Icons.music_note)),
+            leading: CoverArtWidget.local(filePath: t.filePath),
             title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
             trailing: Row(
@@ -554,7 +555,10 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
       itemBuilder: (context, index) {
         final al = albums[index];
         return ExpansionTile(
-          leading: const CircleAvatar(child: Icon(Icons.album)),
+          leading: CoverArtWidget.local(
+            filePath: al.tracks.first.filePath,
+            fallbackIcon: Icons.album,
+          ),
           title: Text(al.album),
           subtitle: Text('${al.artist} • ${al.trackCount} tracks'),
           children: al.tracks

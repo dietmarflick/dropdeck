@@ -31,7 +31,7 @@ func newTestServer(t *testing.T) (http.Handler, func()) {
 		t.Fatalf("open db: %v", err)
 	}
 	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
-	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
 	if err != nil {
 		t.Fatalf("init library: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestSessionPersistenceAndUnauthorizedContentType(t *testing.T) {
 
 	// Simulate server restart with fresh auth.Service (empty in-memory token cache)
 	auth2 := auth.NewService(store, filepath.Join(dir, "users"))
-	libSvc, _ := library.NewService(store, filepath.Join(dir, "tracks"))
+	libSvc, _ := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
 	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
 	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string { return "" })
 	defer pm.Close()
@@ -381,5 +381,14 @@ func TestPlayerModeGaplessAndQueueReplace(t *testing.T) {
 	}
 	if len(st.Queue) != 2 || st.QueueIndex != 1 || st.CurrentTrack == nil || st.CurrentTrack.SHA256 != r2.Track.SHA256 {
 		t.Fatalf("unexpected state after queue replace: %+v", st)
+	}
+
+	// Cover endpoint should return 404 for minimal WAV without embedded art
+	covReq := httptest.NewRequest(http.MethodGet, "/api/tracks/"+r1.Track.SHA256+"/cover", nil)
+	covReq.Header.Set("Authorization", "Bearer "+tok)
+	covRec := httptest.NewRecorder()
+	handler.ServeHTTP(covRec, covReq)
+	if covRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for track without cover art, got %d", covRec.Code)
 	}
 }

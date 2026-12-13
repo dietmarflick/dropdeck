@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
+import '../../core/discovery_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -15,8 +16,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _urlCtrl;
   late final TextEditingController _userCtrl;
   late final TextEditingController _passCtrl;
+  final DiscoveryService _discovery = DiscoveryService();
   bool _saving = false;
   bool _dirty = false;
+  bool _scanningLan = false;
+  List<DiscoveredServer> _discovered = const [];
 
   @override
   void initState() {
@@ -24,6 +28,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _urlCtrl = TextEditingController(text: widget.controller.settings.baseUrl);
     _userCtrl = TextEditingController(text: widget.controller.settings.username);
     _passCtrl = TextEditingController(text: widget.controller.settings.password);
+    if (!widget.controller.connected) {
+      _scanLan();
+    }
+  }
+
+  Future<void> _scanLan() async {
+    if (_scanningLan) return;
+    setState(() => _scanningLan = true);
+    try {
+      final found = await _discovery.scan();
+      if (mounted) {
+        setState(() => _discovered = found);
+      }
+    } finally {
+      if (mounted) setState(() => _scanningLan = false);
+    }
   }
 
   @override
@@ -97,12 +117,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 16),
+        Row(
+          children: [
+            Text('Local Network Servers', style: Theme.of(context).textTheme.titleSmall),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: _scanningLan ? null : _scanLan,
+              icon: _scanningLan
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.radar, size: 18),
+              label: Text(_scanningLan ? 'Scanning...' : 'Scan LAN'),
+            ),
+          ],
+        ),
+        if (_discovered.isNotEmpty)
+          Card(
+            child: Column(
+              children: _discovered
+                  .map(
+                    (srv) => ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.dns),
+                      title: Text(srv.name),
+                      subtitle: Text('${srv.baseUrl} • audio: ${srv.audioMode}'),
+                      trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+                      onTap: () {
+                        setState(() {
+                          _urlCtrl.text = srv.baseUrl;
+                          _dirty = true;
+                        });
+                      },
+                    ),
+                  )
+                  .toList(),
+            ),
+          )
+        else if (!_scanningLan)
+          Text(
+            'No DropDeck servers discovered yet. Tap Scan LAN or enter URL manually.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
+          ),
+        const SizedBox(height: 16),
         TextField(
           controller: _urlCtrl,
           onChanged: (_) => _dirty = true,
           decoration: const InputDecoration(
             labelText: 'Backend URL',
-            hintText: 'http://192.168.1.50:8080',
+            hintText: 'http://192.168.1.50:8877',
             border: OutlineInputBorder(),
           ),
         ),

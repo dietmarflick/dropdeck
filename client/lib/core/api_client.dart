@@ -27,12 +27,18 @@ class ApiClient {
   String? token;
   String? username;
 
-  ApiClient({this.baseUrl = 'http://localhost:8080', this.token, this.username});
+  ApiClient({this.baseUrl = 'http://localhost:8877', this.token, this.username});
+
+  Map<String, String> get authHeaders => {
+        if (token != null && token!.isNotEmpty) 'Authorization': 'Bearer $token',
+      };
 
   Map<String, String> get _headers => {
         'Content-Type': 'application/json',
-        if (token != null && token!.isNotEmpty) 'Authorization': 'Bearer $token',
+        ...authHeaders,
       };
+
+  String coverUrl(String sha256) => _uri('/api/tracks/$sha256/cover').toString();
 
   Uri _uri(String path, [Map<String, String>? query]) {
     final cleanBase = baseUrl.replaceAll(RegExp(r'/+$'), '');

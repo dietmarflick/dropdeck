@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
+import '../../widgets/cover_art.dart';
+import '../../widgets/remote_volume_sheet.dart';
 import 'now_playing_screen.dart';
 
 class MiniPlayerBar extends StatelessWidget {
@@ -36,10 +38,20 @@ class MiniPlayerBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
-                  Icon(
-                    controller.isLocalActive ? Icons.smartphone : Icons.speaker,
-                    size: 26,
-                  ),
+                  if (track != null)
+                    controller.isLocalActive
+                        ? CoverArtWidget.local(filePath: track.sha256, size: 40, borderRadius: 6)
+                        : CoverArtWidget.remote(
+                            api: controller.api,
+                            sha256: track.sha256,
+                            size: 40,
+                            borderRadius: 6,
+                          )
+                  else
+                    Icon(
+                      controller.isLocalActive ? Icons.smartphone : Icons.speaker,
+                      size: 26,
+                    ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -61,6 +73,11 @@ class MiniPlayerBar extends StatelessWidget {
                         ),
                       ],
                     ),
+                  ),
+                  IconButton(
+                    tooltip: controller.isLocalActive ? 'Local volume' : 'Backend volume',
+                    icon: const Icon(Icons.volume_up, size: 20),
+                    onPressed: () => showVolumeControlSheet(context, controller),
                   ),
                   IconButton(
                     icon: const Icon(Icons.skip_previous),
