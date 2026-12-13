@@ -328,7 +328,6 @@ class LocalTagReader {
       title: title,
       artist: artist,
       album: album,
-      albumArtist: albumArtist,
       trackNumber: trackNumber,
       durationMs: durationMs,
     );

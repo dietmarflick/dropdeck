@@ -572,6 +572,9 @@ func TestMultiArtistAlbumGroupingAndSearch(t *testing.T) {
 		// Two distinct albums with the same name but different album_artist
 		{SHA256: "g1", Ext: ".mp3", OriginalFilename: "g1.mp3", Title: "Bohemian", Artist: "Queen", Album: "Greatest Hits", AlbumArtist: "Queen", TrackNumber: 1, UploadedBy: "alice"},
 		{SHA256: "g2", Ext: ".mp3", OriginalFilename: "g2.mp3", Title: "Everlong", Artist: "Foo Fighters", Album: "Greatest Hits", AlbumArtist: "Foo Fighters", TrackNumber: 1, UploadedBy: "alice"},
+		// Single-artist album with differing artist casing and no album_artist
+		{SHA256: "d1", Ext: ".mp3", OriginalFilename: "d1.mp3", Title: "One More Time", Artist: "Daft Punk", Album: "Discovery", TrackNumber: 1, UploadedBy: "alice"},
+		{SHA256: "d2", Ext: ".mp3", OriginalFilename: "d2.mp3", Title: "Aerodynamic", Artist: "daft punk ", Album: "Discovery", TrackNumber: 2, UploadedBy: "alice"},
 	}
 	for _, tr := range tracks {
 		if _, err := store.InsertTrack(ctx, tr); err != nil {
@@ -583,14 +586,17 @@ func TestMultiArtistAlbumGroupingAndSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAlbums: %v", err)
 	}
-	if len(albums) != 3 {
-		t.Fatalf("expected 3 albums (1 Club Mix + 2 Greatest Hits), got %d: %+v", len(albums), albums)
+	if len(albums) != 4 {
+		t.Fatalf("expected 4 albums (1 Club Mix + 1 Discovery + 2 Greatest Hits), got %d: %+v", len(albums), albums)
 	}
 	if albums[0].TrackCount != 3 || albums[0].Artist != "Various Artists" {
 		t.Fatalf("expected Club Mix with 3 tracks and Various Artists, got %+v", albums[0])
 	}
 	if albums[0].Tracks[0].TrackNumber != 1 || albums[0].Tracks[1].TrackNumber != 2 || albums[0].Tracks[2].TrackNumber != 3 {
 		t.Fatalf("expected Club Mix tracks sorted by track_number, got %+v", albums[0].Tracks)
+	}
+	if albums[1].Album != "Discovery" || albums[1].Artist != "Daft Punk" || albums[1].TrackCount != 2 {
+		t.Fatalf("expected Discovery with 2 tracks and artist Daft Punk, got %+v", albums[1])
 	}
 
 	// Search must also keep Club Mix as 1 album, not 3 single-song entries

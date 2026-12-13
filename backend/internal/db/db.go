@@ -540,10 +540,8 @@ func groupAlbums(tracks []Track) []AlbumSummary {
 			}
 			buckets[key] = b
 			order = append(order, key)
-		} else if b.albumArtist == "" && strings.TrimSpace(t.AlbumArtist) != "" {
-			b.albumArtist = strings.TrimSpace(t.AlbumArtist)
 		}
-		b.artists[t.Artist] = struct{}{}
+		b.artists[strings.ToLower(strings.TrimSpace(t.Artist))] = struct{}{}
 		b.tracks = append(b.tracks, t)
 	}
 

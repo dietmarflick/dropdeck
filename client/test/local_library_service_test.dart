@@ -89,15 +89,39 @@ void main() {
           tagAlbumArtist: 'Foo Fighters',
           trackNumber: 1,
         ),
+        LocalTrack(
+          filePath: '/music/d1.mp3',
+          filename: 'd1.mp3',
+          ext: '.mp3',
+          fileSize: 100,
+          tagTitle: 'One More Time',
+          tagArtist: 'Daft Punk',
+          tagAlbum: 'Discovery',
+          trackNumber: 1,
+        ),
+        LocalTrack(
+          filePath: '/music/d2.mp3',
+          filename: 'd2.mp3',
+          ext: '.mp3',
+          fileSize: 100,
+          tagTitle: 'Aerodynamic',
+          tagArtist: 'daft punk ',
+          tagAlbum: 'Discovery',
+          trackNumber: 2,
+        ),
       ];
 
       final albums = LocalLibraryService.groupAlbums(tracks);
-      expect(albums.length, 3);
+      expect(albums.length, 4);
 
       final summer = albums.firstWhere((a) => a.album.toLowerCase() == 'summer hits');
       expect(summer.trackCount, 2);
       expect(summer.artist, 'Various Artists');
       expect(summer.tracks.map((t) => t.trackNumber), [1, 2]);
+
+      final discovery = albums.firstWhere((a) => a.album == 'Discovery');
+      expect(discovery.trackCount, 2);
+      expect(discovery.artist, 'Daft Punk');
     });
   });
 }

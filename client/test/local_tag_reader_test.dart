@@ -181,5 +181,33 @@ void main() {
       expect(meta.albumArtist, 'Main Album Artist');
       expect(meta.album, 'Collab Album');
     });
+
+    test('extracts FLAC Vorbis ALBUMARTIST comment', () {
+      List<int> uint32LE(int v) => [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+      final comments = ['TITLE=Flac Track', 'ARTIST=Feat Artist', 'ALBUMARTIST=Primary Artist', 'ALBUM=Shared Album'];
+      final vorbis = BytesBuilder()
+        ..add(uint32LE(0)) // empty vendor string
+        ..add(uint32LE(comments.length));
+      for (final c in comments) {
+        final b = utf8.encode(c);
+        vorbis.add(uint32LE(b.length));
+        vorbis.add(b);
+      }
+      final payload = vorbis.toBytes();
+      final flacBytes = Uint8List.fromList([
+        ...ascii.encode('fLaC'),
+        0x84, // last-metadata-block flag (0x80) | VORBIS_COMMENT (4)
+        (payload.length >> 16) & 0xFF,
+        (payload.length >> 8) & 0xFF,
+        payload.length & 0xFF,
+        ...payload,
+      ]);
+
+      final meta = LocalTagReader.parseBytes(flacBytes, ext: '.flac');
+      expect(meta.title, 'Flac Track');
+      expect(meta.artist, 'Feat Artist');
+      expect(meta.albumArtist, 'Primary Artist');
+      expect(meta.album, 'Shared Album');
+    });
   });
 }
