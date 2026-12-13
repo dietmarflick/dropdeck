@@ -38,6 +38,7 @@ Environment variables (override flags):
 - `DROPDECK_ADDR` (default `:8080`)
 - `DROPDECK_DATA_DIR` (default `./data`)
 - `DROPDECK_SAMPLE_RATE` (default `44100`)
+- `DROPDECK_ALSA_DEVICE` (default `default`, Linux ALSA playback device)
 - `DROPDECK_NOOP_PLAYER` (default `false`)
 
 ### 2. Run the Flutter Client

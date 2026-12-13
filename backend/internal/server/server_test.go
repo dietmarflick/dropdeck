@@ -2,13 +2,16 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dropdeck/backend/internal/auth"
@@ -172,4 +175,148 @@ func loginUser(t *testing.T, handler http.Handler, username, password string) st
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	return resp.Token
+}
+
+func TestSessionPersistenceAndUnauthorizedContentType(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	auth1 := auth.NewService(store, filepath.Join(dir, "users"))
+	tok, _, err := auth1.LoginOrRegister(context.Background(), "alice", "")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	// Simulate server restart with fresh auth.Service (empty in-memory token cache)
+	auth2 := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, _ := library.NewService(store, filepath.Join(dir, "tracks"))
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string { return "" })
+	defer pm.Close()
+	hub := ws.NewHub(pm)
+	defer hub.Close()
+	handler := server.New(store, auth2, libSvc, plSvc, pm, hub, "noop").Handler()
+
+	// Persisted token should still authenticate
+	req := httptest.NewRequest(http.MethodGet, "/api/player/state", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected persisted token to work, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unauthenticated request should return application/json 401
+	unauthReq := httptest.NewRequest(http.MethodGet, "/api/player/state", nil)
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", unauthRec.Code)
+	}
+	if ct := unauthRec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json Content-Type on 401, got %q", ct)
+	}
+}
+
+func TestPlaylistPathTraversalRejectedAndDiskSync(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	_, _, err = authSvc.LoginOrRegister(context.Background(), "alice", "")
+	if err != nil {
+		t.Fatalf("login alice: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+
+	// Path traversal attempt must fail with ErrNotFound
+	if _, err := plSvc.Get(context.Background(), "alice", "../secret"); err != playlist.ErrNotFound {
+		t.Fatalf("expected ErrNotFound for traversal id, got %v", err)
+	}
+
+	// Drop a playlist JSON directly on disk and verify SyncAllFromDisk indexes it
+	plDir := filepath.Join(dir, "users", "alice", "playlists")
+	raw := `{"id":"deadbeef12345678","username":"alice","name":"DiskSynced","track_sha256s":["abc"]}`
+	if err := os.WriteFile(filepath.Join(plDir, "deadbeef12345678.json"), []byte(raw), 0o644); err != nil {
+		t.Fatalf("write playlist json: %v", err)
+	}
+	if err := plSvc.SyncAllFromDisk(context.Background()); err != nil {
+		t.Fatalf("SyncAllFromDisk: %v", err)
+	}
+	list, err := plSvc.List(context.Background(), "alice", "DiskSynced")
+	if err != nil || len(list) != 1 || list[0].ID != "deadbeef12345678" || list[0].TrackCount != 1 {
+		t.Fatalf("expected synced playlist in index, got %+v (err=%v)", list, err)
+	}
+}
+
+func TestUnicodeSearchAndAlbumArtistFilter(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	if _, err := store.CreateUser(ctx, "alice", ""); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// Two artists sharing the same album name + Unicode artist name
+	_, err = store.InsertTrack(ctx, db.Track{
+		SHA256: "111", Ext: ".flac", OriginalFilename: "a.flac",
+		Title: "Hyperballad", Artist: "Björk", Album: "Greatest Hits", TrackNumber: 2, UploadedBy: "alice",
+	})
+	if err != nil {
+		t.Fatalf("insert 1: %v", err)
+	}
+	_, err = store.InsertTrack(ctx, db.Track{
+		SHA256: "222", Ext: ".flac", OriginalFilename: "b.flac",
+		Title: "Army of Me", Artist: "Björk", Album: "Greatest Hits", TrackNumber: 1, UploadedBy: "alice",
+	})
+	if err != nil {
+		t.Fatalf("insert 2: %v", err)
+	}
+	_, err = store.InsertTrack(ctx, db.Track{
+		SHA256: "333", Ext: ".flac", OriginalFilename: "c.flac",
+		Title: "Other Song", Artist: "Other Artist", Album: "Greatest Hits", TrackNumber: 1, UploadedBy: "alice",
+	})
+	if err != nil {
+		t.Fatalf("insert 3: %v", err)
+	}
+
+	// Unicode search should match Björk and report accurate counts
+	sr, err := store.Search(ctx, "alice", "Björk", "", "", "")
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(sr.Tracks) != 2 {
+		t.Fatalf("expected 2 tracks for Björk, got %d", len(sr.Tracks))
+	}
+	if len(sr.Artists) != 1 || sr.Artists[0].TrackCount != 2 || sr.Artists[0].AlbumCount != 1 {
+		t.Fatalf("expected artist counts 2 tracks / 1 album, got %+v", sr.Artists)
+	}
+	if len(sr.Albums) != 1 || sr.Albums[0].TrackCount != 2 || len(sr.Albums[0].Tracks) != 2 {
+		t.Fatalf("expected album counts 2 tracks, got %+v", sr.Albums)
+	}
+
+	// ListAlbums filtered by artist must only include that artist's tracks, ordered by track_number
+	albums, err := store.ListAlbums(ctx, "Björk")
+	if err != nil {
+		t.Fatalf("ListAlbums: %v", err)
+	}
+	if len(albums) != 1 || len(albums[0].Tracks) != 2 {
+		t.Fatalf("expected 1 album with 2 Björk tracks, got %+v", albums)
+	}
+	if albums[0].Tracks[0].TrackNumber != 1 || albums[0].Tracks[1].TrackNumber != 2 {
+		t.Fatalf("expected tracks sorted by track_number, got %+v", albums[0].Tracks)
+	}
 }

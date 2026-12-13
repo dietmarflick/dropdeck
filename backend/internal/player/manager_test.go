@@ -67,3 +67,29 @@ func TestManagerQueueAndControls(t *testing.T) {
 		t.Fatalf("unexpected mode: %+v", st)
 	}
 }
+
+func TestQueueRemoveWhilePausedDoesNotAutoPlay(t *testing.T) {
+	backend := player.NewNoopBackend()
+	pm := player.NewManager(backend, func(tr db.Track) string { return "/tmp/" + tr.SHA256 + tr.Ext })
+	defer pm.Close()
+
+	t1 := db.Track{SHA256: "aaa", Ext: ".mp3", Title: "One", DurationMs: 120000}
+	t2 := db.Track{SHA256: "bbb", Ext: ".mp3", Title: "Two", DurationMs: 180000}
+
+	if err := pm.ReplaceQueueAndPlay([]db.Track{t1, t2}); err != nil {
+		t.Fatalf("ReplaceQueueAndPlay: %v", err)
+	}
+	if err := pm.Pause(); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	if err := pm.QueueRemove(0); err != nil {
+		t.Fatalf("QueueRemove: %v", err)
+	}
+	st := pm.State()
+	if st.Status != player.StatusStopped {
+		t.Fatalf("expected stopped after removing current track while paused, got %s", st.Status)
+	}
+	if len(st.Queue) != 1 || st.Queue[0].SHA256 != "bbb" || st.QueueIndex != 0 {
+		t.Fatalf("unexpected queue state after remove: %+v", st)
+	}
+}

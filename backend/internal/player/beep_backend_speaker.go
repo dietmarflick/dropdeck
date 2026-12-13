@@ -26,7 +26,7 @@ type BeepBackend struct {
 	volume   *effects.Volume
 }
 
-func NewBeepBackend(sampleRate int) (*BeepBackend, error) {
+func NewBeepBackend(sampleRate int, _ string) (*BeepBackend, error) {
 	if sampleRate <= 0 {
 		sampleRate = 44100
 	}
@@ -75,7 +75,8 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 
 	speaker.Play(beep.Seq(volFx, beep.Callback(func() {
 		if onFinished != nil {
-			onFinished()
+			// Run asynchronously because beep.Callback executes while speaker.Lock() is held.
+			go onFinished()
 		}
 	})))
 

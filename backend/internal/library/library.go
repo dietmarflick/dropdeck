@@ -129,6 +129,15 @@ func (s *Service) SaveUpload(ctx context.Context, r io.Reader, originalFilename,
 
 	stored, err := s.store.InsertTrack(ctx, newTrack)
 	if err != nil {
+		// Handle concurrent duplicate upload race cleanly by claiming attribution if another request just inserted it.
+		if existing, getErr := s.store.GetTrack(ctx, sum); getErr == nil {
+			claimed, claimErr := s.store.AddTrackUploader(ctx, existing.SHA256, username)
+			if claimErr != nil {
+				return db.Track{}, false, claimErr
+			}
+			return claimed, false, nil
+		}
+		_ = os.Remove(destPath)
 		return db.Track{}, false, err
 	}
 	return stored, true, nil

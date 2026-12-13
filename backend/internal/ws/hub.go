@@ -23,7 +23,8 @@ type Hub struct {
 	mu      sync.Mutex
 	clients map[*client]struct{}
 
-	stopCh chan struct{}
+	stopOnce sync.Once
+	stopCh   chan struct{}
 }
 
 type client struct {
@@ -59,7 +60,9 @@ func (h *Hub) run() {
 }
 
 func (h *Hub) Close() {
-	close(h.stopCh)
+	h.stopOnce.Do(func() {
+		close(h.stopCh)
+	})
 }
 
 func (h *Hub) BroadcastLibraryUpdated(sha256 string) {
@@ -102,6 +105,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send: make(chan Envelope, 32),
 	}
 
+	// Queue initial snapshot before registering client so it can never block on a full channel.
+	c.send <- Envelope{Type: "player_state", Data: h.player.State()}
+
 	h.mu.Lock()
 	h.clients[c] = struct{}{}
 	h.mu.Unlock()
@@ -112,9 +118,6 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 		close(c.send)
 	}()
-
-	// Send initial snapshot immediately
-	c.send <- Envelope{Type: "player_state", Data: h.player.State()}
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()

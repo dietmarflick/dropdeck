@@ -1,10 +1,11 @@
 module github.com/dropdeck/backend
 
-go 1.24
+go 1.25.0
 
 require (
 	github.com/coder/websocket v1.8.13
 	github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8
+	github.com/ebitengine/purego v0.11.3
 	github.com/gopxl/beep/v2 v2.1.1
 	golang.org/x/crypto v0.36.0
 	modernc.org/sqlite v1.36.0
@@ -13,7 +14,6 @@ require (
 require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/ebitengine/oto/v3 v3.3.2 // indirect
-	github.com/ebitengine/purego v0.8.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hajimehoshi/go-mp3 v0.3.4 // indirect
 	github.com/icza/bitio v1.1.0 // indirect

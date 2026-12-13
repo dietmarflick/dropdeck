@@ -62,17 +62,20 @@ type BeepBackend struct {
 	doneCh   chan struct{}
 }
 
-func NewBeepBackend(sampleRate int) (*BeepBackend, error) {
+func NewBeepBackend(sampleRate int, device string) (*BeepBackend, error) {
 	if sampleRate <= 0 {
 		sampleRate = 44100
+	}
+	if device == "" {
+		device = "default"
 	}
 	lib, err := loadALSA()
 	if err != nil {
 		return nil, err
 	}
 	var pcm uintptr
-	if rc := lib.sndPCMOpen(&pcm, "default", sndPCMStreamPlayback, 0); rc < 0 {
-		return nil, fmt.Errorf("snd_pcm_open failed: %d", rc)
+	if rc := lib.sndPCMOpen(&pcm, device, sndPCMStreamPlayback, 0); rc < 0 {
+		return nil, fmt.Errorf("snd_pcm_open(%q) failed: %d", device, rc)
 	}
 	if rc := lib.sndPCMSetPars(pcm, sndPCMFormatS16LE, sndPCMAccessRWInterleaved, 2, uint32(sampleRate), 1, 100000); rc < 0 {
 		lib.sndPCMClose(pcm)
@@ -156,16 +159,31 @@ func (b *BeepBackend) streamLoop(src beep.Streamer, stopCh, doneCh chan struct{}
 				pcmBuf[i*2] = floatToInt16(samples[i][0])
 				pcmBuf[i*2+1] = floatToInt16(samples[i][1])
 			}
-			written := b.alsa.sndPCMWritei(b.pcm, unsafe.Pointer(&pcmBuf[0]), uint64(n))
-			if written < 0 {
-				b.alsa.sndPCMPrepare(b.pcm)
-				b.alsa.sndPCMWritei(b.pcm, unsafe.Pointer(&pcmBuf[0]), uint64(n))
+			offset := 0
+			for offset < n {
+				select {
+				case <-stopCh:
+					return
+				default:
+				}
+				written := b.alsa.sndPCMWritei(b.pcm, unsafe.Pointer(&pcmBuf[offset*2]), uint64(n-offset))
+				if written < 0 {
+					b.alsa.sndPCMPrepare(b.pcm)
+					written = b.alsa.sndPCMWritei(b.pcm, unsafe.Pointer(&pcmBuf[offset*2]), uint64(n-offset))
+					if written <= 0 {
+						break
+					}
+				} else if written == 0 {
+					break
+				}
+				offset += int(written)
 			}
 		}
 
 		if !ok {
 			if onFinished != nil {
-				onFinished()
+				// Run asynchronously so onFinished can call Play/Stop without deadlocking on doneCh.
+				go onFinished()
 			}
 			return
 		}
@@ -214,8 +232,10 @@ func (b *BeepBackend) Stop() error {
 		<-doneCh
 	}
 
-	b.alsa.sndPCMDrop(b.pcm)
-	b.alsa.sndPCMPrepare(b.pcm)
+	if b.pcm != 0 {
+		b.alsa.sndPCMDrop(b.pcm)
+		b.alsa.sndPCMPrepare(b.pcm)
+	}
 
 	b.mu.Lock()
 	if b.streamer != nil {

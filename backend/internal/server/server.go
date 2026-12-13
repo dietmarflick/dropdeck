@@ -122,8 +122,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	token, user, err := s.auth.LoginOrRegister(r.Context(), req.Username, req.Password)
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, auth.ErrInvalidCredentials) {
+		status := http.StatusInternalServerError
+		if errors.Is(err, auth.ErrInvalidUsername) {
+			status = http.StatusBadRequest
+		} else if errors.Is(err, auth.ErrInvalidCredentials) {
 			status = http.StatusUnauthorized
 		}
 		writeError(w, status, err.Error())
@@ -311,7 +313,11 @@ func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	pl, err := s.playlists.Create(r.Context(), username, req.Name, req.TrackSHA256s)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		status := http.StatusInternalServerError
+		if errors.Is(err, playlist.ErrInvalidName) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, pl)
