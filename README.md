@@ -65,13 +65,29 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/dropdeck-linux-arm64 ./cmd
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/dropdeck-windows-amd64.exe ./cmd/dropdeck
 ```
 
+## Raspberry Pi Production Setup (`systemd`)
+
+For always-on startup on a Raspberry Pi (or any Debian/systemd Linux host), use the unit file and installer in `deploy/systemd/`:
+
+1. Copy the `dropdeck-linux-arm64` binary (built above or downloaded from GitHub Releases) to your Pi.
+2. Run the install script as root:
+   ```bash
+   sudo ./deploy/systemd/install.sh /path/to/dropdeck-linux-arm64
+   ```
+   This creates a `dropdeck` system user (added to the `audio` group), initializes `/var/lib/dropdeck`, installs `/etc/dropdeck/dropdeck.env` from `deploy/systemd/dropdeck.env.example`, and enables `dropdeck.service`.
+3. Customize `/etc/dropdeck/dropdeck.env` if needed (for example, set `DROPDECK_ALSA_DEVICE` using `aplay -l`, or change `DROPDECK_ADDR`), then restart:
+   ```bash
+   sudo systemctl restart dropdeck
+   sudo journalctl -u dropdeck -f
+   ```
+
 ## API Quick Reference
 
 Authentication: `Authorization: Bearer <token>` (from `/api/auth/login`) or `Authorization: Basic <base64>`.
 
 | Area | Endpoints |
 | :--- | :--- |
-| **Auth & Health** | `GET /api/health`, `POST /api/auth/login`, `POST /api/auth/password` |
+| **Auth & Health** | `GET /api/health`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/password` |
 | **Upload & Dedup** | `POST /api/tracks/check`, `POST /api/tracks/upload` |
 | **Library & Search** | `GET /api/search`, `GET /api/tracks`, `GET /api/artists`, `GET /api/albums` |
 | **Playlists** | `GET /api/playlists`, `POST /api/playlists`, `GET/PUT/DELETE /api/playlists/{id}`, `POST /api/playlists/{id}/play` |

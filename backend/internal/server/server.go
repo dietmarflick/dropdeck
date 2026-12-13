@@ -58,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	// Protected routes
 	protected := http.NewServeMux()
 	protected.HandleFunc("POST /api/auth/password", s.handleSetPassword)
+	protected.HandleFunc("POST /api/auth/logout", s.handleLogout)
 
 	protected.HandleFunc("POST /api/tracks/check", s.handleCheckTrack)
 	protected.HandleFunc("POST /api/tracks/upload", s.handleUploadTrack)
@@ -152,6 +153,15 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "has_password": req.Password != ""})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	tok := auth.TokenFromRequest(r)
+	if err := s.auth.Logout(r.Context(), tok); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleCheckTrack(w http.ResponseWriter, r *http.Request) {

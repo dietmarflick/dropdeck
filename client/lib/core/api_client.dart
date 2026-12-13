@@ -56,6 +56,18 @@ class ApiClient {
     return token!;
   }
 
+  Future<void> logout() async {
+    if (token != null && token!.isNotEmpty) {
+      await http.post(_uri('/api/auth/logout'), headers: _headers);
+    }
+    token = null;
+  }
+
+  Future<PlayerState> getPlayerState() async {
+    final resp = await http.get(_uri('/api/player/state'), headers: _headers);
+    return PlayerState.fromJson(_decode(resp));
+  }
+
   Future<CheckTrackResult> checkTrack(String sha256Hex, String filename) async {
     final resp = await http.post(
       _uri('/api/tracks/check'),

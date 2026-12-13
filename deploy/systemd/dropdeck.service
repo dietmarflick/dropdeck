@@ -1,0 +1,25 @@
+[Unit]
+Description=DropDeck Audio Server
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dropdeck
+Group=dropdeck
+SupplementaryGroups=audio
+WorkingDirectory=/var/lib/dropdeck
+EnvironmentFile=-/etc/dropdeck/dropdeck.env
+ExecStart=/usr/local/bin/dropdeck
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/dropdeck
+
+[Install]
+WantedBy=multi-user.target

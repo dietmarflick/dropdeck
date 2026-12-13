@@ -242,6 +242,20 @@ func (s *Store) GetSessionUsername(ctx context.Context, token string) (string, e
 	return username, err
 }
 
+func (s *Store) DeleteSession(ctx context.Context, token string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE token = ?`, token,
+	)
+	return err
+}
+
+func (s *Store) DeleteSessionsForUser(ctx context.Context, username string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE username = ?`, username,
+	)
+	return err
+}
+
 func (s *Store) GetTrack(ctx context.Context, sha256 string) (Track, error) {
 	var t Track
 	err := s.db.QueryRowContext(ctx, `
