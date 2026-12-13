@@ -8,6 +8,7 @@ class ParsedAudioMetadata {
   final String? title;
   final String? artist;
   final String? album;
+  final String? albumArtist;
   final int trackNumber;
   final int durationMs;
 
@@ -15,6 +16,7 @@ class ParsedAudioMetadata {
     this.title,
     this.artist,
     this.album,
+    this.albumArtist,
     this.trackNumber = 0,
     this.durationMs = 0,
   });
@@ -107,6 +109,7 @@ class LocalTagReader {
     String? title;
     String? artist;
     String? album;
+    String? albumArtist;
     int trackNumber = 0;
 
     // 1. Parse ID3v2 header if present.
@@ -140,6 +143,7 @@ class LocalTagReader {
           final text = _decodeId3Text(payload);
           if (frameId == 'TT2' && text.isNotEmpty) title ??= text;
           if (frameId == 'TP1' && text.isNotEmpty) artist ??= text;
+          if (frameId == 'TP2' && text.isNotEmpty) albumArtist ??= text;
           if (frameId == 'TAL' && text.isNotEmpty) album ??= text;
           if (frameId == 'TRK' && trackNumber == 0) trackNumber = _parseTrackNum(text);
         }
@@ -157,6 +161,7 @@ class LocalTagReader {
           final text = _decodeId3Text(payload);
           if (frameId == 'TIT2' && text.isNotEmpty) title ??= text;
           if (frameId == 'TPE1' && text.isNotEmpty) artist ??= text;
+          if (frameId == 'TPE2' && text.isNotEmpty) albumArtist ??= text;
           if (frameId == 'TALB' && text.isNotEmpty) album ??= text;
           if (frameId == 'TRCK' && trackNumber == 0) trackNumber = _parseTrackNum(text);
         }
@@ -185,6 +190,7 @@ class LocalTagReader {
       title: title,
       artist: artist,
       album: album,
+      albumArtist: albumArtist,
       trackNumber: trackNumber,
     );
   }
@@ -201,6 +207,7 @@ class LocalTagReader {
     String? title;
     String? artist;
     String? album;
+    String? albumArtist;
     int trackNumber = 0;
     int durationMs = 0;
 
@@ -231,6 +238,7 @@ class LocalTagReader {
         title ??= comments['TITLE'];
         artist ??= comments['ARTIST'];
         album ??= comments['ALBUM'];
+        albumArtist ??= comments['ALBUMARTIST'] ?? comments['ALBUM ARTIST'];
         if (trackNumber == 0 && comments['TRACKNUMBER'] != null) {
           trackNumber = _parseTrackNum(comments['TRACKNUMBER']!);
         }
@@ -244,6 +252,7 @@ class LocalTagReader {
       title: title,
       artist: artist,
       album: album,
+      albumArtist: albumArtist,
       trackNumber: trackNumber,
       durationMs: durationMs,
     );
@@ -261,6 +270,7 @@ class LocalTagReader {
       title: comments['TITLE'],
       artist: comments['ARTIST'],
       album: comments['ALBUM'],
+      albumArtist: comments['ALBUMARTIST'] ?? comments['ALBUM ARTIST'],
       trackNumber: comments['TRACKNUMBER'] != null ? _parseTrackNum(comments['TRACKNUMBER']!) : 0,
     );
   }
@@ -318,6 +328,7 @@ class LocalTagReader {
       title: title,
       artist: artist,
       album: album,
+      albumArtist: albumArtist,
       trackNumber: trackNumber,
       durationMs: durationMs,
     );

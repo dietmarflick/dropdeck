@@ -5,6 +5,7 @@ class Track {
   final String title;
   final String artist;
   final String album;
+  final String albumArtist;
   final int trackNumber;
   final int durationMs;
   final int fileSize;
@@ -18,6 +19,7 @@ class Track {
     required this.title,
     required this.artist,
     required this.album,
+    this.albumArtist = '',
     required this.trackNumber,
     required this.durationMs,
     required this.fileSize,
@@ -33,6 +35,7 @@ class Track {
       title: json['title'] as String? ?? 'Unknown Track',
       artist: json['artist'] as String? ?? 'Unknown Artist',
       album: json['album'] as String? ?? 'Unknown Album',
+      albumArtist: json['album_artist'] as String? ?? '',
       trackNumber: (json['track_number'] as num?)?.toInt() ?? 0,
       durationMs: (json['duration_ms'] as num?)?.toInt() ?? 0,
       fileSize: (json['file_size'] as num?)?.toInt() ?? 0,
@@ -185,6 +188,7 @@ class LocalTrack {
   final String? tagTitle;
   final String? tagArtist;
   final String? tagAlbum;
+  final String? tagAlbumArtist;
   final int trackNumber;
   final int durationMs;
 
@@ -196,6 +200,7 @@ class LocalTrack {
     this.tagTitle,
     this.tagArtist,
     this.tagAlbum,
+    this.tagAlbumArtist,
     this.trackNumber = 0,
     this.durationMs = 0,
   });
@@ -216,6 +221,9 @@ class LocalTrack {
   String get album =>
       (tagAlbum != null && tagAlbum!.trim().isNotEmpty) ? tagAlbum!.trim() : 'Unknown Album';
 
+  String get albumArtist =>
+      (tagAlbumArtist != null && tagAlbumArtist!.trim().isNotEmpty) ? tagAlbumArtist!.trim() : '';
+
   Track toTrack({String sha256 = '', String uploadedBy = ''}) {
     return Track(
       sha256: sha256.isNotEmpty ? sha256 : filePath,
@@ -224,6 +232,7 @@ class LocalTrack {
       title: title,
       artist: artist,
       album: album,
+      albumArtist: albumArtist,
       trackNumber: trackNumber,
       durationMs: durationMs,
       fileSize: fileSize,

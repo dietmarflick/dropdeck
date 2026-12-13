@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -546,5 +548,126 @@ func TestWipeLibraryAndStaleTracks(t *testing.T) {
 	}
 	if _, err := store.GetUser(ctx, "alice"); err != nil {
 		t.Fatalf("expected user alice preserved after wipe, got %v", err)
+	}
+}
+
+func TestMultiArtistAlbumGroupingAndSearch(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	if _, err := store.CreateUser(ctx, "alice", ""); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	tracks := []db.Track{
+		// Compilation without album_artist
+		{SHA256: "c1", Ext: ".mp3", OriginalFilename: "c1.mp3", Title: "Song B", Artist: "Artist 1", Album: "Club Mix", TrackNumber: 2, UploadedBy: "alice"},
+		{SHA256: "c2", Ext: ".mp3", OriginalFilename: "c2.mp3", Title: "Song A", Artist: "Artist 2", Album: "Club Mix", TrackNumber: 1, UploadedBy: "alice"},
+		{SHA256: "c3", Ext: ".mp3", OriginalFilename: "c3.mp3", Title: "Song C", Artist: "Artist 3", Album: "club mix", TrackNumber: 3, UploadedBy: "alice"},
+		// Two distinct albums with the same name but different album_artist
+		{SHA256: "g1", Ext: ".mp3", OriginalFilename: "g1.mp3", Title: "Bohemian", Artist: "Queen", Album: "Greatest Hits", AlbumArtist: "Queen", TrackNumber: 1, UploadedBy: "alice"},
+		{SHA256: "g2", Ext: ".mp3", OriginalFilename: "g2.mp3", Title: "Everlong", Artist: "Foo Fighters", Album: "Greatest Hits", AlbumArtist: "Foo Fighters", TrackNumber: 1, UploadedBy: "alice"},
+	}
+	for _, tr := range tracks {
+		if _, err := store.InsertTrack(ctx, tr); err != nil {
+			t.Fatalf("insert %s: %v", tr.SHA256, err)
+		}
+	}
+
+	albums, err := store.ListAlbums(ctx, "")
+	if err != nil {
+		t.Fatalf("ListAlbums: %v", err)
+	}
+	if len(albums) != 3 {
+		t.Fatalf("expected 3 albums (1 Club Mix + 2 Greatest Hits), got %d: %+v", len(albums), albums)
+	}
+	if albums[0].TrackCount != 3 || albums[0].Artist != "Various Artists" {
+		t.Fatalf("expected Club Mix with 3 tracks and Various Artists, got %+v", albums[0])
+	}
+	if albums[0].Tracks[0].TrackNumber != 1 || albums[0].Tracks[1].TrackNumber != 2 || albums[0].Tracks[2].TrackNumber != 3 {
+		t.Fatalf("expected Club Mix tracks sorted by track_number, got %+v", albums[0].Tracks)
+	}
+
+	// Search must also keep Club Mix as 1 album, not 3 single-song entries
+	sr, err := store.Search(ctx, "alice", "Club", "", "", "")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(sr.Albums) != 1 || sr.Albums[0].TrackCount != 3 {
+		t.Fatalf("expected 1 Club Mix album in search with 3 tracks, got %+v", sr.Albums)
+	}
+}
+
+func TestPlaylistManualReorderPersistence(t *testing.T) {
+	handler, cleanup := newTestServer(t)
+	defer cleanup()
+
+	tok := loginUser(t, handler, "alice", "")
+
+	// Upload 3 distinct tracks
+	var shas []string
+	for i := 0; i < 3; i++ {
+		wav := append(makeMinimalWAV(), byte(i+1), byte(i+2))
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		fw, _ := mw.CreateFormFile("file", fmt.Sprintf("track%d.wav", i))
+		_, _ = fw.Write(wav)
+		mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/tracks/upload", &body)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("upload %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+		var uploadResp struct {
+			Track db.Track `json:"track"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &uploadResp)
+		shas = append(shas, uploadResp.Track.SHA256)
+	}
+
+	// Create playlist in [0, 1, 2] order
+	createBody, _ := json.Marshal(map[string]any{"name": "Ordered", "track_sha256s": shas})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/playlists", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+tok)
+	createRec := httptest.NewRecorder()
+	handler.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create playlist status=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var created playlist.PlaylistDetail
+	_ = json.Unmarshal(createRec.Body.Bytes(), &created)
+
+	// Reorder to [2, 0, 1]
+	reordered := []string{shas[2], shas[0], shas[1]}
+	putBody, _ := json.Marshal(map[string]any{"track_sha256s": reordered})
+	putReq := httptest.NewRequest(http.MethodPut, "/api/playlists/"+created.ID, bytes.NewReader(putBody))
+	putReq.Header.Set("Authorization", "Bearer "+tok)
+	putRec := httptest.NewRecorder()
+	handler.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("reorder playlist status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+
+	// Fetch playlist and verify persisted order
+	getReq := httptest.NewRequest(http.MethodGet, "/api/playlists/"+created.ID, nil)
+	getReq.Header.Set("Authorization", "Bearer "+tok)
+	getRec := httptest.NewRecorder()
+	handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get playlist status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	var got playlist.PlaylistDetail
+	_ = json.Unmarshal(getRec.Body.Bytes(), &got)
+	if len(got.Tracks) != 3 || got.Tracks[0].SHA256 != shas[2] || got.Tracks[1].SHA256 != shas[0] || got.Tracks[2].SHA256 != shas[1] {
+		t.Fatalf("expected reordered tracks %v, got %+v", reordered, got.Tracks)
 	}
 }

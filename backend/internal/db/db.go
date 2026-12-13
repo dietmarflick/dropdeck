@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -33,6 +34,7 @@ type Track struct {
 	Title            string     `json:"title"`
 	Artist           string     `json:"artist"`
 	Album            string     `json:"album"`
+	AlbumArtist      string     `json:"album_artist"`
 	TrackNumber      int        `json:"track_number"`
 	DurationMs       int64      `json:"duration_ms"`
 	FileSize         int64      `json:"file_size"`
@@ -118,6 +120,7 @@ CREATE TABLE IF NOT EXISTS tracks (
 	title             TEXT NOT NULL,
 	artist            TEXT NOT NULL,
 	album             TEXT NOT NULL,
+	album_artist      TEXT NOT NULL DEFAULT '',
 	track_number      INTEGER NOT NULL DEFAULT 0,
 	duration_ms       INTEGER NOT NULL DEFAULT 0,
 	file_size         INTEGER NOT NULL DEFAULT 0,
@@ -191,7 +194,10 @@ CREATE INDEX IF NOT EXISTS idx_user_stars_username ON user_stars(username);
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
 	}
-	return s.ensureColumn("tracks", "last_played_at", "DATETIME")
+	if err := s.ensureColumn("tracks", "last_played_at", "DATETIME"); err != nil {
+		return err
+	}
+	return s.ensureColumn("tracks", "album_artist", "TEXT NOT NULL DEFAULT ''")
 }
 
 func (s *Store) ensureColumn(table, column, colDef string) error {
@@ -299,10 +305,10 @@ func (s *Store) DeleteSessionsForUser(ctx context.Context, username string) erro
 func (s *Store) GetTrack(ctx context.Context, sha256 string) (Track, error) {
 	var t Track
 	err := s.db.QueryRowContext(ctx, `
-		SELECT sha256, ext, original_filename, title, artist, album, track_number, duration_ms, file_size, uploaded_by, uploaded_at
+		SELECT sha256, ext, original_filename, title, artist, album, album_artist, track_number, duration_ms, file_size, uploaded_by, uploaded_at
 		FROM tracks WHERE sha256 = ?`, sha256,
 	).Scan(
-		&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album,
+		&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist,
 		&t.TrackNumber, &t.DurationMs, &t.FileSize, &t.UploadedBy, &t.UploadedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -327,9 +333,9 @@ func (s *Store) InsertTrack(ctx context.Context, t Track) (Track, error) {
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO tracks(sha256, ext, original_filename, title, artist, album, track_number, duration_ms, file_size, uploaded_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.SHA256, t.Ext, t.OriginalFilename, t.Title, t.Artist, t.Album,
+		INSERT INTO tracks(sha256, ext, original_filename, title, artist, album, album_artist, track_number, duration_ms, file_size, uploaded_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.SHA256, t.Ext, t.OriginalFilename, t.Title, t.Artist, t.Album, t.AlbumArtist,
 		t.TrackNumber, t.DurationMs, t.FileSize, t.UploadedBy,
 	)
 	if err != nil {
@@ -423,7 +429,7 @@ func (s *Store) ListTracks(ctx context.Context, f TrackFilter) ([]Track, error) 
 		args = append(args, f.Album)
 	}
 
-	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
+	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -444,7 +450,7 @@ func (s *Store) queryTracks(ctx context.Context, query string, args ...any) ([]T
 	for rows.Next() {
 		var t Track
 		if err := rows.Scan(
-			&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album,
+			&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist,
 			&t.TrackNumber, &t.DurationMs, &t.FileSize, &t.UploadedBy, &t.UploadedAt,
 		); err != nil {
 			return nil, err
@@ -489,46 +495,100 @@ func (s *Store) ListArtists(ctx context.Context) ([]ArtistSummary, error) {
 
 func (s *Store) ListAlbums(ctx context.Context, artistFilter string) ([]AlbumSummary, error) {
 	query := `
-		SELECT album, MIN(artist) AS artist, COUNT(*) AS track_count
-		FROM tracks`
+		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist,
+		       t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at
+		FROM tracks t`
 	var args []any
 	if artistFilter != "" {
-		query += ` WHERE artist = ?`
+		query += ` WHERE t.artist = ?`
 		args = append(args, artistFilter)
 	}
-	query += ` GROUP BY album ORDER BY album COLLATE NOCASE ASC`
+	query += ` ORDER BY t.album COLLATE NOCASE ASC, t.track_number ASC, t.title COLLATE NOCASE ASC`
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	tracks, err := s.queryTracks(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return groupAlbums(tracks), nil
+}
 
-	albums := []AlbumSummary{}
-	for rows.Next() {
-		var a AlbumSummary
-		if err := rows.Scan(&a.Album, &a.Artist, &a.TrackCount); err != nil {
-			return nil, err
+// groupAlbums groups tracks by normalized (album, album_artist) so compilations
+// and tracks with featured artists stay together in a single AlbumSummary.
+func groupAlbums(tracks []Track) []AlbumSummary {
+	type bucket struct {
+		album       string
+		albumArtist string
+		artists     map[string]struct{}
+		firstArtist string
+		tracks      []Track
+	}
+
+	buckets := map[string]*bucket{}
+	var order []string
+	for _, t := range tracks {
+		normAlbum := strings.ToLower(strings.TrimSpace(t.Album))
+		normAlbumArtist := strings.ToLower(strings.TrimSpace(t.AlbumArtist))
+		key := normAlbum + "\x00" + normAlbumArtist
+
+		b, ok := buckets[key]
+		if !ok {
+			b = &bucket{
+				album:       t.Album,
+				albumArtist: strings.TrimSpace(t.AlbumArtist),
+				artists:     map[string]struct{}{},
+				firstArtist: t.Artist,
+			}
+			buckets[key] = b
+			order = append(order, key)
+		} else if b.albumArtist == "" && strings.TrimSpace(t.AlbumArtist) != "" {
+			b.albumArtist = strings.TrimSpace(t.AlbumArtist)
 		}
-		albums = append(albums, a)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		b.artists[t.Artist] = struct{}{}
+		b.tracks = append(b.tracks, t)
 	}
 
-	for i := range albums {
-		tracks, err := s.ListTracks(ctx, TrackFilter{
-			Artist: artistFilter,
-			Album:  albums[i].Album,
-			Sort:   "track_number",
-			Order:  "asc",
+	albums := make([]AlbumSummary, 0, len(order))
+	for _, key := range order {
+		b := buckets[key]
+		sort.Slice(b.tracks, func(i, j int) bool {
+			a, c := b.tracks[i], b.tracks[j]
+			if a.TrackNumber != c.TrackNumber {
+				if a.TrackNumber == 0 {
+					return false
+				}
+				if c.TrackNumber == 0 {
+					return true
+				}
+				return a.TrackNumber < c.TrackNumber
+			}
+			return strings.ToLower(a.Title) < strings.ToLower(c.Title)
 		})
-		if err != nil {
-			return nil, err
+
+		displayArtist := b.albumArtist
+		if displayArtist == "" {
+			if len(b.artists) == 1 {
+				displayArtist = b.firstArtist
+			} else {
+				displayArtist = "Various Artists"
+			}
 		}
-		albums[i].Tracks = tracks
+
+		albums = append(albums, AlbumSummary{
+			Album:      b.album,
+			Artist:     displayArtist,
+			TrackCount: len(b.tracks),
+			Tracks:     b.tracks,
+		})
 	}
-	return albums, nil
+
+	sort.Slice(albums, func(i, j int) bool {
+		ai, aj := strings.ToLower(albums[i].Album), strings.ToLower(albums[j].Album)
+		if ai != aj {
+			return ai < aj
+		}
+		return strings.ToLower(albums[i].Artist) < strings.ToLower(albums[j].Artist)
+	})
+	return albums
 }
 
 // Search performs FTS5 + filtered search across tracks, artists, albums, and user playlists.
@@ -565,7 +625,7 @@ func (s *Store) Search(ctx context.Context, username, q, artist, album, uploaded
 		args = append(args, uploadedBy)
 	}
 
-	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
+	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
 	if joinFTS {
 		query += ` JOIN tracks_fts ON tracks_fts.rowid = t.rowid`
 	}
@@ -583,7 +643,6 @@ func (s *Store) Search(ctx context.Context, username, q, artist, album, uploaded
 	// Derive matching artists & albums with accurate matched counts from matched tracks
 	artistIdx := map[string]int{}
 	artistAlbums := map[string]map[string]struct{}{}
-	albumIdx := map[string]int{}
 	for _, t := range tracks {
 		idx, ok := artistIdx[t.Artist]
 		if !ok {
@@ -595,17 +654,8 @@ func (s *Store) Search(ctx context.Context, username, q, artist, album, uploaded
 		res.Artists[idx].TrackCount++
 		artistAlbums[t.Artist][t.Album] = struct{}{}
 		res.Artists[idx].AlbumCount = len(artistAlbums[t.Artist])
-
-		key := t.Album + "\x00" + t.Artist
-		aIdx, ok := albumIdx[key]
-		if !ok {
-			aIdx = len(res.Albums)
-			albumIdx[key] = aIdx
-			res.Albums = append(res.Albums, AlbumSummary{Album: t.Album, Artist: t.Artist})
-		}
-		res.Albums[aIdx].TrackCount++
-		res.Albums[aIdx].Tracks = append(res.Albums[aIdx].Tracks, t)
 	}
+	res.Albums = groupAlbums(tracks)
 
 	if username != "" {
 		playlists, err := s.ListPlaylists(ctx, username, q)
@@ -780,7 +830,7 @@ func (s *Store) SetTrackStar(ctx context.Context, username, sha256 string, starr
 // ListStarredTracks returns all tracks starred by username, most recently starred first.
 func (s *Store) ListStarredTracks(ctx context.Context, username string) ([]Track, error) {
 	query := `
-		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album,
+		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist,
 		       t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at
 		FROM tracks t
 		JOIN user_stars us ON us.track_sha256 = t.sha256

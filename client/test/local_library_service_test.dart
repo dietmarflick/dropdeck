@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dropdeck_client/core/local_library_service.dart';
+import 'package:dropdeck_client/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -42,6 +43,61 @@ void main() {
       final filtered = LocalLibraryService.filterTracks(result.tracks, 'untagged_jam');
       expect(filtered.length, 1);
       expect(filtered.first.filePath, mp3.filePath);
+    });
+
+    test('groupAlbums keeps multi-artist compilation together and separates by albumArtist', () {
+      const tracks = [
+        LocalTrack(
+          filePath: '/music/c2.mp3',
+          filename: 'c2.mp3',
+          ext: '.mp3',
+          fileSize: 100,
+          tagTitle: 'Track Two',
+          tagArtist: 'Artist B',
+          tagAlbum: 'Summer Hits',
+          trackNumber: 2,
+        ),
+        LocalTrack(
+          filePath: '/music/c1.mp3',
+          filename: 'c1.mp3',
+          ext: '.mp3',
+          fileSize: 100,
+          tagTitle: 'Track One',
+          tagArtist: 'Artist A',
+          tagAlbum: 'summer hits',
+          trackNumber: 1,
+        ),
+        LocalTrack(
+          filePath: '/music/g1.mp3',
+          filename: 'g1.mp3',
+          ext: '.mp3',
+          fileSize: 100,
+          tagTitle: 'Bohemian',
+          tagArtist: 'Queen',
+          tagAlbum: 'Greatest Hits',
+          tagAlbumArtist: 'Queen',
+          trackNumber: 1,
+        ),
+        LocalTrack(
+          filePath: '/music/g2.mp3',
+          filename: 'g2.mp3',
+          ext: '.mp3',
+          fileSize: 100,
+          tagTitle: 'Everlong',
+          tagArtist: 'Foo Fighters',
+          tagAlbum: 'Greatest Hits',
+          tagAlbumArtist: 'Foo Fighters',
+          trackNumber: 1,
+        ),
+      ];
+
+      final albums = LocalLibraryService.groupAlbums(tracks);
+      expect(albums.length, 3);
+
+      final summer = albums.firstWhere((a) => a.album.toLowerCase() == 'summer hits');
+      expect(summer.trackCount, 2);
+      expect(summer.artist, 'Various Artists');
+      expect(summer.tracks.map((t) => t.trackNumber), [1, 2]);
     });
   });
 }
