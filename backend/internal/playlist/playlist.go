@@ -207,6 +207,70 @@ func (s *Service) SyncAllFromDisk(ctx context.Context) error {
 	return nil
 }
 
+// PruneMissingTracks removes any deleted track SHA-256s from all user playlist files
+// and updates the SQLite playlist index track counts.
+func (s *Service) PruneMissingTracks(ctx context.Context, removedSHAs map[string]struct{}) error {
+	if len(removedSHAs) == 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(s.usersDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		username := entry.Name()
+		plDir := s.userPlaylistsDir(username)
+		files, err := os.ReadDir(plDir)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(plDir, f.Name()))
+			if err != nil {
+				continue
+			}
+			var pl Playlist
+			if err := json.Unmarshal(raw, &pl); err != nil {
+				continue
+			}
+			if !idPattern.MatchString(pl.ID) || pl.Name == "" {
+				continue
+			}
+			filtered := make([]string, 0, len(pl.TrackSHA256s))
+			changed := false
+			for _, sha := range pl.TrackSHA256s {
+				if _, gone := removedSHAs[sha]; gone {
+					changed = true
+					continue
+				}
+				filtered = append(filtered, sha)
+			}
+			if !changed {
+				continue
+			}
+			pl.Username = username
+			pl.TrackSHA256s = filtered
+			pl.UpdatedAt = time.Now().UTC()
+			if err := s.saveFile(pl); err != nil {
+				return err
+			}
+			if err := s.syncIndex(ctx, pl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Service) saveFile(pl Playlist) error {
 	dir := s.userPlaylistsDir(pl.Username)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

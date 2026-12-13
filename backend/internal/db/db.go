@@ -27,18 +27,19 @@ type User struct {
 }
 
 type Track struct {
-	SHA256           string    `json:"sha256"`
-	Ext              string    `json:"ext"`
-	OriginalFilename string    `json:"original_filename"`
-	Title            string    `json:"title"`
-	Artist           string    `json:"artist"`
-	Album            string    `json:"album"`
-	TrackNumber      int       `json:"track_number"`
-	DurationMs       int64     `json:"duration_ms"`
-	FileSize         int64     `json:"file_size"`
-	UploadedBy       string    `json:"uploaded_by"`
-	Uploaders        []string  `json:"uploaders"`
-	UploadedAt       time.Time `json:"uploaded_at"`
+	SHA256           string     `json:"sha256"`
+	Ext              string     `json:"ext"`
+	OriginalFilename string     `json:"original_filename"`
+	Title            string     `json:"title"`
+	Artist           string     `json:"artist"`
+	Album            string     `json:"album"`
+	TrackNumber      int        `json:"track_number"`
+	DurationMs       int64      `json:"duration_ms"`
+	FileSize         int64      `json:"file_size"`
+	UploadedBy       string     `json:"uploaded_by"`
+	Uploaders        []string   `json:"uploaders"`
+	UploadedAt       time.Time  `json:"uploaded_at"`
+	LastPlayedAt     *time.Time `json:"last_played_at,omitempty"`
 }
 
 type ArtistSummary struct {
@@ -121,7 +122,8 @@ CREATE TABLE IF NOT EXISTS tracks (
 	duration_ms       INTEGER NOT NULL DEFAULT 0,
 	file_size         INTEGER NOT NULL DEFAULT 0,
 	uploaded_by       TEXT NOT NULL REFERENCES users(username),
-	uploaded_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	uploaded_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	last_played_at    DATETIME
 );
 
 CREATE TABLE IF NOT EXISTS track_uploaders (
@@ -172,13 +174,50 @@ CREATE TABLE IF NOT EXISTS sessions (
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS user_stars (
+	username     TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+	track_sha256 TEXT NOT NULL REFERENCES tracks(sha256) ON DELETE CASCADE,
+	starred_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (username, track_sha256)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
 CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_by ON tracks(uploaded_by);
 CREATE INDEX IF NOT EXISTS idx_playlists_username ON playlists(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
+CREATE INDEX IF NOT EXISTS idx_user_stars_username ON user_stars(username);
 `
-	_, err := s.db.Exec(schema)
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	return s.ensureColumn("tracks", "last_played_at", "DATETIME")
+}
+
+func (s *Store) ensureColumn(table, column, colDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colDef))
 	return err
 }
 
@@ -641,4 +680,110 @@ func (s *Store) ListPlaylists(ctx context.Context, username, q string) ([]Playli
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// MarkTrackPlayed records the current UTC timestamp as last_played_at for a track.
+func (s *Store) MarkTrackPlayed(ctx context.Context, sha256 string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE tracks SET last_played_at = CURRENT_TIMESTAMP WHERE sha256 = ?`,
+		strings.ToLower(strings.TrimSpace(sha256)),
+	)
+	return err
+}
+
+// WipeAllTracks deletes every track from the database and returns the deleted track stubs.
+func (s *Store) WipeAllTracks(ctx context.Context) ([]Track, error) {
+	return s.deleteTracksWhere(ctx, "", nil)
+}
+
+// WipeStaleTracks deletes tracks that were never played (last_played_at IS NULL)
+// or not played since olderThan, returning the deleted track stubs.
+func (s *Store) WipeStaleTracks(ctx context.Context, olderThan time.Time) ([]Track, error) {
+	return s.deleteTracksWhere(
+		ctx,
+		`last_played_at IS NULL OR last_played_at < ?`,
+		[]any{olderThan.UTC()},
+	)
+}
+
+func (s *Store) deleteTracksWhere(ctx context.Context, where string, args []any) ([]Track, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	selectQuery := `SELECT sha256, ext FROM tracks`
+	deleteQuery := `DELETE FROM tracks`
+	if where != "" {
+		selectQuery += ` WHERE ` + where
+		deleteQuery += ` WHERE ` + where
+	}
+
+	rows, err := tx.QueryContext(ctx, selectQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	var deleted []Track
+	for rows.Next() {
+		var t Track
+		if err := rows.Scan(&t.SHA256, &t.Ext); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		deleted = append(deleted, t)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if len(deleted) > 0 {
+		if _, err := tx.ExecContext(ctx, deleteQuery, args...); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return deleted, nil
+}
+
+// SetTrackStar adds or removes a star flag for a track on behalf of username.
+func (s *Store) SetTrackStar(ctx context.Context, username, sha256 string, starred bool) error {
+	sha := strings.ToLower(strings.TrimSpace(sha256))
+	if starred {
+		var exists int
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM tracks WHERE sha256 = ?`, sha).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = s.db.ExecContext(ctx, `
+			INSERT INTO user_stars(username, track_sha256) VALUES (?, ?)
+			ON CONFLICT(username, track_sha256) DO UPDATE SET starred_at = CURRENT_TIMESTAMP`,
+			username, sha,
+		)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM user_stars WHERE username = ? AND track_sha256 = ?`,
+		username, sha,
+	)
+	return err
+}
+
+// ListStarredTracks returns all tracks starred by username, most recently starred first.
+func (s *Store) ListStarredTracks(ctx context.Context, username string) ([]Track, error) {
+	query := `
+		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album,
+		       t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at
+		FROM tracks t
+		JOIN user_stars us ON us.track_sha256 = t.sha256
+		WHERE us.username = ?
+		ORDER BY us.starred_at DESC, t.title COLLATE NOCASE ASC`
+	return s.queryTracks(ctx, query, username)
 }

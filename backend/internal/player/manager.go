@@ -38,6 +38,8 @@ type Manager struct {
 
 	stopTicker chan struct{}
 	closed     bool
+
+	onTrackStarted func(db.Track)
 }
 
 func NewManager(backend AudioBackend, resolvePath TrackPathResolver) *Manager {
@@ -60,6 +62,12 @@ func NewManager(backend AudioBackend, resolvePath TrackPathResolver) *Manager {
 	}
 	go m.positionLoop()
 	return m
+}
+
+func (m *Manager) SetOnTrackStarted(fn func(db.Track)) {
+	m.mu.Lock()
+	m.onTrackStarted = fn
+	m.mu.Unlock()
 }
 
 func (m *Manager) positionLoop() {
@@ -202,6 +210,9 @@ func (m *Manager) startAtLocked(idx int) error {
 	}
 	m.status = StatusPlaying
 	m.syncPreparedNextLocked()
+	if m.onTrackStarted != nil {
+		go m.onTrackStarted(track)
+	}
 	return nil
 }
 
@@ -243,6 +254,9 @@ func (m *Manager) onGaplessAdvanced(gen uint64, nextIdx int, durMs int64) {
 		m.durationMs = m.queue[nextIdx].DurationMs
 	}
 	m.syncPreparedNextLocked()
+	if m.onTrackStarted != nil {
+		go m.onTrackStarted(m.queue[nextIdx])
+	}
 	m.mu.Unlock()
 	m.notify()
 }

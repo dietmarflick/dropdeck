@@ -45,6 +45,9 @@ class BackgroundSyncService extends ChangeNotifier {
 
   BackgroundSyncService(this._client);
 
+  /// Returns true if [track] is eligible for remote syncing (WAV files are local-only).
+  static bool isSyncable(LocalTrack track) => track.ext.toLowerCase() != '.wav';
+
   bool get enabled => _enabled;
   bool get isSyncing => _running && _activePath != null;
   LocalSyncItem? get activeItem => _activePath != null ? _items[_activePath!] : null;
@@ -58,21 +61,19 @@ class BackgroundSyncService extends ChangeNotifier {
 
   Track? remoteTrackForPath(String filePath) => _items[filePath]?.remoteTrack;
 
-  /// Updates the set of known local tracks. When [enabled] is true, newly
-  /// discovered tracks are automatically queued for background sync.
+  /// Updates the set of known syncable local tracks without bulk-enqueueing them.
+  /// Syncing happens on demand via [ensureSynced] or [prefetchTrack].
   void setTracks(List<LocalTrack> tracks) {
     final validPaths = <String>{};
     for (final track in tracks) {
+      if (!isSyncable(track)) continue;
       validPaths.add(track.filePath);
       if (!_items.containsKey(track.filePath)) {
         _items[track.filePath] = LocalSyncItem(localTrack: track);
-        if (_enabled) {
-          _enqueue(track.filePath);
-        }
       }
     }
 
-    // Remove entries for files that no longer exist on disk.
+    // Remove entries for files that no longer exist on disk or are excluded.
     final removed = _items.keys.where((k) => !validPaths.contains(k)).toList();
     for (final path in removed) {
       _items.remove(path);
@@ -80,24 +81,16 @@ class BackgroundSyncService extends ChangeNotifier {
     }
 
     notifyListeners();
-    if (_enabled) {
-      _pump();
-    }
   }
 
-  /// Enables or disables automatic background syncing.
+  /// Enables or disables on-demand syncing (e.g. when Remote mode is active & connected).
   void setEnabled(bool value, {List<LocalTrack>? tracks}) {
     _enabled = value;
     if (tracks != null) {
       setTracks(tracks);
     }
-    if (_enabled) {
-      for (final entry in _items.entries) {
-        if (!entry.value.isSynced && entry.value.status != SyncStatus.uploading) {
-          _enqueue(entry.key);
-        }
-      }
-      _pump();
+    if (!_enabled) {
+      _queue.clear();
     }
     notifyListeners();
   }
@@ -122,6 +115,9 @@ class BackgroundSyncService extends ChangeNotifier {
   /// Prioritizes syncing [track] immediately (moving it to the front of the queue)
   /// and resolves with the remote [Track] once checked/uploaded.
   Future<Track> ensureSynced(LocalTrack track) {
+    if (!isSyncable(track)) {
+      return Future.error(UnsupportedError('WAV files are not synced to the remote server.'));
+    }
     final existing = _items[track.filePath];
     if (existing != null && existing.isSynced) {
       return Future.value(existing.remoteTrack!);
@@ -147,10 +143,21 @@ class BackgroundSyncService extends ChangeNotifier {
     return completer.future;
   }
 
+  /// Prefetches a single upcoming track on demand without throwing if it fails.
+  Future<Track?> prefetchTrack(LocalTrack track) async {
+    if (!isSyncable(track)) return null;
+    try {
+      return await ensureSynced(track);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Moves a list of upcoming tracks near the front of the background sync queue
-  /// without awaiting them (useful when queuing an album or playlist).
+  /// without awaiting them.
   void prioritizeTracks(List<LocalTrack> tracks) {
     for (final track in tracks.reversed) {
+      if (!isSyncable(track)) continue;
       final existing = _items[track.filePath];
       if (existing != null && existing.isSynced) continue;
       _items.putIfAbsent(track.filePath, () => LocalSyncItem(localTrack: track));
@@ -162,11 +169,6 @@ class BackgroundSyncService extends ChangeNotifier {
     if (_enabled) {
       _pump();
     }
-  }
-
-  void _enqueue(String path) {
-    if (_activePath == path || _queue.contains(path)) return;
-    _queue.addLast(path);
   }
 
   void _pump({bool force = false}) {

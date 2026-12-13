@@ -35,6 +35,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   }
 
   Future<void> _load() async {
+    await widget.controller.refreshStarredTracks();
     if (!widget.controller.connected) return;
     setState(() => _loading = true);
     try {
@@ -81,28 +82,60 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     );
   }
 
+  void _openStarredPlaylist() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _StarredPlaylistDetailPage(controller: widget.controller),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (!widget.controller.connected) {
-      return const Center(child: Text('Connect to a DropDeck server in Settings.'));
-    }
+    final c = widget.controller;
+    final starred = c.starredPlaylistTracks;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('My Playlists'),
         actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
+          if (c.connected)
+            IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
         ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : _playlists.isEmpty
-              ? const Center(child: Text('No playlists yet. Tap + to create one.'))
-              : ListView.builder(
-                  itemCount: _playlists.length,
-                  itemBuilder: (context, index) {
-                    final pl = _playlists[index];
-                    return ListTile(
+          : ListView(
+              children: [
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.amber.withAlpha(45),
+                    child: const Icon(Icons.star, color: Colors.amber),
+                  ),
+                  title: const Text('Starred'),
+                  subtitle: Text('Dynamic • ${starred.length} tracks'),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.play_arrow),
+                    onPressed: starred.isEmpty ? null : () => c.playStarredPlaylist(),
+                  ),
+                  onTap: _openStarredPlaylist,
+                ),
+                const Divider(height: 1),
+                if (!c.connected)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(
+                      child: Text('Connect to a DropDeck server in Settings to view server playlists.'),
+                    ),
+                  )
+                else if (_playlists.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(child: Text('No server playlists yet. Tap + to create one.')),
+                  )
+                else
+                  for (final pl in _playlists)
+                    ListTile(
                       leading: const CircleAvatar(child: Icon(Icons.queue_music)),
                       title: Text(pl.name),
                       subtitle: Text('${pl.trackCount} tracks'),
@@ -111,25 +144,77 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                         children: [
                           IconButton(
                             icon: const Icon(Icons.play_arrow),
-                            onPressed: () => widget.controller.playRemotePlaylist(pl.id),
+                            onPressed: () => c.playRemotePlaylist(pl.id),
                           ),
                           IconButton(
                             icon: const Icon(Icons.delete_outline),
                             onPressed: () async {
-                              await widget.controller.api.deletePlaylist(pl.id);
+                              await c.api.deletePlaylist(pl.id);
                               _load();
                             },
                           ),
                         ],
                       ),
                       onTap: () => _openPlaylist(pl),
+                    ),
+              ],
+            ),
+      floatingActionButton: c.connected
+          ? FloatingActionButton(
+              onPressed: _createPlaylist,
+              child: const Icon(Icons.add),
+            )
+          : null,
+    );
+  }
+}
+
+class _StarredPlaylistDetailPage extends StatelessWidget {
+  final DropDeckController controller;
+
+  const _StarredPlaylistDetailPage({required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final tracks = controller.starredPlaylistTracks;
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Starred'),
+            actions: [
+              FilledButton.icon(
+                onPressed: tracks.isEmpty ? null : () => controller.playStarredPlaylist(),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Play All'),
+              ),
+              const SizedBox(width: 12),
+            ],
+          ),
+          body: tracks.isEmpty
+              ? const Center(
+                  child: Text('No starred songs yet. Tap the star icon during playback!'),
+                )
+              : ListView.builder(
+                  itemCount: tracks.length,
+                  itemBuilder: (context, index) {
+                    final t = tracks[index];
+                    return ListTile(
+                      leading: Text('${index + 1}'),
+                      title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text('${t.artist} • ${t.album}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      trailing: IconButton(
+                        tooltip: 'Unstar song',
+                        icon: const Icon(Icons.star, color: Colors.amber),
+                        onPressed: () => controller.toggleTrackStar(t),
+                      ),
+                      onTap: () => controller.playStarredPlaylist(startIndex: index),
                     );
                   },
                 ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _createPlaylist,
-        child: const Icon(Icons.add),
-      ),
+        );
+      },
     );
   }
 }

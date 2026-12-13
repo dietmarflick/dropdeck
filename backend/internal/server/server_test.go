@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dropdeck/backend/internal/auth"
 	"github.com/dropdeck/backend/internal/db"
@@ -390,5 +391,151 @@ func TestPlayerModeGaplessAndQueueReplace(t *testing.T) {
 	handler.ServeHTTP(covRec, covReq)
 	if covRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for track without cover art, got %d", covRec.Code)
+	}
+}
+
+func TestStarsAPI(t *testing.T) {
+	handler, cleanup := newTestServer(t)
+	defer cleanup()
+
+	tokAlice := loginUser(t, handler, "alice", "")
+	tokBob := loginUser(t, handler, "bob", "")
+
+	// Upload a track
+	wav := makeMinimalWAV()
+	upReq := httptest.NewRequest(http.MethodPost, "/api/tracks/upload", bytes.NewReader(wav))
+	upReq.Header.Set("Authorization", "Bearer "+tokAlice)
+	upReq.Header.Set("X-Filename", "starred.wav")
+	upRec := httptest.NewRecorder()
+	handler.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("upload failed: %d", upRec.Code)
+	}
+	var upResp struct{ Track db.Track `json:"track"` }
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+	sha := upResp.Track.SHA256
+
+	// Alice stars the track
+	starReq := httptest.NewRequest(http.MethodPut, "/api/stars/"+sha, bytes.NewBufferString(`{"starred":true}`))
+	starReq.Header.Set("Authorization", "Bearer "+tokAlice)
+	starRec := httptest.NewRecorder()
+	handler.ServeHTTP(starRec, starReq)
+	if starRec.Code != http.StatusOK {
+		t.Fatalf("star failed: %d %s", starRec.Code, starRec.Body.String())
+	}
+
+	// Alice sees 1 starred track; Bob sees 0
+	listReq := httptest.NewRequest(http.MethodGet, "/api/stars", nil)
+	listReq.Header.Set("Authorization", "Bearer "+tokAlice)
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list stars failed: %d", listRec.Code)
+	}
+	var listResp struct{ Tracks []db.Track `json:"tracks"` }
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+	if len(listResp.Tracks) != 1 || listResp.Tracks[0].SHA256 != sha {
+		t.Fatalf("expected alice to have 1 starred track, got %+v", listResp.Tracks)
+	}
+
+	bobReq := httptest.NewRequest(http.MethodGet, "/api/stars", nil)
+	bobReq.Header.Set("Authorization", "Bearer "+tokBob)
+	bobRec := httptest.NewRecorder()
+	handler.ServeHTTP(bobRec, bobReq)
+	var bobResp struct{ Tracks []db.Track `json:"tracks"` }
+	_ = json.Unmarshal(bobRec.Body.Bytes(), &bobResp)
+	if len(bobResp.Tracks) != 0 {
+		t.Fatalf("expected bob to have 0 starred tracks, got %+v", bobResp.Tracks)
+	}
+
+	// Alice unstars the track
+	unstarReq := httptest.NewRequest(http.MethodPut, "/api/stars/"+sha, bytes.NewBufferString(`{"starred":false}`))
+	unstarReq.Header.Set("Authorization", "Bearer "+tokAlice)
+	unstarRec := httptest.NewRecorder()
+	handler.ServeHTTP(unstarRec, unstarReq)
+	if unstarRec.Code != http.StatusOK {
+		t.Fatalf("unstar failed: %d", unstarRec.Code)
+	}
+	listRec2 := httptest.NewRecorder()
+	handler.ServeHTTP(listRec2, listReq)
+	var listResp2 struct{ Tracks []db.Track `json:"tracks"` }
+	_ = json.Unmarshal(listRec2.Body.Bytes(), &listResp2)
+	if len(listResp2.Tracks) != 0 {
+		t.Fatalf("expected 0 starred tracks after unstar, got %+v", listResp2.Tracks)
+	}
+}
+
+func TestWipeLibraryAndStaleTracks(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	if _, err := store.CreateUser(ctx, "alice", ""); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+
+	// Upload two tracks
+	t1, _, err := libSvc.SaveUpload(ctx, bytes.NewReader(makeMinimalWAV()), "unplayed.wav", "alice")
+	if err != nil {
+		t.Fatalf("upload t1: %v", err)
+	}
+	t2, _, err := libSvc.SaveUpload(ctx, bytes.NewReader(append(makeMinimalWAV(), 0x01, 0x02)), "played.wav", "alice")
+	if err != nil {
+		t.Fatalf("upload t2: %v", err)
+	}
+	if err := store.MarkTrackPlayed(ctx, t2.SHA256); err != nil {
+		t.Fatalf("MarkTrackPlayed: %v", err)
+	}
+
+	pl, err := plSvc.Create(ctx, "alice", "Mix", []string{t1.SHA256, t2.SHA256})
+	if err != nil {
+		t.Fatalf("create playlist: %v", err)
+	}
+
+	// Wipe stale tracks (>30d or never played): t1 should be removed, t2 kept
+	deleted, err := store.WipeStaleTracks(ctx, time.Now().UTC().AddDate(0, -1, 0))
+	if err != nil {
+		t.Fatalf("WipeStaleTracks: %v", err)
+	}
+	if len(deleted) != 1 || deleted[0].SHA256 != t1.SHA256 {
+		t.Fatalf("expected only t1 wiped, got %+v", deleted)
+	}
+	if err := libSvc.DeleteTrackFiles(deleted[0].SHA256, deleted[0].Ext); err != nil {
+		t.Fatalf("DeleteTrackFiles: %v", err)
+	}
+	if err := plSvc.PruneMissingTracks(ctx, map[string]struct{}{t1.SHA256: {}}); err != nil {
+		t.Fatalf("PruneMissingTracks: %v", err)
+	}
+
+	if _, err := os.Stat(libSvc.TrackFilePath(t1.SHA256, t1.Ext)); !os.IsNotExist(err) {
+		t.Fatalf("expected t1 audio file removed")
+	}
+	if _, err := os.Stat(libSvc.TrackFilePath(t2.SHA256, t2.Ext)); err != nil {
+		t.Fatalf("expected t2 audio file preserved, got %v", err)
+	}
+	plAfter, err := plSvc.Get(ctx, "alice", pl.ID)
+	if err != nil || len(plAfter.TrackSHA256s) != 1 || plAfter.TrackSHA256s[0] != t2.SHA256 {
+		t.Fatalf("expected playlist pruned to [t2], got %+v (err=%v)", plAfter, err)
+	}
+
+	// WipeAllTracks removes remaining track while preserving user
+	allDeleted, err := store.WipeAllTracks(ctx)
+	if err != nil {
+		t.Fatalf("WipeAllTracks: %v", err)
+	}
+	if len(allDeleted) != 1 || allDeleted[0].SHA256 != t2.SHA256 {
+		t.Fatalf("expected t2 wiped, got %+v", allDeleted)
+	}
+	if _, err := store.GetUser(ctx, "alice"); err != nil {
+		t.Fatalf("expected user alice preserved after wipe, got %v", err)
 	}
 }

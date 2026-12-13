@@ -67,7 +67,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
         final sr = await api.search(q: q, uploadedBy: uploadedBy);
         if (!mounted) return;
         setState(() {
-          _tracks = sr.tracks;
+          _tracks = sr.tracks.where((t) => t.ext.toLowerCase() != '.wav').toList();
           _artists = sr.artists;
           _albums = sr.albums;
           _playlists = sr.playlists;
@@ -81,7 +81,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
         ]);
         if (!mounted) return;
         setState(() {
-          _tracks = results[0] as List<Track>;
+          _tracks = (results[0] as List<Track>).where((t) => t.ext.toLowerCase() != '.wav').toList();
           _artists = results[1] as List<ArtistSummary>;
           _albums = results[2] as List<AlbumSummary>;
           _playlists = results[3] as List<PlaylistSummary>;
