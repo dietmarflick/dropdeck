@@ -45,8 +45,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Now Playing'),
+            title: Text(widget.controller.isLocalActive ? 'Now Playing (Local)' : 'Now Playing (Remote)'),
             actions: [
+              IconButton(
+                tooltip: widget.controller.gapless ? 'Gapless: On' : 'Gapless: Off',
+                icon: Icon(
+                  Icons.all_inclusive,
+                  color: widget.controller.gapless
+                      ? Theme.of(context).colorScheme.primary
+                      : Colors.white54,
+                ),
+                onPressed: () => widget.controller.setGapless(!widget.controller.gapless),
+              ),
               IconButton(
                 icon: const Icon(Icons.queue_music),
                 onPressed: () => _showQueueSheet(context),
@@ -96,7 +106,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   onChanged: (v) => setState(() => _draggingPositionMs = v),
                   onChangeEnd: (v) {
                     setState(() => _draggingPositionMs = null);
-                    widget.controller.api.seek(v.toInt());
+                    widget.controller.seek(v.toInt());
                   },
                 ),
                 Padding(
@@ -118,32 +128,32 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         Icons.shuffle,
                         color: st.shuffle ? Theme.of(context).colorScheme.primary : Colors.white54,
                       ),
-                      onPressed: () => widget.controller.api.setMode(shuffle: !st.shuffle),
+                      onPressed: () => widget.controller.setMode(shuffle: !st.shuffle),
                     ),
                     IconButton(
                       iconSize: 36,
                       icon: const Icon(Icons.skip_previous),
-                      onPressed: () => widget.controller.api.previous(),
+                      onPressed: () => widget.controller.previous(),
                     ),
                     FilledButton(
                       style: FilledButton.styleFrom(
                         shape: const CircleBorder(),
                         padding: const EdgeInsets.all(18),
                       ),
-                      onPressed: () => st.isPlaying ? widget.controller.api.pause() : widget.controller.api.resume(),
+                      onPressed: () => st.isPlaying ? widget.controller.pause() : widget.controller.resume(),
                       child: Icon(st.isPlaying ? Icons.pause : Icons.play_arrow, size: 36),
                     ),
                     IconButton(
                       iconSize: 36,
                       icon: const Icon(Icons.skip_next),
-                      onPressed: () => widget.controller.api.next(),
+                      onPressed: () => widget.controller.next(),
                     ),
                     IconButton(
                       icon: Icon(
                         _repeatIcon(st.repeat),
                         color: st.repeat != 'off' ? Theme.of(context).colorScheme.primary : Colors.white54,
                       ),
-                      onPressed: () => widget.controller.api.setMode(repeat: _nextRepeat(st.repeat)),
+                      onPressed: () => widget.controller.setMode(repeat: _nextRepeat(st.repeat)),
                     ),
                   ],
                 ),
@@ -157,7 +167,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         onChanged: (v) => setState(() => _draggingVolume = v),
                         onChangeEnd: (v) {
                           setState(() => _draggingVolume = null);
-                          widget.controller.api.setVolume(v);
+                          widget.controller.setVolume(v);
                         },
                       ),
                     ),
@@ -190,7 +200,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     const Spacer(),
                     TextButton(
                       onPressed: () {
-                        widget.controller.api.queueAction('clear');
+                        widget.controller.queueClear();
                         Navigator.pop(ctx);
                       },
                       child: const Text('Clear'),
@@ -216,9 +226,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             subtitle: Text('${t.artist} • ${t.album}'),
                             trailing: IconButton(
                               icon: const Icon(Icons.close),
-                              onPressed: () => widget.controller.api.queueAction('remove', index: idx),
+                              onPressed: () => widget.controller.queueRemove(idx),
                             ),
-                            onTap: () => widget.controller.api.playTrack(t.sha256),
+                            onTap: () => widget.controller.playQueueIndex(idx),
                           );
                         },
                       ),

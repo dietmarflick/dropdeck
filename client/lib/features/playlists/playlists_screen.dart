@@ -111,7 +111,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                         children: [
                           IconButton(
                             icon: const Icon(Icons.play_arrow),
-                            onPressed: () => widget.controller.api.playPlaylist(pl.id),
+                            onPressed: () => widget.controller.playRemotePlaylist(pl.id),
                           ),
                           IconButton(
                             icon: const Icon(Icons.delete_outline),
@@ -174,7 +174,7 @@ class _PlaylistDetailPageState extends State<_PlaylistDetailPage> {
           FilledButton.icon(
             onPressed: _detail.tracks.isEmpty
                 ? null
-                : () => widget.controller.api.playPlaylist(_detail.id),
+                : () => widget.controller.playRemotePlaylist(_detail.id),
             icon: const Icon(Icons.play_arrow),
             label: const Text('Play All'),
           ),

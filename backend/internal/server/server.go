@@ -532,12 +532,13 @@ func (s *Server) handlePlayerMode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Shuffle *bool              `json:"shuffle"`
 		Repeat  *player.RepeatMode `json:"repeat"`
+		Gapless *bool              `json:"gapless"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.player.SetMode(req.Shuffle, req.Repeat); err != nil {
+	if err := s.player.SetMode(req.Shuffle, req.Repeat, req.Gapless); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -546,9 +547,11 @@ func (s *Server) handlePlayerMode(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePlayerQueue(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Action string `json:"action"`
-		SHA256 string `json:"sha256"`
-		Index  int    `json:"index"`
+		Action       string   `json:"action"`
+		SHA256       string   `json:"sha256"`
+		Index        int      `json:"index"`
+		TrackSHA256s []string `json:"track_sha256s"`
+		StartIndex   int      `json:"start_index"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
@@ -564,6 +567,23 @@ func (s *Server) handlePlayerQueue(w http.ResponseWriter, r *http.Request) {
 	case "remove":
 		if err := s.player.QueueRemove(req.Index); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	case "replace":
+		tracks := make([]db.Track, 0, len(req.TrackSHA256s))
+		for _, sha := range req.TrackSHA256s {
+			tr, err := s.store.GetTrack(r.Context(), strings.TrimSpace(sha))
+			if errors.Is(err, db.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			tracks = append(tracks, tr)
+		}
+		if err := s.player.ReplaceQueueAndPlayAt(tracks, req.StartIndex); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	case "add", "play_next":

@@ -7,14 +7,16 @@ import (
 
 // NoopBackend is a headless AudioBackend for CI tests and environments without audio hardware.
 type NoopBackend struct {
-	mu          sync.Mutex
-	playing     bool
-	paused      bool
-	volume      float64
-	basePosMs   int64
-	startedAt   time.Time
-	lastPlayed  string
-	seekHistory []int64
+	mu             sync.Mutex
+	playing        bool
+	paused         bool
+	volume         float64
+	basePosMs      int64
+	startedAt      time.Time
+	lastPlayed     string
+	nextPath       string
+	nextOnAdvanced func(int64)
+	seekHistory    []int64
 }
 
 func NewNoopBackend() *NoopBackend {
@@ -30,7 +32,51 @@ func (n *NoopBackend) Play(filePath string, volume float64, onFinished func()) (
 	n.startedAt = time.Now()
 	n.playing = true
 	n.paused = false
+	n.nextPath = ""
+	n.nextOnAdvanced = nil
 	return 0, nil
+}
+
+func (n *NoopBackend) PrepareNext(filePath string, onAdvanced func(int64)) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.nextPath = filePath
+	n.nextOnAdvanced = onAdvanced
+	return nil
+}
+
+func (n *NoopBackend) ClearNext() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.nextPath = ""
+	n.nextOnAdvanced = nil
+}
+
+// PreparedNextPath returns the currently preloaded next file path (for tests).
+func (n *NoopBackend) PreparedNextPath() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.nextPath
+}
+
+// TriggerGaplessAdvance simulates a seamless transition to the preloaded next track (for tests).
+func (n *NoopBackend) TriggerGaplessAdvance() bool {
+	n.mu.Lock()
+	if !n.playing || n.nextPath == "" {
+		n.mu.Unlock()
+		return false
+	}
+	n.lastPlayed = n.nextPath
+	n.basePosMs = 0
+	n.startedAt = time.Now()
+	cb := n.nextOnAdvanced
+	n.nextPath = ""
+	n.nextOnAdvanced = nil
+	n.mu.Unlock()
+	if cb != nil {
+		cb(0)
+	}
+	return true
 }
 
 func (n *NoopBackend) Pause() error {
@@ -59,6 +105,8 @@ func (n *NoopBackend) Stop() error {
 	n.playing = false
 	n.paused = false
 	n.basePosMs = 0
+	n.nextPath = ""
+	n.nextOnAdvanced = nil
 	return nil
 }
 

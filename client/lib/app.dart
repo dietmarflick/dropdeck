@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 
 import 'core/controller.dart';
-import 'features/library/library_screen.dart';
+import 'features/library/local_library_screen.dart';
 import 'features/player/mini_player.dart';
 import 'features/playlists/playlists_screen.dart';
+import 'features/remote/remote_library_screen.dart';
 import 'features/settings/settings_screen.dart';
-import 'features/upload/upload_screen.dart';
 
 class DropDeckApp extends StatelessWidget {
   final DropDeckController controller;
@@ -51,8 +51,8 @@ class _HomeShellState extends State<HomeShell> {
       animation: widget.controller,
       builder: (context, _) {
         final pages = [
-          LibraryScreen(controller: widget.controller),
-          UploadScreen(controller: widget.controller),
+          LocalLibraryScreen(controller: widget.controller),
+          RemoteLibraryScreen(controller: widget.controller),
           PlaylistsScreen(controller: widget.controller),
           SettingsScreen(controller: widget.controller),
         ];
@@ -71,7 +71,7 @@ class _HomeShellState extends State<HomeShell> {
             onDestinationSelected: (i) => setState(() => _selectedIndex = i),
             destinations: const [
               NavigationDestination(icon: Icon(Icons.library_music_outlined), selectedIcon: Icon(Icons.library_music), label: 'Library'),
-              NavigationDestination(icon: Icon(Icons.upload_file_outlined), selectedIcon: Icon(Icons.upload_file), label: 'Upload'),
+              NavigationDestination(icon: Icon(Icons.cloud_outlined), selectedIcon: Icon(Icons.cloud), label: 'Remote'),
               NavigationDestination(icon: Icon(Icons.queue_music_outlined), selectedIcon: Icon(Icons.queue_music), label: 'Playlists'),
               NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
             ],

@@ -27,6 +27,7 @@ type State struct {
 	Volume       float64    `json:"volume"`
 	Shuffle      bool       `json:"shuffle"`
 	Repeat       RepeatMode `json:"repeat"`
+	Gapless      bool       `json:"gapless"`
 	QueueIndex   int        `json:"queue_index"`
 	Queue        []db.Track `json:"queue"`
 }
@@ -43,18 +44,21 @@ type Player interface {
 	Previous() error
 	SeekTo(positionMs int64) error
 	SetVolume(vol float64) error
-	SetMode(shuffle *bool, repeat *RepeatMode) error
+	SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool) error
 	QueueAdd(tracks ...db.Track) error
 	QueuePlayNext(track db.Track) error
 	QueueRemove(index int) error
 	QueueClear() error
 	ReplaceQueueAndPlay(tracks []db.Track) error
+	ReplaceQueueAndPlayAt(tracks []db.Track, startIndex int) error
 	Close() error
 }
 
 // AudioBackend abstracts the underlying audio output (Beep/Oto hardware vs Noop).
 type AudioBackend interface {
 	Play(filePath string, volume float64, onFinished func()) (durationMs int64, err error)
+	PrepareNext(filePath string, onAdvanced func(durationMs int64)) error
+	ClearNext()
 	Pause() error
 	Resume() error
 	Stop() error

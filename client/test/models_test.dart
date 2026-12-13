@@ -52,6 +52,7 @@ void main() {
         'volume': 0.75,
         'shuffle': true,
         'repeat': 'all',
+        'gapless': true,
         'queue_index': 0,
         'queue': [
           {'sha256': 'aaa', 'title': 'One'},
@@ -67,7 +68,40 @@ void main() {
       expect(state.volume, 0.75);
       expect(state.shuffle, isTrue);
       expect(state.repeat, 'all');
+      expect(state.gapless, isTrue);
       expect(state.queue.length, 2);
+    });
+  });
+
+  group('LocalTrack', () {
+    test('falls back to filename when metadata is absent', () {
+      const untagged = LocalTrack(
+        filePath: '/music/raw_demo.mp3',
+        filename: 'raw_demo.mp3',
+        ext: '.mp3',
+        fileSize: 1024,
+      );
+      expect(untagged.hasMetadata, isFalse);
+      expect(untagged.title, 'raw_demo.mp3');
+      expect(untagged.artist, 'Unknown Artist');
+      expect(untagged.album, 'Unknown Album');
+    });
+
+    test('uses embedded metadata tags when present', () {
+      const tagged = LocalTrack(
+        filePath: '/music/01.mp3',
+        filename: '01.mp3',
+        ext: '.mp3',
+        fileSize: 2048,
+        tagTitle: 'Teardrop',
+        tagArtist: 'Massive Attack',
+        tagAlbum: 'Mezzanine',
+        trackNumber: 3,
+      );
+      expect(tagged.hasMetadata, isTrue);
+      expect(tagged.title, 'Teardrop');
+      expect(tagged.artist, 'Massive Attack');
+      expect(tagged.album, 'Mezzanine');
     });
   });
 

@@ -173,6 +173,117 @@ class SearchResult {
   }
 }
 
+enum PlaybackTarget { local, remote }
+
+enum SyncStatus { pending, hashing, checking, uploading, synced, error }
+
+class LocalTrack {
+  final String filePath;
+  final String filename;
+  final String ext;
+  final int fileSize;
+  final String? tagTitle;
+  final String? tagArtist;
+  final String? tagAlbum;
+  final int trackNumber;
+  final int durationMs;
+
+  const LocalTrack({
+    required this.filePath,
+    required this.filename,
+    required this.ext,
+    required this.fileSize,
+    this.tagTitle,
+    this.tagArtist,
+    this.tagAlbum,
+    this.trackNumber = 0,
+    this.durationMs = 0,
+  });
+
+  bool get hasMetadata =>
+      (tagTitle != null && tagTitle!.trim().isNotEmpty) ||
+      (tagArtist != null && tagArtist!.trim().isNotEmpty) ||
+      (tagAlbum != null && tagAlbum!.trim().isNotEmpty);
+
+  /// Uses embedded title tag when available; otherwise displays the filename
+  /// (e.g., for MP3 files with no metadata).
+  String get title =>
+      (tagTitle != null && tagTitle!.trim().isNotEmpty) ? tagTitle!.trim() : filename;
+
+  String get artist =>
+      (tagArtist != null && tagArtist!.trim().isNotEmpty) ? tagArtist!.trim() : 'Unknown Artist';
+
+  String get album =>
+      (tagAlbum != null && tagAlbum!.trim().isNotEmpty) ? tagAlbum!.trim() : 'Unknown Album';
+
+  Track toTrack({String sha256 = '', String uploadedBy = ''}) {
+    return Track(
+      sha256: sha256.isNotEmpty ? sha256 : filePath,
+      ext: ext,
+      originalFilename: filename,
+      title: title,
+      artist: artist,
+      album: album,
+      trackNumber: trackNumber,
+      durationMs: durationMs,
+      fileSize: fileSize,
+      uploadedBy: uploadedBy,
+      uploaders: uploadedBy.isNotEmpty ? [uploadedBy] : const [],
+    );
+  }
+}
+
+class LocalAlbumSummary {
+  final String album;
+  final String artist;
+  final List<LocalTrack> tracks;
+
+  const LocalAlbumSummary({
+    required this.album,
+    required this.artist,
+    required this.tracks,
+  });
+
+  int get trackCount => tracks.length;
+}
+
+class LocalSyncItem {
+  final LocalTrack localTrack;
+  final SyncStatus status;
+  final double progress;
+  final String? sha256;
+  final Track? remoteTrack;
+  final String? error;
+
+  const LocalSyncItem({
+    required this.localTrack,
+    this.status = SyncStatus.pending,
+    this.progress = 0,
+    this.sha256,
+    this.remoteTrack,
+    this.error,
+  });
+
+  bool get isSynced => status == SyncStatus.synced && remoteTrack != null;
+
+  LocalSyncItem copyWith({
+    SyncStatus? status,
+    double? progress,
+    String? sha256,
+    Track? remoteTrack,
+    String? error,
+  }) {
+    return LocalSyncItem(
+      localTrack: localTrack,
+      status: status ?? this.status,
+      progress: progress ?? this.progress,
+      sha256: sha256 ?? this.sha256,
+      remoteTrack: remoteTrack ?? this.remoteTrack,
+      error: error,
+    );
+  }
+}
+
 class PlayerState {
   final String status; // stopped | playing | paused
   final Track? currentTrack;
@@ -181,6 +292,7 @@ class PlayerState {
   final double volume;
   final bool shuffle;
   final String repeat; // off | one | all
+  final bool gapless;
   final int queueIndex;
   final List<Track> queue;
 
@@ -192,12 +304,40 @@ class PlayerState {
     this.volume = 0.85,
     this.shuffle = false,
     this.repeat = 'off',
+    this.gapless = false,
     this.queueIndex = -1,
     this.queue = const [],
   });
 
   bool get isPlaying => status == 'playing';
   bool get isPaused => status == 'paused';
+
+  PlayerState copyWith({
+    String? status,
+    Track? currentTrack,
+    bool clearCurrentTrack = false,
+    int? positionMs,
+    int? durationMs,
+    double? volume,
+    bool? shuffle,
+    String? repeat,
+    bool? gapless,
+    int? queueIndex,
+    List<Track>? queue,
+  }) {
+    return PlayerState(
+      status: status ?? this.status,
+      currentTrack: clearCurrentTrack ? null : (currentTrack ?? this.currentTrack),
+      positionMs: positionMs ?? this.positionMs,
+      durationMs: durationMs ?? this.durationMs,
+      volume: volume ?? this.volume,
+      shuffle: shuffle ?? this.shuffle,
+      repeat: repeat ?? this.repeat,
+      gapless: gapless ?? this.gapless,
+      queueIndex: queueIndex ?? this.queueIndex,
+      queue: queue ?? this.queue,
+    );
+  }
 
   factory PlayerState.fromJson(Map<String, dynamic> json) {
     return PlayerState(
@@ -210,6 +350,7 @@ class PlayerState {
       volume: (json['volume'] as num?)?.toDouble() ?? 0.85,
       shuffle: json['shuffle'] as bool? ?? false,
       repeat: json['repeat'] as String? ?? 'off',
+      gapless: json['gapless'] as bool? ?? false,
       queueIndex: (json['queue_index'] as num?)?.toInt() ?? -1,
       queue: (json['queue'] as List<dynamic>? ?? const [])
           .map((e) => Track.fromJson(e as Map<String, dynamic>))

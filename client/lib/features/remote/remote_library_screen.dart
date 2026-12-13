@@ -3,16 +3,17 @@ import 'package:flutter/material.dart';
 import '../../core/controller.dart';
 import '../../core/models.dart';
 
-class LibraryScreen extends StatefulWidget {
+class RemoteLibraryScreen extends StatefulWidget {
   final DropDeckController controller;
 
-  const LibraryScreen({super.key, required this.controller});
+  const RemoteLibraryScreen({super.key, required this.controller});
 
   @override
-  State<LibraryScreen> createState() => _LibraryScreenState();
+  State<RemoteLibraryScreen> createState() => _RemoteLibraryScreenState();
 }
 
-class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProviderStateMixin {
+class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
+    with SingleTickerProviderStateMixin {
   late final TabController _tabCtrl;
   final TextEditingController _searchCtrl = TextEditingController();
 
@@ -35,7 +36,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
   }
 
   @override
-  void didUpdateWidget(covariant LibraryScreen oldWidget) {
+  void didUpdateWidget(covariant RemoteLibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nowConnected = widget.controller.connected;
     if ((nowConnected && !_wasConnected) || _lastRevision != widget.controller.libraryRevision) {
@@ -137,7 +138,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
               Expanded(
                 child: SearchBar(
                   controller: _searchCtrl,
-                  hintText: 'Search title, artist, album, playlists...',
+                  hintText: 'Search remote title, artist, album, playlists...',
                   leading: const Icon(Icons.search),
                   trailing: [
                     if (_searchCtrl.text.isNotEmpty)
@@ -191,7 +192,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
   }
 
   Widget _buildTracksList() {
-    if (_tracks.isEmpty) return const Center(child: Text('No tracks found.'));
+    if (_tracks.isEmpty) return const Center(child: Text('No remote tracks found.'));
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView.builder(
@@ -228,7 +229,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
                 ),
               ],
             ),
-            onTap: () => widget.controller.api.playTrack(t.sha256),
+            onTap: () => widget.controller.playRemoteTrack(t),
           );
         },
       ),
@@ -271,7 +272,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
                     title: Text(t.title),
                     subtitle: Text('by ${t.uploadedBy}'),
                     trailing: Text(formatDurationMs(t.durationMs)),
-                    onTap: () => widget.controller.api.playTrack(t.sha256),
+                    onTap: () => widget.controller.playRemoteTrack(t),
                   ))
               .toList(),
         );
@@ -291,7 +292,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
           subtitle: Text('${p.trackCount} tracks'),
           trailing: IconButton(
             icon: const Icon(Icons.play_arrow),
-            onPressed: () => widget.controller.api.playPlaylist(p.id),
+            onPressed: () => widget.controller.playRemotePlaylist(p.id),
           ),
         );
       },

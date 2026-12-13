@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
-import '../../core/settings_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -49,10 +48,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _connect() async {
     setState(() => _saving = true);
     final ok = await widget.controller.connectWithSettings(
-      ConnectionSettings(
+      widget.controller.settings.copyWith(
         baseUrl: _urlCtrl.text,
         username: _userCtrl.text,
         password: _passCtrl.text,
+        token: '',
       ),
     );
     if (!mounted) return;

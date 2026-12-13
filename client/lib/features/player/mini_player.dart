@@ -36,7 +36,10 @@ class MiniPlayerBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
-                  const Icon(Icons.music_note, size: 28),
+                  Icon(
+                    controller.isLocalActive ? Icons.smartphone : Icons.speaker,
+                    size: 26,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -49,7 +52,9 @@ class MiniPlayerBar extends StatelessWidget {
                           style: Theme.of(context).textTheme.titleSmall,
                         ),
                         Text(
-                          track != null ? '${track.artist} • ${track.album}' : 'Tap to open player',
+                          track != null
+                              ? '${controller.isLocalActive ? 'Local' : 'Remote'} • ${track.artist} • ${track.album}'
+                              : 'Tap to open player',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall,
@@ -59,15 +64,15 @@ class MiniPlayerBar extends StatelessWidget {
                   ),
                   IconButton(
                     icon: const Icon(Icons.skip_previous),
-                    onPressed: () => controller.api.previous(),
+                    onPressed: () => controller.previous(),
                   ),
                   IconButton(
                     icon: Icon(st.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled, size: 34),
-                    onPressed: () => st.isPlaying ? controller.api.pause() : controller.api.resume(),
+                    onPressed: () => st.isPlaying ? controller.pause() : controller.resume(),
                   ),
                   IconButton(
                     icon: const Icon(Icons.skip_next),
-                    onPressed: () => controller.api.next(),
+                    onPressed: () => controller.next(),
                   ),
                 ],
               ),
