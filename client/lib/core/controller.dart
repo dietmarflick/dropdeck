@@ -375,8 +375,9 @@ class DropDeckController extends ChangeNotifier {
     }
 
     TrackLyrics result;
-    if (_lyricsFetcher != null) {
-      result = await _lyricsFetcher!(track, refresh: refresh);
+    final fetcher = _lyricsFetcher;
+    if (fetcher != null) {
+      result = await fetcher(track, refresh: refresh);
     } else {
       result = await _resolveTrackLyrics(track, refresh: refresh);
     }
