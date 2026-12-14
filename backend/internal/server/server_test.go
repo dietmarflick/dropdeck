@@ -22,6 +22,7 @@ import (
 	"github.com/dropdeck/backend/internal/config"
 	"github.com/dropdeck/backend/internal/db"
 	"github.com/dropdeck/backend/internal/library"
+	"github.com/dropdeck/backend/internal/lyrics"
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
 	"github.com/dropdeck/backend/internal/server"
@@ -789,5 +790,132 @@ func TestCDEndpointsPlaySettingsAndEject(t *testing.T) {
 	_ = json.Unmarshal(ejectRec.Body.Bytes(), &ejectedSt)
 	if ejectedSt.DiscPresent {
 		t.Fatal("expected DiscPresent=false after eject")
+	}
+}
+
+func TestPlayPlaylistStartIndexAndLyricsEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	defer pm.Close()
+	hub := ws.NewHub(pm)
+	defer hub.Close()
+
+	lrcHits := 0
+	mockLRCLib := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lrcHits++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"syncedLyrics": "[00:02.00] Line one",
+			"plainLyrics":  "Line one",
+		})
+	}))
+	defer mockLRCLib.Close()
+
+	lyricsSvc := lyrics.NewService(store, mockLRCLib.URL, libSvc.TrackFilePath, mockLRCLib.Client())
+	lyricsSvc.SetMinInterval(0)
+	defer lyricsSvc.Close()
+
+	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, "noop")
+	srv.SetLyricsService(lyricsSvc)
+	handler := srv.Handler()
+
+	tok := loginUser(t, handler, "alice", "")
+
+	// Seed two tracks directly in DB + playlist
+	ctx := context.Background()
+	tr1 := db.Track{
+		SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Ext: ".wav", OriginalFilename: "one.wav", Title: "One", Artist: "Artist A", Album: "Album", DurationMs: 10000, UploadedBy: "alice",
+	}
+	tr2 := db.Track{
+		SHA256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Ext: ".wav", OriginalFilename: "two.wav", Title: "Two", Artist: "Artist B", Album: "Album", DurationMs: 10000, UploadedBy: "alice",
+	}
+	if _, err := store.InsertTrack(ctx, tr1); err != nil {
+		t.Fatalf("insert tr1: %v", err)
+	}
+	if _, err := store.InsertTrack(ctx, tr2); err != nil {
+		t.Fatalf("insert tr2: %v", err)
+	}
+	// Write dummy wav files so player can open them if needed
+	wav := makeMinimalWAV()
+	_ = os.WriteFile(libSvc.TrackFilePath(tr1.SHA256, tr1.Ext), wav, 0o644)
+	_ = os.WriteFile(libSvc.TrackFilePath(tr2.SHA256, tr2.Ext), wav, 0o644)
+
+	pl, err := plSvc.Create(ctx, "alice", "My Mix", []string{tr1.SHA256, tr2.SHA256})
+	if err != nil {
+		t.Fatalf("create playlist: %v", err)
+	}
+
+	// 1. Play playlist starting at index 1
+	playReq := httptest.NewRequest(http.MethodPost, "/api/playlists/"+pl.ID+"/play", bytes.NewBufferString(`{"replace_queue":true,"start_index":1}`))
+	playReq.Header.Set("Authorization", "Bearer "+tok)
+	playRec := httptest.NewRecorder()
+	handler.ServeHTTP(playRec, playReq)
+	if playRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/playlists/%s/play status=%d body=%s", pl.ID, playRec.Code, playRec.Body.String())
+	}
+	var st player.State
+	if err := json.Unmarshal(playRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode player state: %v", err)
+	}
+	if st.QueueIndex != 1 || len(st.Queue) != 2 || st.CurrentTrack == nil || st.CurrentTrack.SHA256 != tr2.SHA256 {
+		t.Fatalf("expected queue index 1 playing tr2, got idx=%d len=%d current=%+v", st.QueueIndex, len(st.Queue), st.CurrentTrack)
+	}
+
+	// 2. GET /api/tracks/{sha256}/lyrics
+	lrcReq := httptest.NewRequest(http.MethodGet, "/api/tracks/"+tr1.SHA256+"/lyrics", nil)
+	lrcReq.Header.Set("Authorization", "Bearer "+tok)
+	lrcRec := httptest.NewRecorder()
+	handler.ServeHTTP(lrcRec, lrcReq)
+	if lrcRec.Code != http.StatusOK {
+		t.Fatalf("GET lyrics status=%d body=%s", lrcRec.Code, lrcRec.Body.String())
+	}
+	var lrcResp db.TrackLyrics
+	if err := json.Unmarshal(lrcRec.Body.Bytes(), &lrcResp); err != nil {
+		t.Fatalf("decode lyrics: %v", err)
+	}
+	if lrcResp.Status != "found" || lrcResp.SyncedLyrics != "[00:02.00] Line one" {
+		t.Fatalf("unexpected lyrics response: %+v", lrcResp)
+	}
+
+	// Cached hit on second request
+	lrcReq2 := httptest.NewRequest(http.MethodGet, "/api/tracks/"+tr1.SHA256+"/lyrics", nil)
+	lrcReq2.Header.Set("Authorization", "Bearer "+tok)
+	lrcRec2 := httptest.NewRecorder()
+	handler.ServeHTTP(lrcRec2, lrcReq2)
+	if lrcRec2.Code != http.StatusOK || lrcHits != 1 {
+		t.Fatalf("expected cached lyrics with 1 upstream hit, got status=%d hits=%d", lrcRec2.Code, lrcHits)
+	}
+
+	// refresh=1 triggers upstream re-fetch
+	lrcReq3 := httptest.NewRequest(http.MethodGet, "/api/tracks/"+tr1.SHA256+"/lyrics?refresh=1", nil)
+	lrcReq3.Header.Set("Authorization", "Bearer "+tok)
+	lrcRec3 := httptest.NewRecorder()
+	handler.ServeHTTP(lrcRec3, lrcReq3)
+	if lrcRec3.Code != http.StatusOK || lrcHits != 2 {
+		t.Fatalf("expected refresh=1 to hit upstream, got status=%d hits=%d", lrcRec3.Code, lrcHits)
+	}
+
+	// Unknown SHA returns 404
+	missingReq := httptest.NewRequest(http.MethodGet, "/api/tracks/0000000000000000000000000000000000000000000000000000000000000000/lyrics", nil)
+	missingReq.Header.Set("Authorization", "Bearer "+tok)
+	missingRec := httptest.NewRecorder()
+	handler.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown track lyrics, got %d", missingRec.Code)
 	}
 }

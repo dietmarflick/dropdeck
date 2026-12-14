@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
 import '../../core/models.dart';
 import '../../widgets/cover_art.dart';
+import 'lyrics_view.dart';
 
 class NowPlayingScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -16,6 +19,120 @@ class NowPlayingScreen extends StatefulWidget {
 class _NowPlayingScreenState extends State<NowPlayingScreen> {
   double? _draggingPositionMs;
   double? _draggingVolume;
+
+  bool _showLyrics = false;
+  String? _loadedTrackKey;
+  TrackLyrics? _lyrics;
+  bool _loadingLyrics = false;
+
+  int _anchorPosMs = 0;
+  DateTime _anchorTime = DateTime.now();
+  String? _anchorTrackKey;
+  Timer? _syncTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncAnchorFromController();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant NowPlayingScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _syncAnchorFromController();
+      widget.controller.addListener(_onControllerChanged);
+      _updateSyncTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    _syncTimer?.cancel();
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _syncAnchorFromController() {
+    final st = widget.controller.playerState;
+    _anchorPosMs = st.positionMs;
+    _anchorTime = DateTime.now();
+    _anchorTrackKey = st.currentTrack?.sha256;
+  }
+
+  void _onControllerChanged() {
+    _syncAnchorFromController();
+    _updateSyncTimer();
+    final track = widget.controller.playerState.currentTrack;
+    if (_showLyrics && track != null && track.sha256 != _loadedTrackKey) {
+      _loadLyrics(track);
+    } else if (_showLyrics && track == null && _loadedTrackKey != null) {
+      if (mounted) {
+        setState(() {
+          _loadedTrackKey = null;
+          _lyrics = null;
+          _loadingLyrics = false;
+        });
+      }
+    }
+  }
+
+  void _updateSyncTimer() {
+    final st = widget.controller.playerState;
+    final shouldTick = _showLyrics && st.isPlaying && !widget.controller.isLocalActive;
+    if (shouldTick) {
+      _syncTimer ??= Timer.periodic(const Duration(milliseconds: 150), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _syncTimer?.cancel();
+      _syncTimer = null;
+    }
+  }
+
+  void _toggleLyrics() {
+    setState(() => _showLyrics = !_showLyrics);
+    _updateSyncTimer();
+    final track = widget.controller.playerState.currentTrack;
+    if (_showLyrics && track != null && track.sha256 != _loadedTrackKey) {
+      _loadLyrics(track);
+    }
+  }
+
+  Future<void> _loadLyrics(Track track, {bool refresh = false}) async {
+    final key = track.sha256;
+    if (mounted) {
+      setState(() {
+        _loadedTrackKey = key;
+        _loadingLyrics = true;
+      });
+    }
+    final res = await widget.controller.fetchLyricsForTrack(track, refresh: refresh);
+    if (!mounted) return;
+    if (widget.controller.playerState.currentTrack?.sha256 != key) return;
+    setState(() {
+      _lyrics = res;
+      _loadingLyrics = false;
+    });
+  }
+
+  int _effectivePositionMs(PlayerState st) {
+    if (_draggingPositionMs != null) {
+      return _draggingPositionMs!.toInt();
+    }
+    final trackKey = st.currentTrack?.sha256;
+    if (!widget.controller.isLocalActive && st.isPlaying && trackKey == _anchorTrackKey) {
+      final elapsed = DateTime.now().difference(_anchorTime).inMilliseconds;
+      final raw = _anchorPosMs + (elapsed > 0 ? elapsed : 0);
+      if (st.durationMs > 0) {
+        return raw.clamp(0, st.durationMs);
+      }
+      return raw;
+    }
+    return st.positionMs;
+  }
 
   String _nextRepeat(String current) {
     switch (current) {
@@ -41,7 +158,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         final st = widget.controller.playerState;
         final track = st.currentTrack;
         final maxMs = st.durationMs > 0 ? st.durationMs.toDouble() : 1.0;
-        final posMs = (_draggingPositionMs ?? st.positionMs.toDouble()).clamp(0.0, maxMs);
+        final effectivePos = _effectivePositionMs(st);
+        final posMs = (_draggingPositionMs ?? effectivePos.toDouble()).clamp(0.0, maxMs);
         final vol = (_draggingVolume ?? st.volume).clamp(0.0, 1.0);
 
         return Scaffold(
@@ -52,6 +170,15 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   : (track?.isCdTrack == true ? 'Now Playing (CD)' : 'Now Playing (Remote)'),
             ),
             actions: [
+              if (track != null)
+                IconButton(
+                  tooltip: _showLyrics ? 'Show cover art' : 'Show lyrics',
+                  icon: Icon(
+                    _showLyrics ? Icons.lyrics : Icons.lyrics_outlined,
+                    color: _showLyrics ? Theme.of(context).colorScheme.primary : Colors.white70,
+                  ),
+                  onPressed: _toggleLyrics,
+                ),
               if (track != null && !track.isCdTrack)
                 IconButton(
                   tooltip: widget.controller.isTrackStarred(track) ? 'Unstar song' : 'Star song',
@@ -78,36 +205,58 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ],
           ),
           body: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
             child: Column(
               children: [
-                const Spacer(),
-                if (track != null)
-                  widget.controller.isLocalActive
-                      ? CoverArtWidget.local(
-                          filePath: track.sha256,
-                          size: 220,
-                          borderRadius: 24,
-                          fallbackIcon: Icons.album,
-                        )
-                      : CoverArtWidget.remote(
-                          api: widget.controller.api,
-                          sha256: track.sha256,
-                          size: 220,
-                          borderRadius: 24,
-                          fallbackIcon: Icons.album,
-                        )
-                else
-                  Container(
-                    width: 220,
-                    height: 220,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1F2233),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: const Icon(Icons.album, size: 110),
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 250),
+                    child: _showLyrics && track != null
+                        ? LyricsView(
+                            key: ValueKey('lyrics:${track.sha256}'),
+                            lyrics: _lyrics,
+                            loading: _loadingLyrics,
+                            positionMs: effectivePos,
+                            onSeek: (ms) {
+                              _anchorPosMs = ms;
+                              _anchorTime = DateTime.now();
+                              widget.controller.seek(ms);
+                            },
+                            onRefresh: () => _loadLyrics(track, refresh: true),
+                          )
+                        : Center(
+                            key: ValueKey('cover:${track?.sha256 ?? ''}'),
+                            child: GestureDetector(
+                              onTap: track != null ? _toggleLyrics : null,
+                              child: track != null
+                                  ? (widget.controller.isLocalActive
+                                      ? CoverArtWidget.local(
+                                          filePath: track.sha256,
+                                          size: 220,
+                                          borderRadius: 24,
+                                          fallbackIcon: Icons.album,
+                                        )
+                                      : CoverArtWidget.remote(
+                                          api: widget.controller.api,
+                                          sha256: track.sha256,
+                                          size: 220,
+                                          borderRadius: 24,
+                                          fallbackIcon: Icons.album,
+                                        ))
+                                  : Container(
+                                      width: 220,
+                                      height: 220,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF1F2233),
+                                        borderRadius: BorderRadius.circular(24),
+                                      ),
+                                      child: const Icon(Icons.album, size: 110),
+                                    ),
+                            ),
+                          ),
                   ),
-                const SizedBox(height: 28),
+                ),
+                const SizedBox(height: 16),
                 Text(
                   track?.title ?? 'Nothing Playing',
                   style: Theme.of(context).textTheme.headlineSmall,
@@ -120,6 +269,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   track != null ? '${track.artist} • ${track.album}' : '',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white70),
                   textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 if (track != null && track.uploadedBy.isNotEmpty) ...[
                   const SizedBox(height: 4),
@@ -128,15 +279,20 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
                   ),
                 ],
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
                 Slider(
                   value: posMs,
                   min: 0,
                   max: maxMs,
                   onChanged: (v) => setState(() => _draggingPositionMs = v),
                   onChangeEnd: (v) {
-                    setState(() => _draggingPositionMs = null);
-                    widget.controller.seek(v.toInt());
+                    final ms = v.toInt();
+                    setState(() {
+                      _draggingPositionMs = null;
+                      _anchorPosMs = ms;
+                      _anchorTime = DateTime.now();
+                    });
+                    widget.controller.seek(ms);
                   },
                 ),
                 Padding(
@@ -149,7 +305,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
@@ -187,7 +343,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 12),
                 Row(
                   children: [
                     const Icon(Icons.volume_down),
@@ -204,7 +360,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     const Icon(Icons.volume_up),
                   ],
                 ),
-                const Spacer(),
               ],
             ),
           ),

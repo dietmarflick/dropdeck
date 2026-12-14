@@ -37,10 +37,11 @@ var supportedExts = map[string]bool{
 
 // Service manages global 1:1 audio storage, SHA-256 deduplication, and metadata extraction.
 type Service struct {
-	store      *db.Store
-	tracksDir  string
-	coversDir  string
-	ffmpegPath string
+	store          *db.Store
+	tracksDir      string
+	coversDir      string
+	ffmpegPath     string
+	onTrackCreated func(db.Track)
 }
 
 func NewService(store *db.Store, tracksDir, coversDir string) (*Service, error) {
@@ -60,6 +61,11 @@ func (s *Service) SetFFmpegPath(path string) {
 	if strings.TrimSpace(path) != "" {
 		s.ffmpegPath = strings.TrimSpace(path)
 	}
+}
+
+// SetOnTrackCreated registers an optional callback invoked when a new track is added to the library.
+func (s *Service) SetOnTrackCreated(fn func(db.Track)) {
+	s.onTrackCreated = fn
 }
 
 // TrackFilePath returns the canonical global path for a track.
@@ -181,6 +187,9 @@ func (s *Service) SaveUpload(ctx context.Context, r io.Reader, originalFilename,
 		}
 		_ = os.Remove(destPath)
 		return db.Track{}, false, err
+	}
+	if s.onTrackCreated != nil {
+		s.onTrackCreated(stored)
 	}
 	return stored, true, nil
 }

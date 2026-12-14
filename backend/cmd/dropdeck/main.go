@@ -17,6 +17,7 @@ import (
 	"github.com/dropdeck/backend/internal/db"
 	"github.com/dropdeck/backend/internal/discovery"
 	"github.com/dropdeck/backend/internal/library"
+	"github.com/dropdeck/backend/internal/lyrics"
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
 	"github.com/dropdeck/backend/internal/server"
@@ -76,6 +77,13 @@ func main() {
 		}
 		log.Printf("DropDeck wipe (%s) complete: removed %d track(s)", mode, len(deleted))
 		return
+	}
+
+	var lyricsSvc *lyrics.Service
+	if cfg.LyricsEnabled {
+		lyricsSvc = lyrics.NewService(store, cfg.LyricsAPIBaseURL, libSvc.TrackFilePath, nil)
+		defer lyricsSvc.Close()
+		libSvc.SetOnTrackCreated(lyricsSvc.EnqueueTrack)
 	}
 
 	var (
@@ -144,6 +152,7 @@ func main() {
 
 	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, audioMode)
 	srv.SetCDService(cdSvc)
+	srv.SetLyricsService(lyricsSvc)
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

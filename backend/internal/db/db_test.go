@@ -93,3 +93,80 @@ VALUES ('deadbeef', '.mp3', 'old.mp3', 'Old Song', 'Old Artist', 'Old Album', 'a
 		t.Fatalf("expected migrated FTS rebuild to index legacy track, got %+v", srOld.Tracks)
 	}
 }
+
+func TestTrackLyricsCRUDAndCascade(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "lyrics.db")
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	if _, err := store.CreateUser(ctx, "alice", ""); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	_, err = store.InsertTrack(ctx, db.Track{
+		SHA256:           "abc123",
+		Ext:              ".flac",
+		OriginalFilename: "song.flac",
+		Title:            "Song",
+		Artist:           "Artist",
+		Album:            "Album",
+		DurationMs:       200000,
+		FileSize:         1024,
+		UploadedBy:       "alice",
+	})
+	if err != nil {
+		t.Fatalf("InsertTrack: %v", err)
+	}
+
+	if _, err := store.GetTrackLyrics(ctx, "abc123"); err != db.ErrNotFound {
+		t.Fatalf("expected ErrNotFound before insert, got %v", err)
+	}
+
+	err = store.UpsertTrackLyrics(ctx, db.TrackLyrics{
+		TrackSHA256:  "ABC123",
+		SyncedLyrics: "[00:01.00] Hello",
+		PlainLyrics:  "Hello",
+		Source:       "lrclib",
+		Status:       "found",
+	})
+	if err != nil {
+		t.Fatalf("UpsertTrackLyrics insert: %v", err)
+	}
+
+	got, err := store.GetTrackLyrics(ctx, "abc123")
+	if err != nil {
+		t.Fatalf("GetTrackLyrics: %v", err)
+	}
+	if got.SyncedLyrics != "[00:01.00] Hello" || got.Status != "found" || got.Instrumental {
+		t.Fatalf("unexpected lyrics row: %+v", got)
+	}
+
+	// Update conflict path
+	err = store.UpsertTrackLyrics(ctx, db.TrackLyrics{
+		TrackSHA256:  "abc123",
+		Instrumental: true,
+		Source:       "lrclib",
+		Status:       "instrumental",
+	})
+	if err != nil {
+		t.Fatalf("UpsertTrackLyrics update: %v", err)
+	}
+	got, err = store.GetTrackLyrics(ctx, "abc123")
+	if err != nil {
+		t.Fatalf("GetTrackLyrics after update: %v", err)
+	}
+	if !got.Instrumental || got.Status != "instrumental" || got.SyncedLyrics != "" {
+		t.Fatalf("unexpected updated lyrics row: %+v", got)
+	}
+
+	// WipeAllTracks should cascade delete track_lyrics.
+	if _, err := store.WipeAllTracks(ctx); err != nil {
+		t.Fatalf("WipeAllTracks: %v", err)
+	}
+	if _, err := store.GetTrackLyrics(ctx, "abc123"); err != db.ErrNotFound {
+		t.Fatalf("expected cascade delete to remove lyrics, got %v", err)
+	}
+}

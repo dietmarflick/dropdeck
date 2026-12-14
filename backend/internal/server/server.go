@@ -12,6 +12,7 @@ import (
 	"github.com/dropdeck/backend/internal/cd"
 	"github.com/dropdeck/backend/internal/db"
 	"github.com/dropdeck/backend/internal/library"
+	"github.com/dropdeck/backend/internal/lyrics"
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
 	"github.com/dropdeck/backend/internal/ws"
@@ -27,6 +28,7 @@ type Server struct {
 	hub       *ws.Hub
 	audioMode string
 	cd        *cd.Service
+	lyrics    *lyrics.Service
 }
 
 func New(
@@ -54,6 +56,11 @@ func (s *Server) SetCDService(cdSvc *cd.Service) {
 	s.cd = cdSvc
 }
 
+// SetLyricsService attaches a lyrics fetching/caching service to the HTTP server.
+func (s *Server) SetLyricsService(lyricsSvc *lyrics.Service) {
+	s.lyrics = lyricsSvc
+}
+
 // Handler returns the root http.Handler with routing and CORS middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -71,6 +78,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/tracks/upload", s.handleUploadTrack)
 	protected.HandleFunc("GET /api/tracks", s.handleListTracks)
 	protected.HandleFunc("GET /api/tracks/{sha256}/cover", s.handleGetTrackCover)
+	protected.HandleFunc("GET /api/tracks/{sha256}/lyrics", s.handleGetTrackLyrics)
 	protected.HandleFunc("GET /api/artists", s.handleListArtists)
 	protected.HandleFunc("GET /api/albums", s.handleListAlbums)
 	protected.HandleFunc("GET /api/search", s.handleSearch)
@@ -302,6 +310,45 @@ func (s *Server) handleGetTrackCover(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, coverPath)
 }
 
+func (s *Server) handleGetTrackLyrics(w http.ResponseWriter, r *http.Request) {
+	sha := strings.ToLower(strings.TrimSpace(r.PathValue("sha256")))
+	track, err := s.store.GetTrack(r.Context(), sha)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "track not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	if s.lyrics != nil {
+		res, err := s.lyrics.GetOrFetch(r.Context(), track, refresh)
+		if err != nil && res.Status == "" {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	cached, err := s.store.GetTrackLyrics(r.Context(), sha)
+	if errors.Is(err, db.ErrNotFound) {
+		writeJSON(w, http.StatusOK, db.TrackLyrics{
+			TrackSHA256: sha,
+			Source:      "lrclib",
+			Status:      "not_found",
+		})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cached)
+}
+
 func (s *Server) handleListArtists(w http.ResponseWriter, r *http.Request) {
 	artists, err := s.store.ListArtists(r.Context())
 	if err != nil {
@@ -428,6 +475,7 @@ func (s *Server) handlePlayPlaylist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
 		ReplaceQueue *bool `json:"replace_queue"`
+		StartIndex   int   `json:"start_index"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
@@ -447,7 +495,7 @@ func (s *Server) handlePlayPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if replace {
-		if err := s.player.ReplaceQueueAndPlay(pl.Tracks); err != nil {
+		if err := s.player.ReplaceQueueAndPlayAt(pl.Tracks, req.StartIndex); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

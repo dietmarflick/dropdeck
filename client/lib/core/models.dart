@@ -604,3 +604,36 @@ class CdImportSettings {
         'device': device,
       };
 }
+
+class TrackLyrics {
+  final String sha256;
+  final String syncedLyrics;
+  final String plainLyrics;
+  final bool instrumental;
+  final String source;
+  final String status; // found | instrumental | not_found | error
+
+  const TrackLyrics({
+    this.sha256 = '',
+    this.syncedLyrics = '',
+    this.plainLyrics = '',
+    this.instrumental = false,
+    this.source = 'lrclib',
+    this.status = 'not_found',
+  });
+
+  bool get hasSynced => syncedLyrics.trim().isNotEmpty;
+  bool get hasPlain => plainLyrics.trim().isNotEmpty;
+  bool get hasAnyLyrics => hasSynced || hasPlain;
+
+  factory TrackLyrics.fromJson(Map<String, dynamic> json) {
+    return TrackLyrics(
+      sha256: json['sha256'] as String? ?? '',
+      syncedLyrics: json['synced_lyrics'] as String? ?? '',
+      plainLyrics: json['plain_lyrics'] as String? ?? '',
+      instrumental: json['instrumental'] as bool? ?? false,
+      source: json['source'] as String? ?? 'lrclib',
+      status: json['status'] as String? ?? 'not_found',
+    );
+  }
+}
