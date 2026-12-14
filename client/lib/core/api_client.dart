@@ -39,6 +39,7 @@ class ApiClient {
       };
 
   String coverUrl(String sha256) => _uri('/api/tracks/$sha256/cover').toString();
+  String cdCoverUrl(String discId) => _uri('/api/cd/cover', {'disc_id': discId}).toString();
 
   Uri _uri(String path, [Map<String, String>? query]) {
     final cleanBase = baseUrl.replaceAll(RegExp(r'/+$'), '');
@@ -266,6 +267,78 @@ class ApiClient {
       body: jsonEncode({'starred': starred}),
     );
     _decode(resp);
+  }
+
+  Future<CdState> getCdState() async {
+    final resp = await http.get(_uri('/api/cd/state'), headers: _headers);
+    return CdState.fromJson(_decode(resp));
+  }
+
+  Future<CdState> refreshCdLookup({String? releaseId}) async {
+    final resp = await http.post(
+      _uri('/api/cd/lookup'),
+      headers: _headers,
+      body: jsonEncode({
+        if (releaseId != null && releaseId.isNotEmpty) 'release_id': releaseId,
+      }),
+    );
+    return CdState.fromJson(_decode(resp));
+  }
+
+  Future<PlayerState> playCdTrack(int trackNumber) async {
+    final resp = await http.post(
+      _uri('/api/cd/play'),
+      headers: _headers,
+      body: jsonEncode({'track_number': trackNumber}),
+    );
+    return PlayerState.fromJson(_decode(resp));
+  }
+
+  Future<void> ejectCd() async {
+    final resp = await http.post(_uri('/api/cd/eject'), headers: _headers);
+    _decode(resp);
+  }
+
+  Future<CdState> importCdTracks({
+    List<int>? trackNumbers,
+    String? artist,
+    String? album,
+    String? year,
+    String? tag,
+    String? releaseId,
+  }) async {
+    final resp = await http.post(
+      _uri('/api/cd/import'),
+      headers: _headers,
+      body: jsonEncode({
+        if (trackNumbers != null) 'track_numbers': trackNumbers,
+        if (artist != null) 'artist': artist,
+        if (album != null) 'album': album,
+        if (year != null) 'year': year,
+        if (tag != null) 'tag': tag,
+        if (releaseId != null && releaseId.isNotEmpty) 'release_id': releaseId,
+      }),
+    );
+    return CdState.fromJson(_decode(resp));
+  }
+
+  Future<CdState> cancelCdImport() async {
+    final resp = await http.post(_uri('/api/cd/import/cancel'), headers: _headers);
+    return CdState.fromJson(_decode(resp));
+  }
+
+  Future<CdImportSettings> getCdSettings() async {
+    final resp = await http.get(_uri('/api/cd/settings'), headers: _headers);
+    return CdImportSettings.fromJson(_decode(resp));
+  }
+
+  Future<CdImportSettings> updateCdSettings(CdImportSettings settings) async {
+    final resp = await http.put(
+      _uri('/api/cd/settings'),
+      headers: _headers,
+      body: jsonEncode(settings.toJson()),
+    );
+    return CdImportSettings.fromJson(_decode(resp));
   }
 
   Future<PlayerState> _playerAction(String path, [Map<String, dynamic>? body]) async {

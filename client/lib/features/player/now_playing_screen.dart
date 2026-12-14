@@ -46,9 +46,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: Text(widget.controller.isLocalActive ? 'Now Playing (Local)' : 'Now Playing (Remote)'),
+            title: Text(
+              widget.controller.isLocalActive
+                  ? 'Now Playing (Local)'
+                  : (track?.isCdTrack == true ? 'Now Playing (CD)' : 'Now Playing (Remote)'),
+            ),
             actions: [
-              if (track != null)
+              if (track != null && !track.isCdTrack)
                 IconButton(
                   tooltip: widget.controller.isTrackStarred(track) ? 'Unstar song' : 'Star song',
                   icon: Icon(

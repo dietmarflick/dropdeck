@@ -6,6 +6,7 @@ class Track {
   final String artist;
   final String album;
   final String albumArtist;
+  final String comment;
   final int trackNumber;
   final int durationMs;
   final int fileSize;
@@ -20,12 +21,23 @@ class Track {
     required this.artist,
     required this.album,
     this.albumArtist = '',
+    this.comment = '',
     required this.trackNumber,
     required this.durationMs,
     required this.fileSize,
     required this.uploadedBy,
     required this.uploaders,
   });
+
+  bool get isCdTrack => sha256.startsWith('cd:');
+
+  String? get cdDiscId {
+    if (!isCdTrack) return null;
+    final rest = sha256.substring(3);
+    final sep = rest.indexOf(':');
+    if (sep <= 0) return null;
+    return rest.substring(0, sep);
+  }
 
   factory Track.fromJson(Map<String, dynamic> json) {
     return Track(
@@ -36,6 +48,7 @@ class Track {
       artist: json['artist'] as String? ?? 'Unknown Artist',
       album: json['album'] as String? ?? 'Unknown Album',
       albumArtist: json['album_artist'] as String? ?? '',
+      comment: json['comment'] as String? ?? '',
       trackNumber: (json['track_number'] as num?)?.toInt() ?? 0,
       durationMs: (json['duration_ms'] as num?)?.toInt() ?? 0,
       fileSize: (json['file_size'] as num?)?.toInt() ?? 0,
@@ -374,4 +387,220 @@ String formatDurationMs(int ms) {
   final minutes = totalSeconds ~/ 60;
   final seconds = totalSeconds % 60;
   return '$minutes:${seconds.toString().padLeft(2, '0')}';
+}
+
+class CdReleaseOption {
+  final String id;
+  final String title;
+  final String artist;
+  final String date;
+  final String country;
+
+  const CdReleaseOption({
+    this.id = '',
+    this.title = '',
+    this.artist = '',
+    this.date = '',
+    this.country = '',
+  });
+
+  factory CdReleaseOption.fromJson(Map<String, dynamic> json) {
+    return CdReleaseOption(
+      id: json['id'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      artist: json['artist'] as String? ?? '',
+      date: json['date'] as String? ?? '',
+      country: json['country'] as String? ?? '',
+    );
+  }
+}
+
+class CdTrack {
+  final int number;
+  final String title;
+  final String artist;
+  final int durationMs;
+  final bool imported;
+  final String importedSha256;
+
+  const CdTrack({
+    required this.number,
+    required this.title,
+    this.artist = '',
+    this.durationMs = 0,
+    this.imported = false,
+    this.importedSha256 = '',
+  });
+
+  factory CdTrack.fromJson(Map<String, dynamic> json) {
+    final numVal = (json['number'] as num?)?.toInt() ?? 0;
+    return CdTrack(
+      number: numVal,
+      title: json['title'] as String? ?? 'Track $numVal',
+      artist: json['artist'] as String? ?? '',
+      durationMs: (json['duration_ms'] as num?)?.toInt() ?? 0,
+      imported: json['imported'] as bool? ?? false,
+      importedSha256: json['imported_sha256'] as String? ?? '',
+    );
+  }
+}
+
+class CdImportJob {
+  final bool active;
+  final String discId;
+  final int totalTracks;
+  final int completedTracks;
+  final int currentTrack;
+  final String currentTitle;
+  final String phase;
+  final double trackProgress;
+  final double overallProgress;
+  final String error;
+  final List<String> importedSha256s;
+
+  const CdImportJob({
+    this.active = false,
+    this.discId = '',
+    this.totalTracks = 0,
+    this.completedTracks = 0,
+    this.currentTrack = 0,
+    this.currentTitle = '',
+    this.phase = '',
+    this.trackProgress = 0,
+    this.overallProgress = 0,
+    this.error = '',
+    this.importedSha256s = const [],
+  });
+
+  factory CdImportJob.fromJson(Map<String, dynamic> json) {
+    return CdImportJob(
+      active: json['active'] as bool? ?? false,
+      discId: json['disc_id'] as String? ?? '',
+      totalTracks: (json['total_tracks'] as num?)?.toInt() ?? 0,
+      completedTracks: (json['completed_tracks'] as num?)?.toInt() ?? 0,
+      currentTrack: (json['current_track'] as num?)?.toInt() ?? 0,
+      currentTitle: json['current_title'] as String? ?? '',
+      phase: json['phase'] as String? ?? '',
+      trackProgress: (json['track_progress'] as num?)?.toDouble() ?? 0,
+      overallProgress: (json['overall_progress'] as num?)?.toDouble() ?? 0,
+      error: json['error'] as String? ?? '',
+      importedSha256s: (json['imported_sha256s'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+    );
+  }
+}
+
+class CdState {
+  final bool driveAvailable;
+  final String device;
+  final bool discPresent;
+  final String discId;
+  final String status; // no_drive | empty | loading | ready | error
+  final String metadataStatus; // idle | loading | found | not_found | error
+  final String artist;
+  final String album;
+  final String year;
+  final String selectedReleaseId;
+  final bool hasCover;
+  final List<CdReleaseOption> releases;
+  final List<CdTrack> tracks;
+  final bool ffmpegAvailable;
+  final CdImportJob? importJob;
+  final String error;
+
+  const CdState({
+    this.driveAvailable = false,
+    this.device = '',
+    this.discPresent = false,
+    this.discId = '',
+    this.status = 'no_drive',
+    this.metadataStatus = 'idle',
+    this.artist = '',
+    this.album = '',
+    this.year = '',
+    this.selectedReleaseId = '',
+    this.hasCover = false,
+    this.releases = const [],
+    this.tracks = const [],
+    this.ffmpegAvailable = false,
+    this.importJob,
+    this.error = '',
+  });
+
+  factory CdState.fromJson(Map<String, dynamic> json) {
+    return CdState(
+      driveAvailable: json['drive_available'] as bool? ?? false,
+      device: json['device'] as String? ?? '',
+      discPresent: json['disc_present'] as bool? ?? false,
+      discId: json['disc_id'] as String? ?? '',
+      status: json['status'] as String? ?? 'no_drive',
+      metadataStatus: json['metadata_status'] as String? ?? 'idle',
+      artist: json['artist'] as String? ?? '',
+      album: json['album'] as String? ?? '',
+      year: json['year'] as String? ?? '',
+      selectedReleaseId: json['selected_release_id'] as String? ?? '',
+      hasCover: json['has_cover'] as bool? ?? false,
+      releases: (json['releases'] as List<dynamic>? ?? const [])
+          .map((e) => CdReleaseOption.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      tracks: (json['tracks'] as List<dynamic>? ?? const [])
+          .map((e) => CdTrack.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      ffmpegAvailable: json['ffmpeg_available'] as bool? ?? false,
+      importJob: json['import_job'] != null
+          ? CdImportJob.fromJson(json['import_job'] as Map<String, dynamic>)
+          : null,
+      error: json['error'] as String? ?? '',
+    );
+  }
+}
+
+class CdImportSettings {
+  final String format;
+  final int bitrateKbps;
+  final String tag;
+  final String device;
+  final bool ffmpegAvailable;
+
+  const CdImportSettings({
+    this.format = 'opus',
+    this.bitrateKbps = 160,
+    this.tag = 'CD-Import',
+    this.device = 'auto',
+    this.ffmpegAvailable = false,
+  });
+
+  CdImportSettings copyWith({
+    String? format,
+    int? bitrateKbps,
+    String? tag,
+    String? device,
+    bool? ffmpegAvailable,
+  }) {
+    return CdImportSettings(
+      format: format ?? this.format,
+      bitrateKbps: bitrateKbps ?? this.bitrateKbps,
+      tag: tag ?? this.tag,
+      device: device ?? this.device,
+      ffmpegAvailable: ffmpegAvailable ?? this.ffmpegAvailable,
+    );
+  }
+
+  factory CdImportSettings.fromJson(Map<String, dynamic> json) {
+    return CdImportSettings(
+      format: json['format'] as String? ?? 'opus',
+      bitrateKbps: (json['bitrate_kbps'] as num?)?.toInt() ?? 160,
+      tag: json['tag'] as String? ?? 'CD-Import',
+      device: json['device'] as String? ?? 'auto',
+      ffmpegAvailable: json['ffmpeg_available'] as bool? ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'format': format,
+        'bitrate_kbps': bitrateKbps,
+        'tag': tag,
+        'device': device,
+      };
 }

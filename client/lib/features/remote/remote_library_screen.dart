@@ -156,7 +156,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
               Expanded(
                 child: SearchBar(
                   controller: _searchCtrl,
-                  hintText: 'Search remote title, artist, album, playlists...',
+                  hintText: 'Search title, artist, album, tags, playlists...',
                   leading: const Icon(Icons.search),
                   trailing: [
                     if (_searchCtrl.text.isNotEmpty)

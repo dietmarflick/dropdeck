@@ -65,7 +65,7 @@ class MiniPlayerBar extends StatelessWidget {
                         ),
                         Text(
                           track != null
-                              ? '${controller.isLocalActive ? 'Local' : 'Remote'} • ${track.artist} • ${track.album}'
+                              ? '${controller.isLocalActive ? 'Local' : (track.isCdTrack ? 'CD' : 'Remote')} • ${track.artist} • ${track.album}'
                               : 'Tap to open player',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -74,7 +74,7 @@ class MiniPlayerBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (track != null)
+                  if (track != null && !track.isCdTrack)
                     IconButton(
                       tooltip: controller.isTrackStarred(track) ? 'Unstar song' : 'Star song',
                       icon: Icon(

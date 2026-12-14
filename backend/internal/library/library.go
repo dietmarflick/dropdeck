@@ -8,8 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dhowden/tag"
 	"github.com/dropdeck/backend/internal/db"
@@ -20,20 +24,23 @@ import (
 	"github.com/gopxl/beep/v2/wav"
 )
 
-var ErrUnsupportedFormat = errors.New("unsupported audio format (supported: .flac, .mp3, .wav, .ogg)")
+var ErrUnsupportedFormat = errors.New("unsupported audio format (supported: .flac, .mp3, .wav, .ogg, .opus, .m4a)")
 
 var supportedExts = map[string]bool{
 	".flac": true,
 	".mp3":  true,
 	".wav":  true,
 	".ogg":  true,
+	".opus": true,
+	".m4a":  true,
 }
 
 // Service manages global 1:1 audio storage, SHA-256 deduplication, and metadata extraction.
 type Service struct {
-	store     *db.Store
-	tracksDir string
-	coversDir string
+	store      *db.Store
+	tracksDir  string
+	coversDir  string
+	ffmpegPath string
 }
 
 func NewService(store *db.Store, tracksDir, coversDir string) (*Service, error) {
@@ -45,7 +52,14 @@ func NewService(store *db.Store, tracksDir, coversDir string) (*Service, error) 
 			return nil, fmt.Errorf("create covers dir: %w", err)
 		}
 	}
-	return &Service{store: store, tracksDir: tracksDir, coversDir: coversDir}, nil
+	return &Service{store: store, tracksDir: tracksDir, coversDir: coversDir, ffmpegPath: "ffmpeg"}, nil
+}
+
+// SetFFmpegPath configures the ffmpeg binary path used to probe .opus/.m4a durations.
+func (s *Service) SetFFmpegPath(path string) {
+	if strings.TrimSpace(path) != "" {
+		s.ffmpegPath = strings.TrimSpace(path)
+	}
 }
 
 // TrackFilePath returns the canonical global path for a track.
@@ -138,7 +152,7 @@ func (s *Service) SaveUpload(ctx context.Context, r io.Reader, originalFilename,
 	}
 	cleanupTmp = false
 
-	meta := extractMetadata(destPath, base, ext)
+	meta := s.extractMetadata(destPath, base, ext)
 	s.cacheCoverFromFile(sum, destPath)
 	newTrack := db.Track{
 		SHA256:           sum,
@@ -148,6 +162,7 @@ func (s *Service) SaveUpload(ctx context.Context, r io.Reader, originalFilename,
 		Artist:           meta.Artist,
 		Album:            meta.Album,
 		AlbumArtist:      meta.AlbumArtist,
+		Comment:          meta.Comment,
 		TrackNumber:      meta.TrackNumber,
 		DurationMs:       meta.DurationMs,
 		FileSize:         size,
@@ -170,16 +185,39 @@ func (s *Service) SaveUpload(ctx context.Context, r io.Reader, originalFilename,
 	return stored, true, nil
 }
 
+// ImportLocalFile imports an existing local audio file into the deduplicated library and caches cover art if provided.
+func (s *Service) ImportLocalFile(ctx context.Context, srcPath, originalFilename, username string, coverData []byte, coverMime string) (db.Track, bool, error) {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return db.Track{}, false, fmt.Errorf("open import file: %w", err)
+	}
+	defer f.Close()
+
+	track, created, err := s.SaveUpload(ctx, f, originalFilename, username)
+	if err != nil {
+		return db.Track{}, false, err
+	}
+
+	if len(coverData) > 0 && s.coversDir != "" {
+		if _, _, ok := s.findCachedCover(track.SHA256); !ok {
+			_ = os.Remove(filepath.Join(s.coversDir, track.SHA256+".none"))
+			_ = os.WriteFile(filepath.Join(s.coversDir, track.SHA256+coverExtFromMime(coverMime, "")), coverData, 0o644)
+		}
+	}
+	return track, created, nil
+}
+
 type extractedMeta struct {
 	Title       string
 	Artist      string
 	Album       string
 	AlbumArtist string
+	Comment     string
 	TrackNumber int
 	DurationMs  int64
 }
 
-func extractMetadata(filePath, originalFilename, ext string) extractedMeta {
+func (s *Service) extractMetadata(filePath, originalFilename, ext string) extractedMeta {
 	fallbackTitle := strings.TrimSuffix(originalFilename, filepath.Ext(originalFilename))
 	if fallbackTitle == "" {
 		fallbackTitle = "Unknown Track"
@@ -205,13 +243,16 @@ func extractMetadata(filePath, originalFilename, ext string) extractedMeta {
 			if aa := strings.TrimSpace(m.AlbumArtist()); aa != "" {
 				meta.AlbumArtist = aa
 			}
+			if c := strings.TrimSpace(m.Comment()); c != "" {
+				meta.Comment = c
+			}
 			trackNum, _ := m.Track()
 			meta.TrackNumber = trackNum
 		}
 		f.Close()
 	}
 
-	meta.DurationMs = decodeDurationMs(filePath, ext)
+	meta.DurationMs = s.decodeDurationMs(filePath, ext)
 	return meta
 }
 
@@ -280,23 +321,35 @@ func (s *Service) cacheCoverFromFile(sha256Hex, audioPath string) {
 		return
 	}
 
-	ext := ".jpg"
-	switch strings.ToLower(strings.TrimSpace(pic.MIMEType)) {
-	case "image/png":
-		ext = ".png"
-	case "image/webp":
-		ext = ".webp"
-	default:
-		if strings.EqualFold(pic.Ext, "png") {
-			ext = ".png"
-		} else if strings.EqualFold(pic.Ext, "webp") {
-			ext = ".webp"
-		}
-	}
+	ext := coverExtFromMime(pic.MIMEType, pic.Ext)
 	_ = os.WriteFile(filepath.Join(s.coversDir, sha256Hex+ext), pic.Data, 0o644)
 }
 
-func decodeDurationMs(filePath, ext string) int64 {
+func coverExtFromMime(mimeType, fallbackExt string) string {
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "image/png":
+		return ".png"
+	case "image/webp":
+		return ".webp"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	default:
+		if strings.EqualFold(fallbackExt, "png") || strings.EqualFold(fallbackExt, ".png") {
+			return ".png"
+		}
+		if strings.EqualFold(fallbackExt, "webp") || strings.EqualFold(fallbackExt, ".webp") {
+			return ".webp"
+		}
+		return ".jpg"
+	}
+}
+
+func (s *Service) decodeDurationMs(filePath, ext string) int64 {
+	lowerExt := strings.ToLower(ext)
+	if lowerExt == ".opus" || lowerExt == ".m4a" {
+		return probeDurationMs(s.ffmpegPath, filePath)
+	}
+
 	f, err := os.Open(filePath)
 	if err != nil {
 		return 0
@@ -307,7 +360,7 @@ func decodeDurationMs(filePath, ext string) int64 {
 		streamer beep.StreamSeekCloser
 		format   beep.Format
 	)
-	switch strings.ToLower(ext) {
+	switch lowerExt {
 	case ".flac":
 		streamer, format, err = flac.Decode(f)
 	case ".mp3":
@@ -328,4 +381,53 @@ func decodeDurationMs(filePath, ext string) int64 {
 		return 0
 	}
 	return format.SampleRate.D(streamer.Len()).Milliseconds()
+}
+
+var ffmpegDurationRe = regexp.MustCompile(`Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)`)
+
+func probeDurationMs(ffmpegPath, filePath string) int64 {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ffprobeBin := "ffprobe"
+	if ffmpegPath != "" && ffmpegPath != "ffmpeg" {
+		dir := filepath.Dir(ffmpegPath)
+		base := strings.ToLower(filepath.Base(ffmpegPath))
+		if strings.HasSuffix(base, ".exe") {
+			ffprobeBin = filepath.Join(dir, "ffprobe.exe")
+		} else {
+			ffprobeBin = filepath.Join(dir, "ffprobe")
+		}
+		if _, err := os.Stat(ffprobeBin); err != nil {
+			ffprobeBin = "ffprobe"
+		}
+	}
+
+	if out, err := exec.CommandContext(
+		ctx, ffprobeBin,
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		filePath,
+	).Output(); err == nil {
+		if sec, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64); err == nil && sec > 0 {
+			return int64(sec * 1000)
+		}
+	}
+
+	bin := ffmpegPath
+	if bin == "" {
+		bin = "ffmpeg"
+	}
+	out, _ := exec.CommandContext(ctx, bin, "-i", filePath).CombinedOutput()
+	if m := ffmpegDurationRe.FindStringSubmatch(string(out)); len(m) == 4 {
+		h, _ := strconv.Atoi(m[1])
+		min, _ := strconv.Atoi(m[2])
+		sec, _ := strconv.ParseFloat(m[3], 64)
+		totalSec := float64(h*3600+min*60) + sec
+		if totalSec > 0 {
+			return int64(totalSec * 1000)
+		}
+	}
+	return 0
 }

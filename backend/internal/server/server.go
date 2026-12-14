@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dropdeck/backend/internal/auth"
+	"github.com/dropdeck/backend/internal/cd"
 	"github.com/dropdeck/backend/internal/db"
 	"github.com/dropdeck/backend/internal/library"
 	"github.com/dropdeck/backend/internal/player"
@@ -25,6 +26,7 @@ type Server struct {
 	player    player.Player
 	hub       *ws.Hub
 	audioMode string
+	cd        *cd.Service
 }
 
 func New(
@@ -45,6 +47,11 @@ func New(
 		hub:       hub,
 		audioMode: audioMode,
 	}
+}
+
+// SetCDService attaches an Audio CD service to the HTTP server.
+func (s *Server) SetCDService(cdSvc *cd.Service) {
+	s.cd = cdSvc
 }
 
 // Handler returns the root http.Handler with routing and CORS middleware.
@@ -89,6 +96,16 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/player/volume", s.handlePlayerVolume)
 	protected.HandleFunc("POST /api/player/mode", s.handlePlayerMode)
 	protected.HandleFunc("POST /api/player/queue", s.handlePlayerQueue)
+
+	protected.HandleFunc("GET /api/cd/state", s.handleCDState)
+	protected.HandleFunc("POST /api/cd/lookup", s.handleCDLookup)
+	protected.HandleFunc("GET /api/cd/cover", s.handleCDCover)
+	protected.HandleFunc("POST /api/cd/play", s.handleCDPlay)
+	protected.HandleFunc("POST /api/cd/eject", s.handleCDEject)
+	protected.HandleFunc("POST /api/cd/import", s.handleCDImport)
+	protected.HandleFunc("POST /api/cd/import/cancel", s.handleCDImportCancel)
+	protected.HandleFunc("GET /api/cd/settings", s.handleCDGetSettings)
+	protected.HandleFunc("PUT /api/cd/settings", s.handleCDUpdateSettings)
 
 	protected.Handle("GET /api/ws", s.hub)
 
@@ -665,6 +682,169 @@ func (s *Server) handleSetStar(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sha256":  sha,
 		"starred": req.Starred,
+	})
+}
+
+func (s *Server) handleCDState(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeJSON(w, http.StatusOK, cd.CDState{
+			Status:   "no_drive",
+			Releases: []cd.ReleaseOption{},
+			Tracks:   []cd.CDTrack{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cd.State())
+}
+
+func (s *Server) handleCDLookup(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusServiceUnavailable, "CD service unavailable")
+		return
+	}
+	var req struct {
+		ReleaseID string `json:"release_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	st, err := s.cd.RefreshLookup(r.Context(), strings.TrimSpace(req.ReleaseID))
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, cd.ErrNoDisc) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleCDCover(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusNotFound, "cover not found")
+		return
+	}
+	discID := strings.TrimSpace(r.URL.Query().Get("disc_id"))
+	coverPath, contentType, err := s.cd.GetCoverPath(discID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "cover not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, coverPath)
+}
+
+func (s *Server) handleCDPlay(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusServiceUnavailable, "CD service unavailable")
+		return
+	}
+	var req struct {
+		TrackNumber int `json:"track_number"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.TrackNumber <= 0 {
+		req.TrackNumber = 1
+	}
+	st, err := s.cd.PlayTrack(req.TrackNumber)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, cd.ErrImportInProgress) {
+			status = http.StatusConflict
+		} else if errors.Is(err, cd.ErrNoDisc) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleCDEject(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusServiceUnavailable, "CD service unavailable")
+		return
+	}
+	if err := s.cd.Eject(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cd.State())
+}
+
+func (s *Server) handleCDImport(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusServiceUnavailable, "CD service unavailable")
+		return
+	}
+	username := auth.UsernameFromContext(r.Context())
+	var req cd.ImportRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	st, err := s.cd.StartImport(req, username)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, cd.ErrImportInProgress) {
+			status = http.StatusConflict
+		} else if errors.Is(err, cd.ErrNoDisc) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, st)
+}
+
+func (s *Server) handleCDImportCancel(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusServiceUnavailable, "CD service unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cd.CancelImport())
+}
+
+func (s *Server) handleCDGetSettings(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusServiceUnavailable, "CD service unavailable")
+		return
+	}
+	settings, ffOK := s.cd.Settings()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"format":           settings.Format,
+		"bitrate_kbps":     settings.BitrateKbps,
+		"tag":              settings.Tag,
+		"device":           settings.Device,
+		"ffmpeg_available": ffOK,
+	})
+}
+
+func (s *Server) handleCDUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusServiceUnavailable, "CD service unavailable")
+		return
+	}
+	var req cd.ImportSettings
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	updated, err := s.cd.UpdateSettings(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_, ffOK := s.cd.Settings()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"format":           updated.Format,
+		"bitrate_kbps":     updated.BitrateKbps,
+		"tag":              updated.Tag,
+		"device":           updated.Device,
+		"ffmpeg_available": ffOK,
 	})
 }
 

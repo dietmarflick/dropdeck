@@ -10,27 +10,37 @@ import (
 
 // Config holds runtime configuration for the DropDeck server.
 type Config struct {
-	Addr          string
-	DataDir       string
-	SampleRate    int
-	ALSADevice    string
-	ALSAMixer     string
-	DiscoveryPort int
-	NoopPlayer    bool
-	WipeLibrary   bool
-	WipeStale     bool
+	Addr            string
+	DataDir         string
+	SampleRate      int
+	ALSADevice      string
+	ALSAMixer       string
+	DiscoveryPort   int
+	NoopPlayer      bool
+	WipeLibrary     bool
+	WipeStale       bool
+	CDDevice        string
+	FFmpegPath      string
+	CDImportFormat  string
+	CDImportBitrate int
+	CDImportTag     string
 }
 
 // Load parses flags and environment variables into a Config.
 func Load() Config {
 	cfg := Config{
-		Addr:          envOrDefault("DROPDECK_ADDR", ":8877"),
-		DataDir:       envOrDefault("DROPDECK_DATA_DIR", "./data"),
-		SampleRate:    envIntOrDefault("DROPDECK_SAMPLE_RATE", 44100),
-		ALSADevice:    envOrDefault("DROPDECK_ALSA_DEVICE", "default"),
-		ALSAMixer:     envOrDefault("DROPDECK_ALSA_MIXER", ""),
-		DiscoveryPort: envIntOrDefault("DROPDECK_DISCOVERY_PORT", 8877),
-		NoopPlayer:    envBoolOrDefault("DROPDECK_NOOP_PLAYER", false),
+		Addr:            envOrDefault("DROPDECK_ADDR", ":8877"),
+		DataDir:         envOrDefault("DROPDECK_DATA_DIR", "./data"),
+		SampleRate:      envIntOrDefault("DROPDECK_SAMPLE_RATE", 44100),
+		ALSADevice:      envOrDefault("DROPDECK_ALSA_DEVICE", "default"),
+		ALSAMixer:       envOrDefault("DROPDECK_ALSA_MIXER", ""),
+		DiscoveryPort:   envIntOrDefault("DROPDECK_DISCOVERY_PORT", 8877),
+		NoopPlayer:      envBoolOrDefault("DROPDECK_NOOP_PLAYER", false),
+		CDDevice:        envOrDefault("DROPDECK_CD_DEVICE", "auto"),
+		FFmpegPath:      envOrDefault("DROPDECK_FFMPEG_PATH", "ffmpeg"),
+		CDImportFormat:  envOrDefault("DROPDECK_CD_IMPORT_FORMAT", "opus"),
+		CDImportBitrate: envIntOrDefault("DROPDECK_CD_IMPORT_BITRATE", 160),
+		CDImportTag:     envOrDefault("DROPDECK_CD_IMPORT_TAG", "CD-Import"),
 	}
 
 	flag.StringVar(&cfg.Addr, "addr", cfg.Addr, "HTTP listen address")
@@ -42,6 +52,11 @@ func Load() Config {
 	flag.BoolVar(&cfg.NoopPlayer, "noop-player", cfg.NoopPlayer, "Use headless NoopPlayer instead of audio hardware")
 	flag.BoolVar(&cfg.WipeLibrary, "wipe-library", false, "Wipe all tracks, audio files, and cover cache from the library and exit")
 	flag.BoolVar(&cfg.WipeStale, "wipe-stale", false, "Wipe tracks that were never played or not played for more than 30 days and exit")
+	flag.StringVar(&cfg.CDDevice, "cd-device", cfg.CDDevice, "Optical CD drive path or 'auto' (e.g., /dev/sr0, D:)")
+	flag.StringVar(&cfg.FFmpegPath, "ffmpeg-path", cfg.FFmpegPath, "Path to ffmpeg binary (defaults to 'ffmpeg' on PATH)")
+	flag.StringVar(&cfg.CDImportFormat, "cd-import-format", cfg.CDImportFormat, "Default CD import format (opus, ogg, mp3, m4a)")
+	flag.IntVar(&cfg.CDImportBitrate, "cd-import-bitrate", cfg.CDImportBitrate, "Default CD import bitrate in kbps")
+	flag.StringVar(&cfg.CDImportTag, "cd-import-tag", cfg.CDImportTag, "Default searchable metadata tag written to imported CD tracks")
 
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
@@ -52,7 +67,8 @@ func Load() Config {
 		fmt.Fprintf(out, "\nEnvironment variables (used as defaults when flags are omitted):\n")
 		fmt.Fprintf(out, "  DROPDECK_ADDR, DROPDECK_DATA_DIR, DROPDECK_SAMPLE_RATE,\n")
 		fmt.Fprintf(out, "  DROPDECK_ALSA_DEVICE, DROPDECK_ALSA_MIXER, DROPDECK_DISCOVERY_PORT,\n")
-		fmt.Fprintf(out, "  DROPDECK_NOOP_PLAYER\n\n")
+		fmt.Fprintf(out, "  DROPDECK_NOOP_PLAYER, DROPDECK_CD_DEVICE, DROPDECK_FFMPEG_PATH,\n")
+		fmt.Fprintf(out, "  DROPDECK_CD_IMPORT_FORMAT, DROPDECK_CD_IMPORT_BITRATE, DROPDECK_CD_IMPORT_TAG\n\n")
 		fmt.Fprintf(out, "Examples:\n")
 		fmt.Fprintf(out, "  %s --addr :8877 --data-dir ./data\n", filepath.Base(os.Args[0]))
 		fmt.Fprintf(out, "  %s --data-dir ./data --wipe-stale\n", filepath.Base(os.Args[0]))
@@ -71,6 +87,11 @@ func (c Config) TracksDir() string {
 // CoversDir returns the cached track cover art directory.
 func (c Config) CoversDir() string {
 	return filepath.Join(c.DataDir, "covers")
+}
+
+// CDCacheDir returns the cached Audio CD cover art directory.
+func (c Config) CDCacheDir() string {
+	return filepath.Join(c.DataDir, "cd_cache")
 }
 
 // UsersDir returns the root directory for per-user data and playlists.

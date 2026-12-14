@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/dropdeck/backend/internal/auth"
+	"github.com/dropdeck/backend/internal/cd"
+	"github.com/dropdeck/backend/internal/config"
 	"github.com/dropdeck/backend/internal/db"
 	"github.com/dropdeck/backend/internal/library"
 	"github.com/dropdeck/backend/internal/player"
@@ -675,5 +677,117 @@ func TestPlaylistManualReorderPersistence(t *testing.T) {
 	_ = json.Unmarshal(getRec.Body.Bytes(), &got)
 	if len(got.Tracks) != 3 || got.Tracks[0].SHA256 != shas[2] || got.Tracks[1].SHA256 != shas[0] || got.Tracks[2].SHA256 != shas[1] {
 		t.Fatalf("expected reordered tracks %v, got %+v", reordered, got.Tracks)
+	}
+}
+
+func TestCDEndpointsPlaySettingsAndEject(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		if strings.HasPrefix(tr.SHA256, "cd:") {
+			return "cdda://" + strings.TrimPrefix(tr.SHA256, "cd:")
+		}
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	defer pm.Close()
+	hub := ws.NewHub(pm)
+	defer hub.Close()
+
+	drive := cd.NewMockDrive("/dev/mock0", cd.TOC{
+		FirstTrack: 1,
+		LastTrack:  2,
+		LeadoutLBA: 300,
+		Tracks: []cd.TOCTrack{
+			{Number: 1, StartLBA: 0, EndLBA: 150, IsAudio: true},
+			{Number: 2, StartLBA: 150, EndLBA: 300, IsAudio: true},
+		},
+	})
+	mbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer mbSrv.Close()
+	meta := cd.NewMetadataClientWithURLs(filepath.Join(dir, "cd_cache"), mbSrv.URL, mbSrv.URL, mbSrv.Client())
+	cdSvc := cd.NewService(store, libSvc, pm, config.Config{
+		DataDir:         dir,
+		FFmpegPath:      "ffmpeg",
+		CDDevice:        "auto",
+		CDImportFormat:  "opus",
+		CDImportBitrate: 160,
+		CDImportTag:     "CD-Import",
+	}, drive, meta)
+	defer cdSvc.Close()
+
+	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, "noop")
+	srv.SetCDService(cdSvc)
+	handler := srv.Handler()
+
+	tok := loginUser(t, handler, "alice", "")
+
+	// 1. GET /api/cd/state
+	req := httptest.NewRequest(http.MethodGet, "/api/cd/state", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/cd/state status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var st cd.CDState
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode cd state: %v", err)
+	}
+	if !st.DriveAvailable || !st.DiscPresent || len(st.Tracks) != 2 {
+		t.Fatalf("unexpected cd state: %+v", st)
+	}
+
+	// 2. PUT & GET /api/cd/settings
+	putReq := httptest.NewRequest(http.MethodPut, "/api/cd/settings", bytes.NewBufferString(`{"format":"m4a","bitrate_kbps":192,"tag":"Album-Rip","device":"auto"}`))
+	putReq.Header.Set("Authorization", "Bearer "+tok)
+	putRec := httptest.NewRecorder()
+	handler.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/cd/settings status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+	var setResp cd.ImportSettings
+	_ = json.Unmarshal(putRec.Body.Bytes(), &setResp)
+	if setResp.Format != "m4a" || setResp.BitrateKbps != 192 || setResp.Tag != "Album-Rip" {
+		t.Fatalf("unexpected cd settings: %+v", setResp)
+	}
+
+	// 3. POST /api/cd/play
+	playReq := httptest.NewRequest(http.MethodPost, "/api/cd/play", bytes.NewBufferString(`{"track_number":2}`))
+	playReq.Header.Set("Authorization", "Bearer "+tok)
+	playRec := httptest.NewRecorder()
+	handler.ServeHTTP(playRec, playReq)
+	if playRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/cd/play status=%d body=%s", playRec.Code, playRec.Body.String())
+	}
+	var pSt player.State
+	_ = json.Unmarshal(playRec.Body.Bytes(), &pSt)
+	if pSt.Status != player.StatusPlaying || pSt.CurrentTrack == nil || pSt.CurrentTrack.TrackNumber != 2 {
+		t.Fatalf("unexpected player state after CD play: %+v", pSt)
+	}
+
+	// 4. POST /api/cd/eject
+	ejectReq := httptest.NewRequest(http.MethodPost, "/api/cd/eject", nil)
+	ejectReq.Header.Set("Authorization", "Bearer "+tok)
+	ejectRec := httptest.NewRecorder()
+	handler.ServeHTTP(ejectRec, ejectReq)
+	if ejectRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/cd/eject status=%d body=%s", ejectRec.Code, ejectRec.Body.String())
+	}
+	var ejectedSt cd.CDState
+	_ = json.Unmarshal(ejectRec.Body.Bytes(), &ejectedSt)
+	if ejectedSt.DiscPresent {
+		t.Fatal("expected DiscPresent=false after eject")
 	}
 }
