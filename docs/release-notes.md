@@ -1,5 +1,21 @@
 # Release Notes
 
+## v0.4.0
+
+### Highlights
+- **Audio CD Playback & Library Import (PR #7)**:
+  - Pure-Go (`CGO_ENABLED=0`) Linux `ioctl` and Windows `DeviceIoControl` optical drive support with automatic disc detection, MusicBrainz DiscID lookup, Cover Art Archive cover caching, and direct `CDDAStreamer` playback.
+  - Streaming `ffmpeg`-based compressed CD import (default Opus 160 kbps VBR; configurable Opus/Ogg Vorbis/MP3/AAC), RFC 7845 `METADATA_BLOCK_PICTURE` cover embedding for Opus/Ogg, `.opus`/`.m4a` playback support, and FTS5-indexed import comment tag (`CD-Import` default).
+  - Added `/api/cd/*` REST endpoints, live `cd_state` WebSocket updates, CLI/env defaults (`--cd-device`, `--ffmpeg-path`, `--cd-import-format`, `--cd-import-bitrate`, `--cd-import-tag`), dynamic **CD** tab in the Flutter client, and persisted **CD Import Settings** in Settings.
+- **Track Lyrics with Synced Playback View (PR #8)**:
+  - Backend `track_lyrics` SQLite table (`ON DELETE CASCADE`), pure-Go `lrclib.net` fetcher (`/api/get` + `/api/search` duration-matched fallback + embedded `dhowden/tag` fallback) with non-blocking background worker on upload/CD import, `GET /api/tracks/{sha256}/lyrics` (`?refresh=1`), and `--lyrics-enabled` / `--lyrics-api-url` config flags.
+  - Client LRC parser (`LrcParser`), backend/sidecar `.lrc`/direct `lrclib.net` lookup, and Cover Art ↔ Lyrics toggle on the Now Playing screen with highlighted auto-scrolling synced lyrics, manual scroll pause + `"Sync"` chip, tap-to-seek, and 150ms remote position interpolation.
+- **Playlist Playback Improvements (PR #8)**:
+  - Keep `MiniPlayerBar` visible when opening Starred and custom playlists.
+  - Added `start_index` support to `POST /api/playlists/{id}/play` and replaced numeric track indices in playlists with `"Play from here"` play buttons so playback can start from any track.
+
+---
+
 ## v0.3.1
 
 ### Fixes & Improvements
