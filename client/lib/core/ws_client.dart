@@ -16,10 +16,12 @@ class WsClient {
   bool _disposed = false;
 
   final _stateController = StreamController<PlayerState>.broadcast();
+  final _cdStateController = StreamController<CdState>.broadcast();
   final _libraryUpdates = StreamController<String>.broadcast();
   final _connectedController = StreamController<bool>.broadcast();
 
   Stream<PlayerState> get playerStateStream => _stateController.stream;
+  Stream<CdState> get cdStateStream => _cdStateController.stream;
   Stream<String> get libraryUpdatedStream => _libraryUpdates.stream;
   Stream<bool> get connectedStream => _connectedController.stream;
 
@@ -66,6 +68,8 @@ class WsClient {
           final data = map['data'] as Map<String, dynamic>?;
           if (type == 'player_state' && data != null) {
             _stateController.add(PlayerState.fromJson(data));
+          } else if (type == 'cd_state' && data != null) {
+            _cdStateController.add(CdState.fromJson(data));
           } else if (type == 'library_updated' && data != null) {
             final sha = data['sha256'] as String? ?? '';
             if (sha.isNotEmpty) _libraryUpdates.add(sha);
@@ -109,6 +113,7 @@ class WsClient {
     _disposed = true;
     disconnect();
     _stateController.close();
+    _cdStateController.close();
     _libraryUpdates.close();
     _connectedController.close();
   }

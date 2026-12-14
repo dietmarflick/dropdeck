@@ -51,9 +51,14 @@ class DropDeckController extends ChangeNotifier {
   List<Track> remoteStarredTracks = const [];
   final Map<String, String> _localShaCache = {};
 
+  // Audio CD state (updated reactively via WebSocket)
+  CdState cdState = const CdState();
+  CdImportSettings? cdSettings;
+
   StreamSubscription? _stateSub;
   StreamSubscription? _wsConnSub;
   StreamSubscription? _libSub;
+  StreamSubscription? _cdSub;
 
   DropDeckController({LocalPlaybackEngine? localEngine}) {
     backgroundSync = BackgroundSyncService(ApiSyncBackendClient(api));
@@ -67,11 +72,19 @@ class DropDeckController extends ChangeNotifier {
       _onRemotePlayerStateUpdated(st);
       notifyListeners();
     });
+    _cdSub = ws.cdStateStream.listen((st) {
+      cdState = st;
+      notifyListeners();
+    });
     _wsConnSub = ws.connectedStream.listen((c) {
       connected = c;
       _updateBackgroundSync();
       if (c) {
         unawaited(refreshStarredTracks());
+        unawaited(refreshCdState());
+        unawaited(loadCdSettings());
+      } else {
+        cdState = const CdState();
       }
       notifyListeners();
     });
@@ -86,6 +99,7 @@ class DropDeckController extends ChangeNotifier {
       activePlayerTarget == PlaybackTarget.local ? localPlayer.state : remotePlayerState;
 
   bool get isLocalActive => activePlayerTarget == PlaybackTarget.local;
+  bool get showCdTab => connected && cdState.driveAvailable && cdState.discPresent;
 
   Future<void> init() async {
     settings = await settingsService.load();
@@ -119,6 +133,8 @@ class DropDeckController extends ChangeNotifier {
         }
         _updateBackgroundSync();
         unawaited(refreshStarredTracks());
+        unawaited(refreshCdState());
+        unawaited(loadCdSettings());
         notifyListeners();
         return;
       } on ApiException catch (e) {
@@ -158,6 +174,8 @@ class DropDeckController extends ChangeNotifier {
       unawaited(api.setMode(gapless: gapless).catchError((_) => remotePlayerState));
       _updateBackgroundSync();
       unawaited(refreshStarredTracks());
+      unawaited(refreshCdState());
+      unawaited(loadCdSettings());
       notifyListeners();
       return true;
     } catch (e) {
@@ -435,9 +453,86 @@ class DropDeckController extends ChangeNotifier {
         await localPlayer.playTrack(lt);
       }
     } else {
-      remotePlayerState = await api.playTrack(q[index].sha256);
+      final item = q[index];
+      if (item.isCdTrack) {
+        remotePlayerState = await api.playCdTrack(item.trackNumber);
+      } else {
+        remotePlayerState = await api.playTrack(item.sha256);
+      }
       notifyListeners();
     }
+  }
+
+  // --- Audio CD Controls ---
+
+  Future<void> refreshCdState() async {
+    if (!connected) return;
+    try {
+      cdState = await api.getCdState();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> loadCdSettings() async {
+    if (!connected) return;
+    try {
+      cdSettings = await api.getCdSettings();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<CdImportSettings> saveCdSettings(CdImportSettings next) async {
+    final saved = await api.updateCdSettings(next);
+    cdSettings = saved;
+    notifyListeners();
+    return saved;
+  }
+
+  Future<void> playCdTrack(int trackNumber) async {
+    if (!connected) {
+      throw StateError('Not connected to DropDeck server.');
+    }
+    if (localPlayer.state.isPlaying) {
+      await localPlayer.pause();
+    }
+    _clearRemoteContextQueue();
+    activePlayerTarget = PlaybackTarget.remote;
+    remotePlayerState = await api.playCdTrack(trackNumber);
+    notifyListeners();
+  }
+
+  Future<void> refreshCdLookup({String? releaseId}) async {
+    cdState = await api.refreshCdLookup(releaseId: releaseId);
+    notifyListeners();
+  }
+
+  Future<void> importCdTracks({
+    List<int>? trackNumbers,
+    String? artist,
+    String? album,
+    String? year,
+    String? tag,
+    String? releaseId,
+  }) async {
+    cdState = await api.importCdTracks(
+      trackNumbers: trackNumbers,
+      artist: artist,
+      album: album,
+      year: year,
+      tag: tag,
+      releaseId: releaseId,
+    );
+    notifyListeners();
+  }
+
+  Future<void> cancelCdImport() async {
+    cdState = await api.cancelCdImport();
+    notifyListeners();
+  }
+
+  Future<void> ejectCd() async {
+    await api.ejectCd();
+    await refreshCdState();
   }
 
   void _clearRemoteContextQueue() {
@@ -642,6 +737,7 @@ class DropDeckController extends ChangeNotifier {
     _stateSub?.cancel();
     _wsConnSub?.cancel();
     _libSub?.cancel();
+    _cdSub?.cancel();
     ws.dispose();
     super.dispose();
   }

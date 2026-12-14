@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/dropdeck/backend/internal/auth"
+	"github.com/dropdeck/backend/internal/cd"
 	"github.com/dropdeck/backend/internal/config"
 	"github.com/dropdeck/backend/internal/db"
 	"github.com/dropdeck/backend/internal/discovery"
@@ -39,6 +41,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("init library: %v", err)
 	}
+	libSvc.SetFFmpegPath(cfg.FFmpegPath)
+	player.SetFFmpegPath(cfg.FFmpegPath)
 	plSvc := playlist.NewService(store, cfg.UsersDir())
 	if err := plSvc.SyncAllFromDisk(context.Background()); err != nil {
 		log.Printf("warning: failed to sync playlists from disk: %v", err)
@@ -93,9 +97,15 @@ func main() {
 	}
 
 	pm := player.NewManager(audioBackend, func(t db.Track) string {
+		if strings.HasPrefix(t.SHA256, "cd:") {
+			return "cdda://" + strings.TrimPrefix(t.SHA256, "cd:")
+		}
 		return libSvc.TrackFilePath(t.SHA256, t.Ext)
 	})
 	pm.SetOnTrackStarted(func(t db.Track) {
+		if strings.HasPrefix(t.SHA256, "cd:") {
+			return
+		}
 		if err := store.MarkTrackPlayed(context.Background(), t.SHA256); err != nil {
 			log.Printf("warning: mark track played %s: %v", t.SHA256, err)
 		}
@@ -104,6 +114,25 @@ func main() {
 
 	hub := ws.NewHub(pm)
 	defer hub.Close()
+
+	cdSvc := cd.NewService(store, libSvc, pm, cfg, nil, nil)
+	defer cdSvc.Close()
+	player.SetCDStreamOpener(cdSvc.OpenTrackStream)
+	cdSvc.SetOnTrackImported(hub.BroadcastLibraryUpdated)
+	hub.SetCDStateProvider(
+		func() any { return cdSvc.State() },
+		func() (<-chan any, func()) {
+			src, unsub := cdSvc.Subscribe()
+			out := make(chan any, 16)
+			go func() {
+				defer close(out)
+				for st := range src {
+					out <- st
+				}
+			}()
+			return out, unsub
+		},
+	)
 
 	disco, err := discovery.Start(cfg.DiscoveryPort, cfg.Addr, audioMode)
 	if err != nil {
@@ -114,6 +143,7 @@ func main() {
 	}
 
 	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, audioMode)
+	srv.SetCDService(cdSvc)
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

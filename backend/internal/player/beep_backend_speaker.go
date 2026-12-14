@@ -5,7 +5,6 @@ package player
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -106,14 +105,8 @@ func NewBeepBackend(sampleRate int, _, _ string) (*BeepBackend, error) {
 func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int64, error) {
 	b.Stop()
 
-	f, err := os.Open(filePath)
+	streamer, format, f, err := openAudioStream(filePath)
 	if err != nil {
-		return 0, fmt.Errorf("open audio file: %w", err)
-	}
-
-	streamer, format, err := decodeAudio(f, filepath.Ext(filePath))
-	if err != nil {
-		f.Close()
 		return 0, err
 	}
 
@@ -154,14 +147,8 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 }
 
 func (b *BeepBackend) PrepareNext(filePath string, onAdvanced func(int64)) error {
-	f, err := os.Open(filePath)
+	streamer, format, f, err := openAudioStream(filePath)
 	if err != nil {
-		return fmt.Errorf("open next audio file: %w", err)
-	}
-
-	streamer, format, err := decodeAudio(f, filepath.Ext(filePath))
-	if err != nil {
-		f.Close()
 		return err
 	}
 

@@ -36,6 +36,7 @@ class CoverArtWidget extends StatefulWidget {
   final String? localFilePath;
   final ApiClient? api;
   final String? remoteSha256;
+  final String? networkUrl;
   final double size;
   final double borderRadius;
   final IconData fallbackIcon;
@@ -48,7 +49,8 @@ class CoverArtWidget extends StatefulWidget {
     this.fallbackIcon = Icons.music_note,
   })  : localFilePath = filePath,
         api = null,
-        remoteSha256 = null;
+        remoteSha256 = null,
+        networkUrl = null;
 
   const CoverArtWidget.remote({
     super.key,
@@ -58,7 +60,19 @@ class CoverArtWidget extends StatefulWidget {
     this.borderRadius = 8,
     this.fallbackIcon = Icons.music_note,
   })  : localFilePath = null,
-        remoteSha256 = sha256;
+        remoteSha256 = sha256,
+        networkUrl = null;
+
+  const CoverArtWidget.networkUrl({
+    super.key,
+    required ApiClient this.api,
+    required String url,
+    this.size = 44,
+    this.borderRadius = 8,
+    this.fallbackIcon = Icons.album,
+  })  : localFilePath = null,
+        remoteSha256 = null,
+        networkUrl = url;
 
   @override
   State<CoverArtWidget> createState() => _CoverArtWidgetState();
@@ -122,10 +136,30 @@ class _CoverArtWidgetState extends State<CoverArtWidget> {
         child = _placeholder(context);
       }
     } else if (widget.api != null &&
+        widget.networkUrl != null &&
+        widget.networkUrl!.isNotEmpty) {
+      child = Image.network(
+        widget.networkUrl!,
+        headers: widget.api!.authHeaders,
+        width: widget.size,
+        height: widget.size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _placeholder(context),
+      );
+    } else if (widget.api != null &&
         widget.remoteSha256 != null &&
         widget.remoteSha256!.isNotEmpty) {
+      final sha = widget.remoteSha256!;
+      var resolvedUrl = widget.api!.coverUrl(sha);
+      if (sha.startsWith('cd:')) {
+        final rest = sha.substring(3);
+        final sep = rest.indexOf(':');
+        if (sep > 0) {
+          resolvedUrl = widget.api!.cdCoverUrl(rest.substring(0, sep));
+        }
+      }
       child = Image.network(
-        widget.api!.coverUrl(widget.remoteSha256!),
+        resolvedUrl,
         headers: widget.api!.authHeaders,
         width: widget.size,
         height: widget.size,

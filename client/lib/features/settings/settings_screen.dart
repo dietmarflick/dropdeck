@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
 import '../../core/discovery_service.dart';
+import '../../core/models.dart';
 
 class SettingsScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -17,6 +18,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _userCtrl;
   late final TextEditingController _passCtrl;
   final DiscoveryService _discovery = DiscoveryService();
+  late final TextEditingController _tagCtrl;
+  late final TextEditingController _deviceCtrl;
+  String _cdFormat = 'opus';
+  int _cdBitrate = 160;
+  bool _cdDirty = false;
+  bool _savingCd = false;
   bool _saving = false;
   bool _dirty = false;
   bool _scanningLan = false;
@@ -28,8 +35,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _urlCtrl = TextEditingController(text: widget.controller.settings.baseUrl);
     _userCtrl = TextEditingController(text: widget.controller.settings.username);
     _passCtrl = TextEditingController(text: widget.controller.settings.password);
+    final cdSet = widget.controller.cdSettings ?? const CdImportSettings();
+    _cdFormat = cdSet.format;
+    _cdBitrate = cdSet.bitrateKbps;
+    _tagCtrl = TextEditingController(text: cdSet.tag);
+    _deviceCtrl = TextEditingController(text: cdSet.device);
     if (!widget.controller.connected) {
       _scanLan();
+    } else if (widget.controller.cdSettings == null) {
+      widget.controller.loadCdSettings();
     }
   }
 
@@ -55,6 +69,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (_userCtrl.text != s.username) _userCtrl.text = s.username;
       if (_passCtrl.text != s.password) _passCtrl.text = s.password;
     }
+    if (!_cdDirty && widget.controller.cdSettings != null) {
+      final cdSet = widget.controller.cdSettings!;
+      _cdFormat = cdSet.format;
+      _cdBitrate = cdSet.bitrateKbps;
+      if (_tagCtrl.text != cdSet.tag) _tagCtrl.text = cdSet.tag;
+      if (_deviceCtrl.text != cdSet.device) _deviceCtrl.text = cdSet.device;
+    }
   }
 
   @override
@@ -62,7 +83,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _urlCtrl.dispose();
     _userCtrl.dispose();
     _passCtrl.dispose();
+    _tagCtrl.dispose();
+    _deviceCtrl.dispose();
     super.dispose();
+  }
+
+  List<int> _bitratesForFormat(String fmt) {
+    switch (fmt) {
+      case 'opus':
+        return const [96, 128, 160, 192, 256];
+      case 'mp3':
+        return const [128, 192, 256, 320];
+      default:
+        return const [128, 160, 192, 256];
+    }
+  }
+
+  Future<void> _saveCdSettings() async {
+    setState(() => _savingCd = true);
+    try {
+      await widget.controller.saveCdSettings(
+        CdImportSettings(
+          format: _cdFormat,
+          bitrateKbps: _cdBitrate,
+          tag: _tagCtrl.text.trim(),
+          device: _deviceCtrl.text.trim().isEmpty ? 'auto' : _deviceCtrl.text.trim(),
+        ),
+      );
+      if (!mounted) return;
+      setState(() => _cdDirty = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('CD import settings saved')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to save CD settings: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _savingCd = false);
+    }
   }
 
   Future<void> _connect() async {
@@ -199,6 +259,106 @@ class _SettingsScreenState extends State<SettingsScreen> {
               : const Icon(Icons.link),
           label: const Text('Save & Connect'),
         ),
+        if (c.connected) ...[
+          const SizedBox(height: 28),
+          const Divider(),
+          const SizedBox(height: 16),
+          Text('CD Import Settings', style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              dense: true,
+              leading: Icon(
+                (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                    ? Icons.check_circle
+                    : Icons.warning_amber,
+                color: (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                    ? Colors.greenAccent
+                    : Colors.amberAccent,
+              ),
+              title: Text(
+                (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                    ? 'ffmpeg detected on server'
+                    : 'ffmpeg not found on server',
+              ),
+              subtitle: const Text('Required for converting Audio CD tracks during import'),
+            ),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            value: _cdFormat,
+            decoration: const InputDecoration(
+              labelText: 'Import Format',
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              DropdownMenuItem(value: 'opus', child: Text('Opus — Best quality/size (Recommended)')),
+              DropdownMenuItem(value: 'ogg', child: Text('Ogg Vorbis')),
+              DropdownMenuItem(value: 'mp3', child: Text('MP3')),
+              DropdownMenuItem(value: 'm4a', child: Text('AAC (M4A)')),
+            ],
+            onChanged: (val) {
+              if (val == null) return;
+              final allowed = _bitratesForFormat(val);
+              setState(() {
+                _cdFormat = val;
+                if (!allowed.contains(_cdBitrate)) {
+                  _cdBitrate = val == 'opus' ? 160 : 192;
+                }
+                _cdDirty = true;
+              });
+            },
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<int>(
+            value: _bitratesForFormat(_cdFormat).contains(_cdBitrate)
+                ? _cdBitrate
+                : _bitratesForFormat(_cdFormat).first,
+            decoration: const InputDecoration(
+              labelText: 'Audio Quality (Bitrate)',
+              border: OutlineInputBorder(),
+            ),
+            items: _bitratesForFormat(_cdFormat)
+                .map((b) => DropdownMenuItem(value: b, child: Text('$b kbps')))
+                .toList(),
+            onChanged: (val) {
+              if (val == null) return;
+              setState(() {
+                _cdBitrate = val;
+                _cdDirty = true;
+              });
+            },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _tagCtrl,
+            onChanged: (_) => _cdDirty = true,
+            decoration: const InputDecoration(
+              labelText: 'Default Metadata Tag',
+              helperText: 'Written to imported audio files so you can find them in search',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _deviceCtrl,
+            onChanged: (_) => _cdDirty = true,
+            decoration: const InputDecoration(
+              labelText: 'CD Drive Path',
+              hintText: 'auto',
+              helperText: 'Use "auto" or a specific device (e.g., /dev/sr0 or D:)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _savingCd ? null : _saveCdSettings,
+            icon: _savingCd
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.save),
+            label: const Text('Save CD Settings'),
+          ),
+        ],
       ],
     );
   }

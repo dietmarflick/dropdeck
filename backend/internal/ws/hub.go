@@ -20,8 +20,9 @@ type Envelope struct {
 type Hub struct {
 	player player.Player
 
-	mu      sync.Mutex
-	clients map[*client]struct{}
+	mu         sync.Mutex
+	clients    map[*client]struct{}
+	cdSnapshot func() any
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -72,6 +73,31 @@ func (h *Hub) BroadcastLibraryUpdated(sha256 string) {
 	})
 }
 
+func (h *Hub) SetCDStateProvider(snapshot func() any, subscribe func() (<-chan any, func())) {
+	h.mu.Lock()
+	h.cdSnapshot = snapshot
+	h.mu.Unlock()
+
+	if subscribe == nil {
+		return
+	}
+	go func() {
+		sub, unsub := subscribe()
+		defer unsub()
+		for {
+			select {
+			case <-h.stopCh:
+				return
+			case st, ok := <-sub:
+				if !ok {
+					return
+				}
+				h.broadcast(Envelope{Type: "cd_state", Data: st})
+			}
+		}
+	}()
+}
+
 func (h *Hub) BroadcastError(msg string) {
 	h.broadcast(Envelope{
 		Type: "error",
@@ -107,6 +133,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Queue initial snapshot before registering client so it can never block on a full channel.
 	c.send <- Envelope{Type: "player_state", Data: h.player.State()}
+	h.mu.Lock()
+	cdSnap := h.cdSnapshot
+	h.mu.Unlock()
+	if cdSnap != nil {
+		c.send <- Envelope{Type: "cd_state", Data: cdSnap()}
+	}
 
 	h.mu.Lock()
 	h.clients[c] = struct{}{}

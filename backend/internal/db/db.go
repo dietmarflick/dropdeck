@@ -35,6 +35,7 @@ type Track struct {
 	Artist           string     `json:"artist"`
 	Album            string     `json:"album"`
 	AlbumArtist      string     `json:"album_artist"`
+	Comment          string     `json:"comment"`
 	TrackNumber      int        `json:"track_number"`
 	DurationMs       int64      `json:"duration_ms"`
 	FileSize         int64      `json:"file_size"`
@@ -121,6 +122,7 @@ CREATE TABLE IF NOT EXISTS tracks (
 	artist            TEXT NOT NULL,
 	album             TEXT NOT NULL,
 	album_artist      TEXT NOT NULL DEFAULT '',
+	comment           TEXT NOT NULL DEFAULT '',
 	track_number      INTEGER NOT NULL DEFAULT 0,
 	duration_ms       INTEGER NOT NULL DEFAULT 0,
 	file_size         INTEGER NOT NULL DEFAULT 0,
@@ -142,25 +144,26 @@ CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
 	artist,
 	album,
 	original_filename,
+	comment,
 	content='tracks',
 	content_rowid='rowid'
 );
 
 CREATE TRIGGER IF NOT EXISTS tracks_ai AFTER INSERT ON tracks BEGIN
-	INSERT INTO tracks_fts(rowid, sha256, title, artist, album, original_filename)
-	VALUES (new.rowid, new.sha256, new.title, new.artist, new.album, new.original_filename);
+	INSERT INTO tracks_fts(rowid, sha256, title, artist, album, original_filename, comment)
+	VALUES (new.rowid, new.sha256, new.title, new.artist, new.album, new.original_filename, new.comment);
 END;
 
 CREATE TRIGGER IF NOT EXISTS tracks_ad AFTER DELETE ON tracks BEGIN
-	INSERT INTO tracks_fts(tracks_fts, rowid, sha256, title, artist, album, original_filename)
-	VALUES ('delete', old.rowid, old.sha256, old.title, old.artist, old.album, old.original_filename);
+	INSERT INTO tracks_fts(tracks_fts, rowid, sha256, title, artist, album, original_filename, comment)
+	VALUES ('delete', old.rowid, old.sha256, old.title, old.artist, old.album, old.original_filename, old.comment);
 END;
 
 CREATE TRIGGER IF NOT EXISTS tracks_au AFTER UPDATE ON tracks BEGIN
-	INSERT INTO tracks_fts(tracks_fts, rowid, sha256, title, artist, album, original_filename)
-	VALUES ('delete', old.rowid, old.sha256, old.title, old.artist, old.album, old.original_filename);
-	INSERT INTO tracks_fts(rowid, sha256, title, artist, album, original_filename)
-	VALUES (new.rowid, new.sha256, new.title, new.artist, new.album, new.original_filename);
+	INSERT INTO tracks_fts(tracks_fts, rowid, sha256, title, artist, album, original_filename, comment)
+	VALUES ('delete', old.rowid, old.sha256, old.title, old.artist, old.album, old.original_filename, old.comment);
+	INSERT INTO tracks_fts(rowid, sha256, title, artist, album, original_filename, comment)
+	VALUES (new.rowid, new.sha256, new.title, new.artist, new.album, new.original_filename, new.comment);
 END;
 
 CREATE TABLE IF NOT EXISTS playlists (
@@ -184,6 +187,12 @@ CREATE TABLE IF NOT EXISTS user_stars (
 	PRIMARY KEY (username, track_sha256)
 );
 
+CREATE TABLE IF NOT EXISTS app_settings (
+	key        TEXT PRIMARY KEY,
+	value      TEXT NOT NULL,
+	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
 CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_by ON tracks(uploaded_by);
@@ -197,7 +206,63 @@ CREATE INDEX IF NOT EXISTS idx_user_stars_username ON user_stars(username);
 	if err := s.ensureColumn("tracks", "last_played_at", "DATETIME"); err != nil {
 		return err
 	}
-	return s.ensureColumn("tracks", "album_artist", "TEXT NOT NULL DEFAULT ''")
+	if err := s.ensureColumn("tracks", "album_artist", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("tracks", "comment", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	return s.ensureTracksFTSComment()
+}
+
+func (s *Store) ensureTracksFTSComment() error {
+	var sqlDef string
+	err := s.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='tracks_fts'`).Scan(&sqlDef)
+	if err != nil {
+		return err
+	}
+	if strings.Contains(strings.ToLower(sqlDef), "comment") {
+		return nil
+	}
+
+	const rebuildSQL = `
+DROP TRIGGER IF EXISTS tracks_ai;
+DROP TRIGGER IF EXISTS tracks_ad;
+DROP TRIGGER IF EXISTS tracks_au;
+DROP TABLE IF EXISTS tracks_fts;
+
+CREATE VIRTUAL TABLE tracks_fts USING fts5(
+	sha256 UNINDEXED,
+	title,
+	artist,
+	album,
+	original_filename,
+	comment,
+	content='tracks',
+	content_rowid='rowid'
+);
+
+CREATE TRIGGER tracks_ai AFTER INSERT ON tracks BEGIN
+	INSERT INTO tracks_fts(rowid, sha256, title, artist, album, original_filename, comment)
+	VALUES (new.rowid, new.sha256, new.title, new.artist, new.album, new.original_filename, new.comment);
+END;
+
+CREATE TRIGGER tracks_ad AFTER DELETE ON tracks BEGIN
+	INSERT INTO tracks_fts(tracks_fts, rowid, sha256, title, artist, album, original_filename, comment)
+	VALUES ('delete', old.rowid, old.sha256, old.title, old.artist, old.album, old.original_filename, old.comment);
+END;
+
+CREATE TRIGGER tracks_au AFTER UPDATE ON tracks BEGIN
+	INSERT INTO tracks_fts(tracks_fts, rowid, sha256, title, artist, album, original_filename, comment)
+	VALUES ('delete', old.rowid, old.sha256, old.title, old.artist, old.album, old.original_filename, old.comment);
+	INSERT INTO tracks_fts(rowid, sha256, title, artist, album, original_filename, comment)
+	VALUES (new.rowid, new.sha256, new.title, new.artist, new.album, new.original_filename, new.comment);
+END;
+
+INSERT INTO tracks_fts(tracks_fts) VALUES('rebuild');
+`
+	_, err = s.db.Exec(rebuildSQL)
+	return err
 }
 
 func (s *Store) ensureColumn(table, column, colDef string) error {
@@ -305,10 +370,10 @@ func (s *Store) DeleteSessionsForUser(ctx context.Context, username string) erro
 func (s *Store) GetTrack(ctx context.Context, sha256 string) (Track, error) {
 	var t Track
 	err := s.db.QueryRowContext(ctx, `
-		SELECT sha256, ext, original_filename, title, artist, album, album_artist, track_number, duration_ms, file_size, uploaded_by, uploaded_at
+		SELECT sha256, ext, original_filename, title, artist, album, album_artist, comment, track_number, duration_ms, file_size, uploaded_by, uploaded_at
 		FROM tracks WHERE sha256 = ?`, sha256,
 	).Scan(
-		&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist,
+		&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist, &t.Comment,
 		&t.TrackNumber, &t.DurationMs, &t.FileSize, &t.UploadedBy, &t.UploadedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -333,9 +398,9 @@ func (s *Store) InsertTrack(ctx context.Context, t Track) (Track, error) {
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO tracks(sha256, ext, original_filename, title, artist, album, album_artist, track_number, duration_ms, file_size, uploaded_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.SHA256, t.Ext, t.OriginalFilename, t.Title, t.Artist, t.Album, t.AlbumArtist,
+		INSERT INTO tracks(sha256, ext, original_filename, title, artist, album, album_artist, comment, track_number, duration_ms, file_size, uploaded_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.SHA256, t.Ext, t.OriginalFilename, t.Title, t.Artist, t.Album, t.AlbumArtist, t.Comment,
 		t.TrackNumber, t.DurationMs, t.FileSize, t.UploadedBy,
 	)
 	if err != nil {
@@ -429,7 +494,7 @@ func (s *Store) ListTracks(ctx context.Context, f TrackFilter) ([]Track, error) 
 		args = append(args, f.Album)
 	}
 
-	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
+	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.comment, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -450,7 +515,7 @@ func (s *Store) queryTracks(ctx context.Context, query string, args ...any) ([]T
 	for rows.Next() {
 		var t Track
 		if err := rows.Scan(
-			&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist,
+			&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist, &t.Comment,
 			&t.TrackNumber, &t.DurationMs, &t.FileSize, &t.UploadedBy, &t.UploadedAt,
 		); err != nil {
 			return nil, err
@@ -495,7 +560,7 @@ func (s *Store) ListArtists(ctx context.Context) ([]ArtistSummary, error) {
 
 func (s *Store) ListAlbums(ctx context.Context, artistFilter string) ([]AlbumSummary, error) {
 	query := `
-		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist,
+		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.comment,
 		       t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at
 		FROM tracks t`
 	var args []any
@@ -623,7 +688,7 @@ func (s *Store) Search(ctx context.Context, username, q, artist, album, uploaded
 		args = append(args, uploadedBy)
 	}
 
-	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
+	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.comment, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
 	if joinFTS {
 		query += ` JOIN tracks_fts ON tracks_fts.rowid = t.rowid`
 	}
@@ -828,11 +893,36 @@ func (s *Store) SetTrackStar(ctx context.Context, username, sha256 string, starr
 // ListStarredTracks returns all tracks starred by username, most recently starred first.
 func (s *Store) ListStarredTracks(ctx context.Context, username string) ([]Track, error) {
 	query := `
-		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist,
+		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.comment,
 		       t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at
 		FROM tracks t
 		JOIN user_stars us ON us.track_sha256 = t.sha256
 		WHERE us.username = ?
 		ORDER BY us.starred_at DESC, t.title COLLATE NOCASE ASC`
 	return s.queryTracks(ctx, query, username)
+}
+
+// GetSetting retrieves a persisted application setting by key.
+func (s *Store) GetSetting(ctx context.Context, key string) (string, bool, error) {
+	var val string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+// SetSetting persists an application setting key/value pair.
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO app_settings(key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(key) DO UPDATE SET
+			value = excluded.value,
+			updated_at = CURRENT_TIMESTAMP`,
+		key, value,
+	)
+	return err
 }
