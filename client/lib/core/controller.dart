@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 
 import 'api_client.dart';
 import 'background_sync_service.dart';
 import 'local_library_service.dart';
 import 'local_player_service.dart';
+import 'lyrics_parser.dart';
 import 'models.dart';
 import 'settings_service.dart';
 import 'ws_client.dart';
@@ -50,6 +55,8 @@ class DropDeckController extends ChangeNotifier {
   Set<String> starredLocalPaths = {};
   List<Track> remoteStarredTracks = const [];
   final Map<String, String> _localShaCache = {};
+  final LinkedHashMap<String, TrackLyrics> _lyricsCache = LinkedHashMap();
+  final Future<TrackLyrics> Function(Track track, {bool refresh})? _lyricsFetcher;
 
   // Audio CD state (updated reactively via WebSocket)
   CdState cdState = const CdState();
@@ -60,7 +67,10 @@ class DropDeckController extends ChangeNotifier {
   StreamSubscription? _libSub;
   StreamSubscription? _cdSub;
 
-  DropDeckController({LocalPlaybackEngine? localEngine}) {
+  DropDeckController({
+    LocalPlaybackEngine? localEngine,
+    Future<TrackLyrics> Function(Track track, {bool refresh})? lyricsFetcher,
+  }) : _lyricsFetcher = lyricsFetcher {
     backgroundSync = BackgroundSyncService(ApiSyncBackendClient(api));
     localPlayer = LocalPlayerService(engine: localEngine);
 
@@ -338,14 +348,167 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> playRemotePlaylist(String playlistId, {bool replaceQueue = true}) async {
+  Future<void> playRemotePlaylist(String playlistId, {bool replaceQueue = true, int startIndex = 0}) async {
     if (localPlayer.state.isPlaying) {
       await localPlayer.pause();
     }
     _clearRemoteContextQueue();
     activePlayerTarget = PlaybackTarget.remote;
-    remotePlayerState = await api.playPlaylist(playlistId, replaceQueue: replaceQueue);
+    remotePlayerState = await api.playPlaylist(
+      playlistId,
+      replaceQueue: replaceQueue,
+      startIndex: startIndex,
+    );
     notifyListeners();
+  }
+
+  /// Fetches lyrics for [track] from the backend API (for remote/synced tracks),
+  /// a sidecar `.lrc` file (for local tracks), or lrclib.net directly.
+  Future<TrackLyrics> fetchLyricsForTrack(Track track, {bool refresh = false}) async {
+    final cacheKey = track.sha256;
+    if (!refresh && _lyricsCache.containsKey(cacheKey)) {
+      final cached = _lyricsCache.remove(cacheKey)!;
+      _lyricsCache[cacheKey] = cached;
+      if (cached.status != 'error') {
+        return cached;
+      }
+    }
+
+    TrackLyrics result;
+    if (_lyricsFetcher != null) {
+      result = await _lyricsFetcher!(track, refresh: refresh);
+    } else {
+      result = await _resolveTrackLyrics(track, refresh: refresh);
+    }
+
+    _lyricsCache.remove(cacheKey);
+    _lyricsCache[cacheKey] = result;
+    while (_lyricsCache.length > 100) {
+      _lyricsCache.remove(_lyricsCache.keys.first);
+    }
+    return result;
+  }
+
+  Future<TrackLyrics> _resolveTrackLyrics(Track track, {bool refresh = false}) async {
+    if (!track.isCdTrack && _isRemoteSha(track.sha256) && connected) {
+      try {
+        return await api.getTrackLyrics(track.sha256, refresh: refresh);
+      } catch (_) {
+        return TrackLyrics(sha256: track.sha256, status: 'error');
+      }
+    }
+
+    if (!track.isCdTrack) {
+      final path = track.sha256;
+      if (connected) {
+        final remoteSha = _localShaCache[path] ?? backgroundSync.remoteTrackForPath(path)?.sha256;
+        if (remoteSha != null && remoteSha.isNotEmpty) {
+          try {
+            return await api.getTrackLyrics(remoteSha, refresh: refresh);
+          } catch (_) {}
+        }
+      }
+
+      // Check for sidecar .lrc file next to local audio file
+      try {
+        final lrcFile = File(p.setExtension(path, '.lrc'));
+        if (await lrcFile.exists()) {
+          final raw = (await lrcFile.readAsString()).trim();
+          if (raw.isNotEmpty) {
+            final isSynced = LrcParser.hasSyncedTimestamps(raw);
+            return TrackLyrics(
+              sha256: path,
+              syncedLyrics: isSynced ? raw : '',
+              plainLyrics: isSynced ? '' : raw,
+              source: 'sidecar',
+              status: 'found',
+            );
+          }
+        }
+      } catch (_) {}
+    }
+
+    return _fetchDirectFromLrcLib(track);
+  }
+
+  Future<TrackLyrics> _fetchDirectFromLrcLib(Track track) async {
+    final title = track.title.trim();
+    final artist = track.artist.trim();
+    if (title.isEmpty ||
+        artist.isEmpty ||
+        title.toLowerCase() == 'unknown track' ||
+        artist.toLowerCase() == 'unknown artist') {
+      return TrackLyrics(sha256: track.sha256, status: 'not_found');
+    }
+
+    const headers = {
+      'User-Agent': 'DropDeck/1.0 (https://github.com/dropdeck/dropdeck)',
+      'Accept': 'application/json',
+    };
+    final query = <String, String>{
+      'track_name': title,
+      'artist_name': artist,
+    };
+    final album = track.album.trim();
+    if (album.isNotEmpty && album.toLowerCase() != 'unknown album') {
+      query['album_name'] = album;
+    }
+    if (track.durationMs > 0) {
+      final sec = (track.durationMs / 1000).round();
+      if (sec >= 1 && sec <= 3600) {
+        query['duration'] = '$sec';
+      }
+    }
+
+    try {
+      final getUri = Uri.https('lrclib.net', '/api/get', query);
+      final resp = await http.get(getUri, headers: headers).timeout(const Duration(seconds: 8));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        return _lrcLibMapToLyrics(track.sha256, data);
+      }
+      if (resp.statusCode == 404) {
+        final searchUri = Uri.https('lrclib.net', '/api/search', {
+          'track_name': title,
+          'artist_name': artist,
+        });
+        final sResp = await http.get(searchUri, headers: headers).timeout(const Duration(seconds: 8));
+        if (sResp.statusCode == 200) {
+          final list = jsonDecode(sResp.body) as List<dynamic>;
+          for (final item in list) {
+            if (item is! Map<String, dynamic>) continue;
+            final candidate = _lrcLibMapToLyrics(track.sha256, item);
+            if (candidate.hasAnyLyrics || candidate.instrumental) {
+              return candidate;
+            }
+          }
+          return TrackLyrics(sha256: track.sha256, status: 'not_found');
+        }
+      }
+      return TrackLyrics(sha256: track.sha256, status: 'error');
+    } catch (_) {
+      return TrackLyrics(sha256: track.sha256, status: 'error');
+    }
+  }
+
+  static TrackLyrics _lrcLibMapToLyrics(String sha256, Map<String, dynamic> data) {
+    final synced = (data['syncedLyrics'] as String? ?? '').trim();
+    final plain = (data['plainLyrics'] as String? ?? '').trim();
+    final inst = data['instrumental'] as bool? ?? false;
+    var status = 'not_found';
+    if (synced.isNotEmpty || plain.isNotEmpty) {
+      status = 'found';
+    } else if (inst) {
+      status = 'instrumental';
+    }
+    return TrackLyrics(
+      sha256: sha256,
+      syncedLyrics: synced,
+      plainLyrics: plain,
+      instrumental: inst,
+      source: 'lrclib',
+      status: status,
+    );
   }
 
   // --- Unified Transport Controls (routed to activePlayerTarget) ---

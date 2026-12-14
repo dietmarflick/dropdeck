@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
 import '../../core/models.dart';
+import '../player/mini_player.dart';
 
 class PlaylistsScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -180,6 +181,8 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
       animation: controller,
       builder: (context, _) {
         final tracks = controller.starredPlaylistTracks;
+        final hasPlayer = controller.playerState.currentTrack != null ||
+            controller.playerState.queue.isNotEmpty;
         return Scaffold(
           appBar: AppBar(
             title: const Text('Starred'),
@@ -200,8 +203,17 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
                   itemCount: tracks.length,
                   itemBuilder: (context, index) {
                     final t = tracks[index];
+                    final current = controller.playerState.currentTrack;
+                    final isCurrent = current != null && current.sha256 == t.sha256;
                     return ListTile(
-                      leading: Text('${index + 1}'),
+                      leading: IconButton(
+                        tooltip: 'Play from here',
+                        icon: Icon(
+                          isCurrent ? Icons.play_circle_filled : Icons.play_arrow,
+                          color: isCurrent ? Theme.of(context).colorScheme.primary : null,
+                        ),
+                        onPressed: () => controller.playStarredPlaylist(startIndex: index),
+                      ),
                       title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                       subtitle: Text('${t.artist} • ${t.album}', maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: IconButton(
@@ -213,6 +225,12 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
                     );
                   },
                 ),
+          bottomNavigationBar: hasPlayer
+              ? SafeArea(
+                  top: false,
+                  child: MiniPlayerBar(controller: controller),
+                )
+              : null,
         );
       },
     );
@@ -313,53 +331,83 @@ class _PlaylistDetailPageState extends State<_PlaylistDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_detail.name),
-        actions: [
-          FilledButton.icon(
-            onPressed: _detail.tracks.isEmpty
-                ? null
-                : () => widget.controller.playRemotePlaylist(_detail.id),
-            icon: const Icon(Icons.play_arrow),
-            label: const Text('Play All'),
+    return AnimatedBuilder(
+      animation: widget.controller,
+      builder: (context, _) {
+        final current = widget.controller.playerState.currentTrack;
+        final hasPlayer = current != null || widget.controller.playerState.queue.isNotEmpty;
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(_detail.name),
+            actions: [
+              FilledButton.icon(
+                onPressed: _detail.tracks.isEmpty
+                    ? null
+                    : () => widget.controller.playRemotePlaylist(_detail.id),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Play All'),
+              ),
+              const SizedBox(width: 12),
+            ],
           ),
-          const SizedBox(width: 12),
-        ],
-      ),
-      body: _detail.tracks.isEmpty
-          ? const Center(child: Text('This playlist is empty. Add tracks from the Library tab.'))
-          : ReorderableListView.builder(
-              buildDefaultDragHandles: false,
-              itemCount: _detail.tracks.length,
-              onReorder: _reorderTracks,
-              itemBuilder: (context, index) {
-                final t = _detail.tracks[index];
-                return ListTile(
-                  key: _itemKeyForIndex(index),
-                  leading: Text('${index + 1}'),
-                  title: Text(t.title),
-                  subtitle: Text('${t.artist} • ${t.album}'),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: 'Remove from playlist',
-                        icon: const Icon(Icons.remove_circle_outline),
-                        onPressed: () => _removeTrackAt(index),
-                      ),
-                      ReorderableDragStartListener(
-                        index: index,
-                        child: const Padding(
-                          padding: EdgeInsets.all(8),
-                          child: Icon(Icons.drag_handle),
+          body: _detail.tracks.isEmpty
+              ? const Center(child: Text('This playlist is empty. Add tracks from the Library tab.'))
+              : ReorderableListView.builder(
+                  buildDefaultDragHandles: false,
+                  itemCount: _detail.tracks.length,
+                  onReorder: _reorderTracks,
+                  itemBuilder: (context, index) {
+                    final t = _detail.tracks[index];
+                    final isCurrent = !widget.controller.isLocalActive &&
+                        current != null &&
+                        current.sha256 == t.sha256;
+                    return ListTile(
+                      key: _itemKeyForIndex(index),
+                      leading: IconButton(
+                        tooltip: 'Play from here',
+                        icon: Icon(
+                          isCurrent ? Icons.play_circle_filled : Icons.play_arrow,
+                          color: isCurrent ? Theme.of(context).colorScheme.primary : null,
+                        ),
+                        onPressed: () => widget.controller.playRemotePlaylist(
+                          _detail.id,
+                          startIndex: index,
                         ),
                       ),
-                    ],
-                  ),
-                );
-              },
-            ),
+                      title: Text(t.title),
+                      subtitle: Text('${t.artist} • ${t.album}'),
+                      onTap: () => widget.controller.playRemotePlaylist(
+                        _detail.id,
+                        startIndex: index,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Remove from playlist',
+                            icon: const Icon(Icons.remove_circle_outline),
+                            onPressed: () => _removeTrackAt(index),
+                          ),
+                          ReorderableDragStartListener(
+                            index: index,
+                            child: const Padding(
+                              padding: EdgeInsets.all(8),
+                              child: Icon(Icons.drag_handle),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+          bottomNavigationBar: hasPlayer
+              ? SafeArea(
+                  top: false,
+                  child: MiniPlayerBar(controller: widget.controller),
+                )
+              : null,
+        );
+      },
     );
   }
 }

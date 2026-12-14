@@ -201,13 +201,19 @@ class ApiClient {
     _decode(resp);
   }
 
-  Future<PlayerState> playPlaylist(String id, {bool replaceQueue = true}) async {
+  Future<PlayerState> playPlaylist(String id, {bool replaceQueue = true, int startIndex = 0}) async {
     final resp = await http.post(
       _uri('/api/playlists/$id/play'),
       headers: _headers,
-      body: jsonEncode({'replace_queue': replaceQueue}),
+      body: jsonEncode({'replace_queue': replaceQueue, 'start_index': startIndex}),
     );
     return PlayerState.fromJson(_decode(resp));
+  }
+
+  Future<TrackLyrics> getTrackLyrics(String sha256, {bool refresh = false}) async {
+    final q = refresh ? {'refresh': '1'} : null;
+    final resp = await http.get(_uri('/api/tracks/$sha256/lyrics', q), headers: _headers);
+    return TrackLyrics.fromJson(_decode(resp));
   }
 
   Future<PlayerState> playTrack(String sha256) async {

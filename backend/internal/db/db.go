@@ -45,6 +45,16 @@ type Track struct {
 	LastPlayedAt     *time.Time `json:"last_played_at,omitempty"`
 }
 
+type TrackLyrics struct {
+	TrackSHA256  string    `json:"sha256"`
+	SyncedLyrics string    `json:"synced_lyrics"`
+	PlainLyrics  string    `json:"plain_lyrics"`
+	Instrumental bool      `json:"instrumental"`
+	Source       string    `json:"source"`
+	Status       string    `json:"status"` // found | instrumental | not_found | error
+	FetchedAt    time.Time `json:"fetched_at"`
+}
+
 type ArtistSummary struct {
 	Artist     string `json:"artist"`
 	TrackCount int    `json:"track_count"`
@@ -191,6 +201,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	key        TEXT PRIMARY KEY,
 	value      TEXT NOT NULL,
 	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS track_lyrics (
+	track_sha256  TEXT PRIMARY KEY REFERENCES tracks(sha256) ON DELETE CASCADE,
+	synced_lyrics TEXT NOT NULL DEFAULT '',
+	plain_lyrics  TEXT NOT NULL DEFAULT '',
+	instrumental  INTEGER NOT NULL DEFAULT 0,
+	source        TEXT NOT NULL DEFAULT 'lrclib',
+	status        TEXT NOT NULL DEFAULT 'not_found',
+	fetched_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
@@ -923,6 +943,55 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 			value = excluded.value,
 			updated_at = CURRENT_TIMESTAMP`,
 		key, value,
+	)
+	return err
+}
+
+// GetTrackLyrics retrieves cached lyrics for a track SHA-256, or ErrNotFound if absent.
+func (s *Store) GetTrackLyrics(ctx context.Context, sha256 string) (TrackLyrics, error) {
+	sha := strings.ToLower(strings.TrimSpace(sha256))
+	var l TrackLyrics
+	var instrumentalInt int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT track_sha256, synced_lyrics, plain_lyrics, instrumental, source, status, fetched_at
+		FROM track_lyrics WHERE track_sha256 = ?`, sha,
+	).Scan(&l.TrackSHA256, &l.SyncedLyrics, &l.PlainLyrics, &instrumentalInt, &l.Source, &l.Status, &l.FetchedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TrackLyrics{}, ErrNotFound
+	}
+	if err != nil {
+		return TrackLyrics{}, err
+	}
+	l.Instrumental = instrumentalInt != 0
+	return l, nil
+}
+
+// UpsertTrackLyrics inserts or updates cached lyrics for a track.
+func (s *Store) UpsertTrackLyrics(ctx context.Context, l TrackLyrics) error {
+	sha := strings.ToLower(strings.TrimSpace(l.TrackSHA256))
+	instrumentalInt := 0
+	if l.Instrumental {
+		instrumentalInt = 1
+	}
+	source := strings.TrimSpace(l.Source)
+	if source == "" {
+		source = "lrclib"
+	}
+	status := strings.TrimSpace(l.Status)
+	if status == "" {
+		status = "not_found"
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO track_lyrics(track_sha256, synced_lyrics, plain_lyrics, instrumental, source, status, fetched_at)
+		VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(track_sha256) DO UPDATE SET
+			synced_lyrics = excluded.synced_lyrics,
+			plain_lyrics  = excluded.plain_lyrics,
+			instrumental  = excluded.instrumental,
+			source        = excluded.source,
+			status        = excluded.status,
+			fetched_at    = CURRENT_TIMESTAMP`,
+		sha, l.SyncedLyrics, l.PlainLyrics, instrumentalInt, source, status,
 	)
 	return err
 }
