@@ -1,4 +1,3 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -7,6 +6,8 @@ import '../../core/controller.dart';
 import '../../core/local_library_service.dart';
 import '../../core/models.dart';
 import '../../widgets/cover_art.dart';
+import '../../widgets/local_folders_dialog.dart';
+import '../../widgets/track_context_sheet.dart';
 
 class LocalLibraryScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -88,138 +89,21 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
     }
   }
 
-  Future<void> _addToRemotePlaylist(LocalTrack track) async {
+  Future<void> _openTrackMenu(
+    LocalTrack track, {
+    required List<LocalTrack> contextQueue,
+  }) async {
     final c = widget.controller;
-    if (!c.connected) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Connect to a DropDeck server in Settings first.')),
-      );
-      return;
-    }
-    try {
-      if (!BackgroundSyncService.isSyncable(track)) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('WAV files are local-only and cannot be added to remote playlists.')),
-          );
-        }
-        return;
-      }
-      final remoteTrack = await c.backgroundSync.ensureSynced(track);
-      final playlists = await c.api.listPlaylists();
-      if (!mounted) return;
-      if (playlists.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Create a playlist in the Playlists tab first.')),
-        );
-        return;
-      }
-      final chosen = await showDialog<PlaylistSummary>(
-        context: context,
-        builder: (ctx) => SimpleDialog(
-          title: const Text('Add to Playlist'),
-          children: playlists
-              .map((pl) => SimpleDialogOption(
-                    onPressed: () => Navigator.pop(ctx, pl),
-                    child: Text('${pl.name} (${pl.trackCount})'),
-                  ))
-              .toList(),
-        ),
-      );
-      if (chosen == null) return;
-      final detail = await c.api.getPlaylist(chosen.id);
-      final nextIds = [...detail.trackSha256s, remoteTrack.sha256];
-      await c.api.updatePlaylist(chosen.id, trackSha256s: nextIds);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Added "${track.title}" to ${chosen.name}')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not add to playlist: $e')),
-        );
-      }
-    }
-  }
-
-  Future<void> _showFoldersDialog() async {
-    final c = widget.controller;
-    final defaultDirs = c.localLibrary.defaultMusicDirectories();
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final customDirs = c.settings.customMusicFolders;
-          return AlertDialog(
-            title: const Text('Local Music Folders'),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  Text('Default Folders', style: Theme.of(ctx).textTheme.labelMedium),
-                  const SizedBox(height: 4),
-                  for (final dir in defaultDirs)
-                    ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.folder, size: 20),
-                      title: Text(dir, style: Theme.of(ctx).textTheme.bodySmall),
-                    ),
-                  const SizedBox(height: 12),
-                  Text('Custom Folders', style: Theme.of(ctx).textTheme.labelMedium),
-                  const SizedBox(height: 4),
-                  if (customDirs.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Text(
-                        'No custom folders added yet.',
-                        style: Theme.of(ctx).textTheme.bodySmall?.copyWith(color: Colors.white54),
-                      ),
-                    )
-                  else
-                    for (final dir in customDirs)
-                      ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.create_new_folder_outlined, size: 20),
-                        title: Text(dir, style: Theme.of(ctx).textTheme.bodySmall),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete_outline, size: 18),
-                          onPressed: () async {
-                            await c.removeCustomMusicFolder(dir);
-                            setDialogState(() {});
-                          },
-                        ),
-                      ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton.icon(
-                icon: const Icon(Icons.add),
-                label: const Text('Add Folder'),
-                onPressed: () async {
-                  final picked = await FilePicker.platform.getDirectoryPath(
-                    dialogTitle: 'Select Music Folder',
-                  );
-                  if (picked != null && picked.isNotEmpty) {
-                    await c.addCustomMusicFolder(picked);
-                    setDialogState(() {});
-                  }
-                },
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Done'),
-              ),
-            ],
-          );
-        },
-      ),
+    await showTrackContextSheet(
+      context,
+      controller: c,
+      localTrack: track,
+      onPlay: () => _playTrack(track, contextQueue: contextQueue),
+      onPlayNext: () => _queueTrack(track, playNext: true),
+      onAddToQueue: () => _queueTrack(track, playNext: false),
+      onAddToPlaylist: c.connected && BackgroundSyncService.isSyncable(track)
+          ? () => showAddToPlaylistDialog(context, c, localTrack: track)
+          : null,
     );
   }
 
@@ -237,56 +121,37 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            alignment: WrapAlignment.spaceBetween,
-            children: [
-              SegmentedButton<PlaybackTarget>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(
-                    value: PlaybackTarget.local,
-                    icon: Icon(Icons.smartphone, size: 18),
-                    label: Text('Local'),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<PlaybackTarget>(
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
                   ),
-                  ButtonSegment(
-                    value: PlaybackTarget.remote,
-                    icon: Icon(Icons.speaker, size: 18),
-                    label: Text('Remote'),
-                  ),
-                ],
-                selected: {c.playbackTarget},
-                onSelectionChanged: (selection) {
-                  if (selection.isNotEmpty) {
-                    c.setPlaybackTarget(selection.first);
-                  }
-                },
+                  segments: const [
+                    ButtonSegment(
+                      value: PlaybackTarget.local,
+                      icon: Icon(Icons.smartphone, size: 18),
+                      label: Text('Local'),
+                    ),
+                    ButtonSegment(
+                      value: PlaybackTarget.remote,
+                      icon: Icon(Icons.speaker, size: 18),
+                      label: Text('Remote'),
+                    ),
+                  ],
+                  selected: {c.playbackTarget},
+                  onSelectionChanged: (selection) {
+                    if (selection.isNotEmpty) {
+                      c.setPlaybackTarget(selection.first);
+                    }
+                  },
+                ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  FilterChip(
-                    avatar: const Icon(Icons.all_inclusive, size: 16),
-                    label: const Text('Gapless'),
-                    selected: c.gapless,
-                    onSelected: (v) => c.setGapless(v),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: 'Music folders',
-                    icon: const Icon(Icons.folder_open),
-                    onPressed: _showFoldersDialog,
-                  ),
-                  IconButton(
-                    tooltip: 'Rescan local files',
-                    icon: const Icon(Icons.refresh),
-                    onPressed: c.scanningLocal ? null : c.scanLocalLibrary,
-                  ),
-                ],
-              ),
-            ],
+            ),
           ),
         ),
         Padding(
@@ -429,24 +294,44 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
     );
   }
 
+  Widget _buildRefreshableEmpty(Widget child) {
+    return RefreshIndicator(
+      onRefresh: widget.controller.scanLocalLibrary,
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTracksList(List<LocalTrack> tracks) {
     final c = widget.controller;
     if (tracks.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('No local audio files found.'),
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: _showFoldersDialog,
-                icon: const Icon(Icons.folder_open),
-                label: const Text('Choose Music Folders'),
-              ),
-            ],
-          ),
+      return _buildRefreshableEmpty(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'No local audio files found.\nPull down to rescan or manage folders in Settings.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            FilledButton.tonalIcon(
+              onPressed: () => showLocalFoldersDialog(context, c),
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Manage Music Folders'),
+            ),
+          ],
         ),
       );
     }
@@ -454,6 +339,7 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
     return RefreshIndicator(
       onRefresh: c.scanLocalLibrary,
       child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
         itemCount: tracks.length,
         itemBuilder: (context, index) {
           final t = tracks[index];
@@ -477,22 +363,10 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
                 ],
                 if (t.durationMs > 0)
                   Text(formatDurationMs(t.durationMs), style: Theme.of(context).textTheme.bodySmall),
-                PopupMenuButton<String>(
-                  onSelected: (action) async {
-                    if (action == 'play_next') {
-                      await _queueTrack(t, playNext: true);
-                    } else if (action == 'add_queue') {
-                      await _queueTrack(t, playNext: false);
-                    } else if (action == 'add_playlist') {
-                      await _addToRemotePlaylist(t);
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'play_next', child: Text('Play Next')),
-                    const PopupMenuItem(value: 'add_queue', child: Text('Add to Queue')),
-                    if (c.connected)
-                      const PopupMenuItem(value: 'add_playlist', child: Text('Add to Playlist')),
-                  ],
+                IconButton(
+                  tooltip: 'Track options',
+                  icon: const Icon(Icons.more_vert),
+                  onPressed: () => _openTrackMenu(t, contextQueue: tracks),
                 ),
               ],
             ),
@@ -523,53 +397,79 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
   }
 
   Widget _buildArtistsList(List<ArtistSummary> artists) {
-    if (artists.isEmpty) return const Center(child: Text('No artists found.'));
-    return ListView.builder(
-      itemCount: artists.length,
-      itemBuilder: (context, index) {
-        final a = artists[index];
-        return ListTile(
-          leading: const CircleAvatar(child: Icon(Icons.person)),
-          title: Text(a.artist),
-          subtitle: Text('${a.albumCount} albums • ${a.trackCount} tracks'),
-          onTap: () {
-            _searchCtrl.text = a.artist;
-            _tabCtrl.animateTo(0);
-            setState(() {});
-          },
-        );
-      },
+    if (artists.isEmpty) {
+      return _buildRefreshableEmpty(const Text('No artists found.'));
+    }
+    return RefreshIndicator(
+      onRefresh: widget.controller.scanLocalLibrary,
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        itemCount: artists.length,
+        itemBuilder: (context, index) {
+          final a = artists[index];
+          return ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.person)),
+            title: Text(a.artist),
+            subtitle: Text('${a.albumCount} albums • ${a.trackCount} tracks'),
+            onTap: () {
+              _searchCtrl.text = a.artist;
+              _tabCtrl.animateTo(0);
+              setState(() {});
+            },
+          );
+        },
+      ),
     );
   }
 
   Widget _buildAlbumsList(List<LocalAlbumSummary> albums) {
-    if (albums.isEmpty) return const Center(child: Text('No albums found.'));
-    return ListView.builder(
-      itemCount: albums.length,
-      itemBuilder: (context, index) {
-        final al = albums[index];
-        return ExpansionTile(
-          leading: CoverArtWidget.local(
-            filePath: al.tracks.first.filePath,
-            fallbackIcon: Icons.album,
-          ),
-          title: Text(al.album),
-          subtitle: Text('${al.artist} • ${al.trackCount} tracks'),
-          children: al.tracks
-              .map((t) => ListTile(
-                    contentPadding: const EdgeInsets.only(left: 32, right: 16),
-                    title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(
-                      t.hasMetadata ? t.artist : t.filename,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: t.durationMs > 0 ? Text(formatDurationMs(t.durationMs)) : null,
-                    onTap: () => _playTrack(t, contextQueue: al.tracks),
-                  ))
-              .toList(),
-        );
-      },
+    if (albums.isEmpty) {
+      return _buildRefreshableEmpty(const Text('No albums found.'));
+    }
+    return RefreshIndicator(
+      onRefresh: widget.controller.scanLocalLibrary,
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        itemCount: albums.length,
+        itemBuilder: (context, index) {
+          final al = albums[index];
+          return ExpansionTile(
+            leading: CoverArtWidget.local(
+              filePath: al.tracks.first.filePath,
+              fallbackIcon: Icons.album,
+            ),
+            title: Text(al.album),
+            subtitle: Text('${al.artist} • ${al.trackCount} tracks'),
+            children: al.tracks
+                .map((t) => ListTile(
+                      contentPadding: const EdgeInsets.only(left: 32, right: 8),
+                      title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(
+                        t.hasMetadata ? t.artist : t.filename,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (t.durationMs > 0)
+                            Text(
+                              formatDurationMs(t.durationMs),
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          IconButton(
+                            tooltip: 'Track options',
+                            icon: const Icon(Icons.more_vert),
+                            onPressed: () => _openTrackMenu(t, contextQueue: al.tracks),
+                          ),
+                        ],
+                      ),
+                      onTap: () => _playTrack(t, contextQueue: al.tracks),
+                    ))
+                .toList(),
+          );
+        },
+      ),
     );
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/controller.dart';
 import '../../core/discovery_service.dart';
 import '../../core/models.dart';
+import '../../widgets/local_folders_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -150,10 +151,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Text('Connection Settings', style: Theme.of(context).textTheme.headlineSmall),
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) {
+        final defaultDirs = c.localLibrary.defaultMusicDirectories();
+        final customDirs = c.settings.customMusicFolders;
+
+        return ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Text('Connection Settings', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 12),
         Card(
           child: Padding(
@@ -258,6 +265,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
               : const Icon(Icons.link),
           label: const Text('Save & Connect'),
+        ),
+        const SizedBox(height: 28),
+        const Divider(),
+        const SizedBox(height: 16),
+        Text('Local Music Library', style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 10),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.library_music_outlined),
+                title: Text(
+                  c.scanningLocal
+                      ? 'Scanning local library...'
+                      : '${c.localTracks.length} local tracks',
+                ),
+                subtitle: Text(
+                  '${defaultDirs.length} default • ${customDirs.length} custom folders',
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.folder_open),
+                title: const Text('Local Music Folders'),
+                subtitle: Text(
+                  customDirs.isEmpty
+                      ? 'Using default music folders'
+                      : customDirs.join(', '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showLocalFoldersDialog(context, c),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: () => showLocalFoldersDialog(context, c),
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Manage Folders'),
+            ),
+            OutlinedButton.icon(
+              onPressed: c.scanningLocal ? null : c.scanLocalLibrary,
+              icon: c.scanningLocal
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync),
+              label: Text(c.scanningLocal ? 'Scanning...' : 'Rescan Library'),
+            ),
+          ],
         ),
         if (c.connected) ...[
           const SizedBox(height: 28),
@@ -383,7 +451,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             label: const Text('Save CD Settings'),
           ),
         ],
-      ],
+          ],
+        );
+      },
     );
   }
 }

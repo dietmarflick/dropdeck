@@ -21,36 +21,56 @@ class MiniPlayerBar extends StatelessWidget {
     final progress = st.durationMs > 0
         ? (st.positionMs / st.durationMs).clamp(0.0, 1.0)
         : 0.0;
+    final heroTag = 'now-playing-cover-${ModalRoute.of(context)?.hashCode ?? 0}';
+    const compactBtnPadding = EdgeInsets.all(6);
+    const compactBtnConstraints = BoxConstraints(minWidth: 36, minHeight: 40);
 
     return Material(
       color: const Color(0xFF1C1E2B),
       child: InkWell(
         onTap: () {
           Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => NowPlayingScreen(controller: controller)),
+            NowPlayingScreen.route(controller, coverHeroTag: heroTag),
           );
         },
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            LinearProgressIndicator(value: progress, minHeight: 2),
+            LinearProgressIndicator(value: progress, minHeight: 3),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               child: Row(
                 children: [
                   if (track != null)
-                    controller.isLocalActive
-                        ? CoverArtWidget.local(filePath: track.sha256, size: 40, borderRadius: 6)
-                        : CoverArtWidget.remote(
-                            api: controller.api,
-                            sha256: track.sha256,
-                            size: 40,
-                            borderRadius: 6,
-                          )
+                    SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Hero(
+                        tag: heroTag,
+                        child: controller.isLocalActive
+                            ? CoverArtWidget.local(
+                                filePath: track.sha256,
+                                size: 48,
+                                borderRadius: 8,
+                                expand: true,
+                              )
+                            : CoverArtWidget.remote(
+                                api: controller.api,
+                                sha256: track.sha256,
+                                size: 48,
+                                borderRadius: 8,
+                                expand: true,
+                              ),
+                      ),
+                    )
                   else
-                    Icon(
-                      controller.isLocalActive ? Icons.smartphone : Icons.speaker,
-                      size: 26,
+                    SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Icon(
+                        controller.isLocalActive ? Icons.smartphone : Icons.speaker,
+                        size: 30,
+                      ),
                     ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -77,28 +97,46 @@ class MiniPlayerBar extends StatelessWidget {
                   if (track != null && !track.isCdTrack)
                     IconButton(
                       tooltip: controller.isTrackStarred(track) ? 'Unstar song' : 'Star song',
+                      padding: compactBtnPadding,
+                      constraints: compactBtnConstraints,
+                      visualDensity: VisualDensity.compact,
                       icon: Icon(
                         controller.isTrackStarred(track) ? Icons.star : Icons.star_border,
-                        size: 20,
+                        size: 24,
                         color: controller.isTrackStarred(track) ? Colors.amber : Colors.white70,
                       ),
                       onPressed: () => controller.toggleTrackStar(track),
                     ),
                   IconButton(
                     tooltip: controller.isLocalActive ? 'Local volume' : 'Backend volume',
-                    icon: const Icon(Icons.volume_up, size: 20),
+                    padding: compactBtnPadding,
+                    constraints: compactBtnConstraints,
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.volume_up, size: 24),
                     onPressed: () => showVolumeControlSheet(context, controller),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.skip_previous),
+                    padding: compactBtnPadding,
+                    constraints: compactBtnConstraints,
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.skip_previous, size: 28),
                     onPressed: () => controller.previous(),
                   ),
                   IconButton(
-                    icon: Icon(st.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled, size: 34),
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      st.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled,
+                      size: 40,
+                    ),
                     onPressed: () => st.isPlaying ? controller.pause() : controller.resume(),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.skip_next),
+                    padding: compactBtnPadding,
+                    constraints: compactBtnConstraints,
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.skip_next, size: 28),
                     onPressed: () => controller.next(),
                   ),
                 ],

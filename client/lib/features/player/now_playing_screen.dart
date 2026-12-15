@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -8,9 +9,41 @@ import '../../widgets/cover_art.dart';
 import 'lyrics_view.dart';
 
 class NowPlayingScreen extends StatefulWidget {
-  final DropDeckController controller;
+  static const String defaultCoverHeroTag = 'now-playing-cover';
 
-  const NowPlayingScreen({super.key, required this.controller});
+  final DropDeckController controller;
+  final String coverHeroTag;
+
+  const NowPlayingScreen({
+    super.key,
+    required this.controller,
+    this.coverHeroTag = defaultCoverHeroTag,
+  });
+
+  static Route<void> route(
+    DropDeckController controller, {
+    String? coverHeroTag,
+  }) {
+    return PageRouteBuilder<void>(
+      transitionDuration: const Duration(milliseconds: 340),
+      reverseTransitionDuration: const Duration(milliseconds: 280),
+      pageBuilder: (_, __, ___) => NowPlayingScreen(
+        controller: controller,
+        coverHeroTag: coverHeroTag ?? defaultCoverHeroTag,
+      ),
+      transitionsBuilder: (_, animation, __, child) {
+        final slide = Tween<Offset>(
+          begin: const Offset(0, 1),
+          end: Offset.zero,
+        ).animate(CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        ));
+        return SlideTransition(position: slide, child: child);
+      },
+    );
+  }
 
   @override
   State<NowPlayingScreen> createState() => _NowPlayingScreenState();
@@ -162,12 +195,34 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         final posMs = (_draggingPositionMs ?? effectivePos.toDouble()).clamp(0.0, maxMs);
         final vol = (_draggingVolume ?? st.volume).clamp(0.0, 1.0);
 
+        final sourceIcon = widget.controller.isLocalActive
+            ? Icons.smartphone
+            : (track?.isCdTrack == true ? Icons.album : Icons.speaker);
+        final sourceLabel = widget.controller.isLocalActive
+            ? 'Local'
+            : (track?.isCdTrack == true ? 'CD' : 'Remote');
+
+        final backdrop = track == null
+            ? const AmbientCoverBackdrop.empty()
+            : (widget.controller.isLocalActive
+                ? AmbientCoverBackdrop.local(filePath: track.sha256)
+                : AmbientCoverBackdrop.remote(
+                    api: widget.controller.api,
+                    sha256: track.sha256,
+                  ));
+
         return Scaffold(
+          extendBodyBehindAppBar: true,
+          backgroundColor: const Color(0xFF0E0F14),
           appBar: AppBar(
-            title: Text(
-              widget.controller.isLocalActive
-                  ? 'Now Playing (Local)'
-                  : (track?.isCdTrack == true ? 'Now Playing (CD)' : 'Now Playing (Remote)'),
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            surfaceTintColor: Colors.transparent,
+            leading: IconButton(
+              tooltip: 'Close',
+              icon: const Icon(Icons.keyboard_arrow_down, size: 30),
+              onPressed: () => Navigator.of(context).maybePop(),
             ),
             actions: [
               if (track != null)
@@ -191,7 +246,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               IconButton(
                 tooltip: widget.controller.gapless ? 'Gapless: On' : 'Gapless: Off',
                 icon: Icon(
-                  Icons.all_inclusive,
+                  Icons.waves,
                   color: widget.controller.gapless
                       ? Theme.of(context).colorScheme.primary
                       : Colors.white54,
@@ -204,164 +259,230 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               ),
             ],
           ),
-          body: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
-            child: Column(
-              children: [
-                Expanded(
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 250),
-                    child: _showLyrics && track != null
-                        ? LyricsView(
-                            key: ValueKey('lyrics:${track.sha256}'),
-                            lyrics: _lyrics,
-                            loading: _loadingLyrics,
-                            positionMs: effectivePos,
-                            onSeek: (ms) {
-                              _anchorPosMs = ms;
-                              _anchorTime = DateTime.now();
-                              widget.controller.seek(ms);
-                            },
-                            onRefresh: () => _loadLyrics(track, refresh: true),
-                          )
-                        : Center(
-                            key: ValueKey('cover:${track?.sha256 ?? ''}'),
-                            child: GestureDetector(
-                              onTap: track != null ? _toggleLyrics : null,
-                              child: track != null
-                                  ? (widget.controller.isLocalActive
-                                      ? CoverArtWidget.local(
-                                          filePath: track.sha256,
-                                          size: 220,
-                                          borderRadius: 24,
-                                          fallbackIcon: Icons.album,
-                                        )
-                                      : CoverArtWidget.remote(
-                                          api: widget.controller.api,
-                                          sha256: track.sha256,
-                                          size: 220,
-                                          borderRadius: 24,
-                                          fallbackIcon: Icons.album,
-                                        ))
-                                  : Container(
-                                      width: 220,
-                                      height: 220,
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF1F2233),
-                                        borderRadius: BorderRadius.circular(24),
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(child: backdrop),
+              SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, kToolbarHeight + 4, 20, 16),
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 250),
+                          child: _showLyrics && track != null
+                              ? LyricsView(
+                                  key: ValueKey('lyrics:${track.sha256}'),
+                                  lyrics: _lyrics,
+                                  loading: _loadingLyrics,
+                                  positionMs: effectivePos,
+                                  onSeek: (ms) {
+                                    _anchorPosMs = ms;
+                                    _anchorTime = DateTime.now();
+                                    widget.controller.seek(ms);
+                                  },
+                                  onRefresh: () => _loadLyrics(track, refresh: true),
+                                )
+                              : LayoutBuilder(
+                                  key: ValueKey('cover:${track?.sha256 ?? ''}'),
+                                  builder: (context, constraints) {
+                                    final available = math.min(
+                                      constraints.maxWidth,
+                                      constraints.maxHeight,
+                                    );
+                                    final artSize = available.clamp(0.0, 480.0);
+                                    return Center(
+                                      child: GestureDetector(
+                                        onTap: track != null ? _toggleLyrics : null,
+                                        onVerticalDragEnd: (details) {
+                                          if ((details.primaryVelocity ?? 0) > 450) {
+                                            Navigator.of(context).maybePop();
+                                          }
+                                        },
+                                        child: Container(
+                                          width: artSize,
+                                          height: artSize,
+                                          decoration: BoxDecoration(
+                                            borderRadius: BorderRadius.circular(24),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: Colors.black.withAlpha(115),
+                                                blurRadius: 28,
+                                                offset: const Offset(0, 12),
+                                              ),
+                                            ],
+                                          ),
+                                          child: track != null
+                                              ? Hero(
+                                                  tag: widget.coverHeroTag,
+                                                  child: widget.controller.isLocalActive
+                                                      ? CoverArtWidget.local(
+                                                          filePath: track.sha256,
+                                                          size: artSize,
+                                                          borderRadius: 24,
+                                                          fallbackIcon: Icons.album,
+                                                          expand: true,
+                                                        )
+                                                      : CoverArtWidget.remote(
+                                                          api: widget.controller.api,
+                                                          sha256: track.sha256,
+                                                          size: artSize,
+                                                          borderRadius: 24,
+                                                          fallbackIcon: Icons.album,
+                                                          expand: true,
+                                                        ),
+                                                )
+                                              : Container(
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(0xFF1F2233),
+                                                    borderRadius: BorderRadius.circular(24),
+                                                  ),
+                                                  alignment: Alignment.center,
+                                                  child: Icon(
+                                                    Icons.album,
+                                                    size: (artSize * 0.45).clamp(24.0, 140.0),
+                                                    color: Colors.white70,
+                                                  ),
+                                                ),
+                                        ),
                                       ),
-                                      child: const Icon(Icons.album, size: 110),
-                                    ),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withAlpha(20),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(sourceIcon, size: 13, color: Colors.white70),
+                            const SizedBox(width: 5),
+                            Text(
+                              sourceLabel,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        track?.title ?? 'Nothing Playing',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        track != null ? '${track.artist} • ${track.album}' : '',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white70),
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (track != null && track.uploadedBy.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'by ${track.uploadedBy}',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Slider(
+                        value: posMs,
+                        min: 0,
+                        max: maxMs,
+                        onChanged: (v) => setState(() => _draggingPositionMs = v),
+                        onChangeEnd: (v) {
+                          final ms = v.toInt();
+                          setState(() {
+                            _draggingPositionMs = null;
+                            _anchorPosMs = ms;
+                            _anchorTime = DateTime.now();
+                          });
+                          widget.controller.seek(ms);
+                        },
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(formatDurationMs(posMs.toInt()), style: Theme.of(context).textTheme.bodySmall),
+                            Text(formatDurationMs(st.durationMs), style: Theme.of(context).textTheme.bodySmall),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              Icons.shuffle,
+                              color: st.shuffle ? Theme.of(context).colorScheme.primary : Colors.white54,
+                            ),
+                            onPressed: () => widget.controller.setMode(shuffle: !st.shuffle),
+                          ),
+                          IconButton(
+                            iconSize: 36,
+                            icon: const Icon(Icons.skip_previous),
+                            onPressed: () => widget.controller.previous(),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              shape: const CircleBorder(),
+                              padding: const EdgeInsets.all(18),
+                            ),
+                            onPressed: () => st.isPlaying ? widget.controller.pause() : widget.controller.resume(),
+                            child: Icon(st.isPlaying ? Icons.pause : Icons.play_arrow, size: 36),
+                          ),
+                          IconButton(
+                            iconSize: 36,
+                            icon: const Icon(Icons.skip_next),
+                            onPressed: () => widget.controller.next(),
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              _repeatIcon(st.repeat),
+                              color: st.repeat != 'off' ? Theme.of(context).colorScheme.primary : Colors.white54,
+                            ),
+                            onPressed: () => widget.controller.setMode(repeat: _nextRepeat(st.repeat)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          const Icon(Icons.volume_down),
+                          Expanded(
+                            child: Slider(
+                              value: vol,
+                              onChanged: (v) => setState(() => _draggingVolume = v),
+                              onChangeEnd: (v) {
+                                setState(() => _draggingVolume = null);
+                                widget.controller.setVolume(v);
+                              },
                             ),
                           ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  track?.title ?? 'Nothing Playing',
-                  style: Theme.of(context).textTheme.headlineSmall,
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  track != null ? '${track.artist} • ${track.album}' : '',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white70),
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (track != null && track.uploadedBy.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'by ${track.uploadedBy}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
-                  ),
-                ],
-                const SizedBox(height: 16),
-                Slider(
-                  value: posMs,
-                  min: 0,
-                  max: maxMs,
-                  onChanged: (v) => setState(() => _draggingPositionMs = v),
-                  onChangeEnd: (v) {
-                    final ms = v.toInt();
-                    setState(() {
-                      _draggingPositionMs = null;
-                      _anchorPosMs = ms;
-                      _anchorTime = DateTime.now();
-                    });
-                    widget.controller.seek(ms);
-                  },
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(formatDurationMs(posMs.toInt()), style: Theme.of(context).textTheme.bodySmall),
-                      Text(formatDurationMs(st.durationMs), style: Theme.of(context).textTheme.bodySmall),
+                          const Icon(Icons.volume_up),
+                        ],
+                      ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    IconButton(
-                      icon: Icon(
-                        Icons.shuffle,
-                        color: st.shuffle ? Theme.of(context).colorScheme.primary : Colors.white54,
-                      ),
-                      onPressed: () => widget.controller.setMode(shuffle: !st.shuffle),
-                    ),
-                    IconButton(
-                      iconSize: 36,
-                      icon: const Icon(Icons.skip_previous),
-                      onPressed: () => widget.controller.previous(),
-                    ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        shape: const CircleBorder(),
-                        padding: const EdgeInsets.all(18),
-                      ),
-                      onPressed: () => st.isPlaying ? widget.controller.pause() : widget.controller.resume(),
-                      child: Icon(st.isPlaying ? Icons.pause : Icons.play_arrow, size: 36),
-                    ),
-                    IconButton(
-                      iconSize: 36,
-                      icon: const Icon(Icons.skip_next),
-                      onPressed: () => widget.controller.next(),
-                    ),
-                    IconButton(
-                      icon: Icon(
-                        _repeatIcon(st.repeat),
-                        color: st.repeat != 'off' ? Theme.of(context).colorScheme.primary : Colors.white54,
-                      ),
-                      onPressed: () => widget.controller.setMode(repeat: _nextRepeat(st.repeat)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Icon(Icons.volume_down),
-                    Expanded(
-                      child: Slider(
-                        value: vol,
-                        onChanged: (v) => setState(() => _draggingVolume = v),
-                        onChangeEnd: (v) {
-                          setState(() => _draggingVolume = null);
-                          widget.controller.setVolume(v);
-                        },
-                      ),
-                    ),
-                    const Icon(Icons.volume_up),
-                  ],
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },

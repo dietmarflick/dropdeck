@@ -17,6 +17,7 @@ class _FakeApiClient extends ApiClient {
   List<String>? lastReplacedQueue;
   int? lastReplaceStartIndex;
   int nextCalls = 0;
+  final List<Map<String, String?>> queueActions = [];
 
   _FakeApiClient({
     required this.tracks,
@@ -78,6 +79,17 @@ class _FakeApiClient extends ApiClient {
       currentTrack: queue[nextIdx],
       queueIndex: nextIdx,
       queue: queue,
+    );
+  }
+
+  @override
+  Future<PlayerState> queueAction(String action, {String? sha256, int? index}) async {
+    queueActions.add({'action': action, 'sha256': sha256});
+    return PlayerState(
+      status: 'playing',
+      currentTrack: tracks.first,
+      queueIndex: 0,
+      queue: tracks,
     );
   }
 }
@@ -180,5 +192,67 @@ void main() {
       find.descendant(of: find.byType(ReorderableListView), matching: find.text('Second Song')),
       findsOneWidget,
     );
+  });
+
+  testWidgets('RemoteLibraryScreen opens unified Track Context Bottom Sheet on Tracks and Albums',
+      (tester) async {
+    final fakeApi = _FakeApiClient(
+      tracks: [track1, track2],
+      albums: [
+        AlbumSummary(
+          album: 'Album A',
+          artist: 'Artist A',
+          trackCount: 2,
+          tracks: [track1, track2],
+        ),
+      ],
+      playlists: const [
+        PlaylistSummary(id: 'pl1', username: 'alice', name: 'Roadtrip', trackCount: 2),
+      ],
+      playlistDetail: PlaylistDetail(
+        id: 'pl1',
+        username: 'alice',
+        name: 'Roadtrip',
+        trackSha256s: [track1.sha256, track2.sha256],
+        tracks: [track1, track2],
+      ),
+    );
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      localEngine: NoopLocalPlaybackEngine(),
+    )..connected = true;
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: RemoteLibraryScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Track options').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Play Next'), findsOneWidget);
+    expect(find.text('Add to Queue'), findsOneWidget);
+    expect(find.text('Add to Playlist'), findsOneWidget);
+    expect(find.text('Track Info'), findsOneWidget);
+
+    await tester.tap(find.text('Play Next'));
+    await tester.pumpAndSettle();
+    expect(fakeApi.queueActions.last, {'action': 'play_next', 'sha256': track1.sha256});
+
+    // Albums tab rows also expose Track options sheet.
+    await tester.tap(find.text('Albums'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Album A'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Track options').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add to Queue'));
+    await tester.pumpAndSettle();
+    expect(fakeApi.queueActions.last, {'action': 'add', 'sha256': track1.sha256});
   });
 }
