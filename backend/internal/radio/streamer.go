@@ -211,6 +211,7 @@ type liveRadioStreamer struct {
 	ffmpegPath string
 	httpClient *http.Client
 	onTitle    func(string)
+	titleCh    chan string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -266,6 +267,10 @@ func OpenLiveStream(
 		ring:       newPCMRingBuffer(radioSampleRate * ringBufferSeconds),
 		done:       make(chan struct{}),
 	}
+	if onTitle != nil {
+		s.titleCh = make(chan string, 1)
+		go s.runTitleDispatcher()
+	}
 
 	readyCh := make(chan startupResult, 1)
 	go s.runProducer(isHLS, hasFFmpeg, readyCh)
@@ -290,6 +295,39 @@ func OpenLiveStream(
 		log.Printf("radio: timed out after %v waiting for first audio frame from %s", startupWaitTimeout, resolvedURL)
 		_ = s.Close()
 		return nil, beep.Format{}, fmt.Errorf("timed out waiting for radio stream audio")
+	}
+}
+
+func (s *liveRadioStreamer) emitTitle(title string) {
+	if s.onTitle == nil || s.titleCh == nil {
+		return
+	}
+	// Non-blocking coalescing send: never block audio ingestion or hold up startup if onTitle acquires caller locks (e.g. player.Manager.mu).
+	select {
+	case s.titleCh <- title:
+	default:
+		select {
+		case <-s.titleCh:
+		default:
+		}
+		select {
+		case s.titleCh <- title:
+		default:
+		}
+	}
+}
+
+func (s *liveRadioStreamer) runTitleDispatcher() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case title := <-s.titleCh:
+			if s.ctx.Err() != nil {
+				return
+			}
+			s.onTitle(title)
+		}
 	}
 }
 
@@ -462,7 +500,7 @@ func (s *liveRadioStreamer) streamOnceDepth(
 	var body io.ReadCloser = resp.Body
 	if metaintStr := strings.TrimSpace(resp.Header.Get("Icy-Metaint")); metaintStr != "" {
 		if metaint, convErr := strconv.Atoi(metaintStr); convErr == nil && metaint > 0 {
-			body = newICYReader(resp.Body, metaint, s.onTitle)
+			body = newICYReader(resp.Body, metaint, s.emitTitle)
 		}
 	}
 

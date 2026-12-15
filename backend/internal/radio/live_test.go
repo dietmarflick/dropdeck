@@ -49,6 +49,8 @@ func TestLiveBigFMAndTomorrowlandStreams(t *testing.T) {
 	}{
 		{name: "bigFM Tomorrowland (ffmpeg)", url: bigFMURL, ffmpeg: "ffmpeg"},
 		{name: "bigFM Tomorrowland (pure-Go MP3)", url: bigFMURL, ffmpeg: "nonexistent-ffmpeg-binary"},
+		{name: "Sunshine Live MP3 (ffmpeg)", url: "http://stream.sunshine-live.de/live/mp3-192/stream.sunshine-live.de/", ffmpeg: "ffmpeg"},
+		{name: "Sunshine Live MP3 (pure-Go MP3)", url: "http://stream.sunshine-live.de/live/mp3-192/stream.sunshine-live.de/", ffmpeg: "nonexistent-ffmpeg-binary"},
 		{name: "538 Tomorrowland MP3 (ffmpeg)", url: "https://playerservices.streamtheworld.com/api/livestream-redirect/OWR_WORLD_RADIO_NL.mp3", ffmpeg: "ffmpeg"},
 		{name: "538 Tomorrowland MP3 (pure-Go MP3)", url: "https://playerservices.streamtheworld.com/api/livestream-redirect/OWR_WORLD_RADIO_NL.mp3", ffmpeg: "nonexistent-ffmpeg-binary"},
 		{name: "One World Radio AAC+ (ffmpeg)", url: "http://playerservices.streamtheworld.com/api/livestream-redirect/OWR_INTERNATIONAL_ADP.aac", ffmpeg: "ffmpeg"},
@@ -65,6 +67,9 @@ func TestLiveBigFMAndTomorrowlandStreams(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 
+			// Hold mu across OpenLiveStream to mirror player.Manager.ReplaceQueueAndPlayAt holding m.mu
+			// while onTitle invokes player.Manager.UpdateTrackArtist (which acquires m.mu).
+			mu.Lock()
 			streamer, format, err := OpenLiveStream(ctx, sc.url, sc.ffmpeg, nil, func(sTitle string) {
 				mu.Lock()
 				if title == "" {
@@ -72,6 +77,7 @@ func TestLiveBigFMAndTomorrowlandStreams(t *testing.T) {
 				}
 				mu.Unlock()
 			})
+			mu.Unlock()
 			openDur := time.Since(t0)
 			if err != nil {
 				t.Fatalf("OpenLiveStream failed after %v: %v", openDur, err)

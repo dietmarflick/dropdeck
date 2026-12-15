@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.6.2
+
+### Fixes & Improvements
+- **Fix Radio Stream Startup Deadlock on ICY Metadata Streams**:
+  - Fixed `502 timed out waiting for radio stream audio` on streams with `Icy-Metaint` metadata (such as `Sunshine Live`) caused by a startup deadlock where `icyReader` synchronously invoked `onTitle` → `player.Manager.UpdateTrackArtist` (`m.mu.Lock()`) while `ReplaceQueueAndPlayAt` was still holding `m.mu` waiting for the first PCM frame from `OpenLiveStream`.
+  - Decoupled ICY title updates in `backend/internal/radio/streamer.go` via a non-blocking, coalescing per-stream dispatcher (`titleCh` + `runTitleDispatcher`) so metadata updates never block audio ingestion or FFmpeg piping, and guarded `player.Manager.UpdateTrackArtist` against stopped streams.
+  - Added regression tests covering caller-mutex contention on `onTitle` (`TestOpenLiveStreamOnTitleCallbackCannotDeadlockStartup`) and live `Sunshine Live` verification in `backend/internal/radio/live_test.go`.
+
+---
+
 ## v0.6.1
 
 ### Fixes & Improvements

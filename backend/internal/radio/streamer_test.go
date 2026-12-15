@@ -277,3 +277,124 @@ func TestOpenLiveStreamFFmpegDirectFallbackOnPipeFailure(t *testing.T) {
 		t.Fatalf("expected fallback to issue second request via ffmpeg direct, got %d call(s)", totalCalls)
 	}
 }
+
+func TestOpenLiveStreamOnTitleCallbackCannotDeadlockStartup(t *testing.T) {
+	// Generate enough valid MP3 audio so ffmpeg/pure-Go can probe and emit PCM only AFTER crossing the first ICY metadata block.
+	var mp3Data []byte
+	if _, err := exec.LookPath("ffmpeg"); err == nil {
+		var genErr error
+		mp3Data, genErr = exec.Command(
+			"ffmpeg", "-v", "error",
+			"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+			"-f", "mp3", "-b:a", "192k",
+			"pipe:1",
+		).Output()
+		if genErr != nil {
+			t.Fatalf("generate test mp3: %v", genErr)
+		}
+	} else {
+		mp3Data = makeSilentMP3Frames(40)
+	}
+
+	const metaint = 4096
+	if len(mp3Data) <= metaint*2 {
+		t.Fatalf("expected mp3Data > %d bytes, got %d", metaint*2, len(mp3Data))
+	}
+	var rawStream bytes.Buffer
+	meta := "StreamTitle='SUNSHINE LIVE - Simulcast';"
+	pad := ((len(meta) + 15) / 16) * 16
+	for off := 0; off < len(mp3Data); off += metaint {
+		end := off + metaint
+		if end > len(mp3Data) {
+			end = len(mp3Data)
+		}
+		rawStream.Write(mp3Data[off:end])
+		if end-off == metaint {
+			if off == 0 {
+				rawStream.WriteByte(byte(pad / 16))
+				rawStream.WriteString(meta)
+				for i := len(meta); i < pad; i++ {
+					rawStream.WriteByte(0)
+				}
+			} else {
+				rawStream.WriteByte(0)
+			}
+		}
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Header().Set("Icy-Metaint", fmt.Sprintf("%d", metaint))
+		_, _ = w.Write(rawStream.Bytes())
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+
+	modes := []struct {
+		name       string
+		ffmpegPath string
+	}{
+		{name: "pure-go-mp3", ffmpegPath: "nonexistent-ffmpeg-binary-for-pure-go-test"},
+	}
+	if _, err := exec.LookPath("ffmpeg"); err == nil {
+		modes = append(modes, struct {
+			name       string
+			ffmpegPath string
+		}{name: "ffmpeg-pipe", ffmpegPath: "ffmpeg"})
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			// Hold callerMu across OpenLiveStream, mirroring player.Manager.ReplaceQueueAndPlayAt holding m.mu
+			// while onTitle acquires the same mutex (player.Manager.UpdateTrackArtist).
+			var (
+				callerMu sync.Mutex
+				gotTitle string
+			)
+			callerMu.Lock()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			streamer, _, err := OpenLiveStream(
+				ctx,
+				ts.URL+"/sunshine.mp3",
+				mode.ffmpegPath,
+				ts.Client(),
+				func(title string) {
+					callerMu.Lock()
+					gotTitle = title
+					callerMu.Unlock()
+				},
+			)
+			callerMu.Unlock()
+			if err != nil {
+				t.Fatalf("OpenLiveStream deadlocked or failed when onTitle contends on caller mutex: %v", err)
+			}
+			defer streamer.Close()
+
+			samples := make([][2]float64, 512)
+			n, ok := streamer.Stream(samples)
+			if !ok || n == 0 {
+				t.Fatalf("expected PCM samples, got n=%d ok=%v err=%v", n, ok, streamer.Err())
+			}
+
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				callerMu.Lock()
+				cur := gotTitle
+				callerMu.Unlock()
+				if cur == "SUNSHINE LIVE - Simulcast" {
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			callerMu.Lock()
+			cur := gotTitle
+			callerMu.Unlock()
+			t.Fatalf("expected ICY StreamTitle after caller unlocked mutex, got %q", cur)
+		})
+	}
+}
