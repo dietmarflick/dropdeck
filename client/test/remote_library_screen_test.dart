@@ -173,11 +173,11 @@ void main() {
 
     expect(find.byType(PlaylistDetailPage), findsOneWidget);
     expect(
-      find.descendant(of: find.byType(PlaylistDetailPage), matching: find.text('First Song')),
+      find.descendant(of: find.byType(ReorderableListView), matching: find.text('First Song')),
       findsOneWidget,
     );
     expect(
-      find.descendant(of: find.byType(PlaylistDetailPage), matching: find.text('Second Song')),
+      find.descendant(of: find.byType(ReorderableListView), matching: find.text('Second Song')),
       findsOneWidget,
     );
   });
