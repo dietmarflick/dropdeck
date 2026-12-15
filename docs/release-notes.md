@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v0.5.0
 
 ### Highlights
 - **UI Core Declutter & Pull-to-Refresh (PR #19, Closes #12)**:
