@@ -35,12 +35,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(find.text('Rescan Library'), 200);
+    await tester.pumpAndSettle();
+
     expect(find.text('Local Music Library'), findsOneWidget);
     expect(find.text('1 local tracks'), findsOneWidget);
     expect(find.text('Local Music Folders'), findsOneWidget);
     expect(find.text('Rescan Library'), findsOneWidget);
 
-    await tester.scrollUntilVisible(find.text('Local Music Folders'), 200);
     await tester.tap(find.text('Local Music Folders'));
     await tester.pumpAndSettle();
 
