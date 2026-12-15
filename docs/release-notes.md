@@ -1,5 +1,24 @@
 # Release Notes
 
+## v0.4.1
+
+### Fixes & Improvements
+- **Linux Audio CD Detection & Permissions (PR #11)**:
+  - Fixed Linux `CDROM_DRIVE_STATUS` ioctl slot argument (`CDSL_CURRENT`), `cdte_ctrl` audio track bitfield detection, and TOC fallback when `CDROM_DRIVE_STATUS` is unsupported by USB drives.
+  - Added the `dropdeck` service user to the `cdrom` group in `deploy/install-latest.sh` and `deploy/systemd/install.sh`, added backend drive diagnostic logging, and surfaced live CD drive status/errors in Flutter Settings.
+- **Dropout-Free Direct CD Playback (PR #11)**:
+  - Added a lazy-started ~4s asynchronous read-ahead buffer in `CDDAStreamer` and paused background CD polling during active CD playback to eliminate periodic audio dropouts.
+- **CD Import Album Track Ordering & Tagging (PR #11)**:
+  - Emitted standard Vorbis/Opus `tracknumber`, `tracktotal`, and `albumartist` metadata keys during `ffmpeg` CD import and added resilient raw-tag fallbacks in `backend/internal/library` so imported `.opus`/`.ogg` albums preserve track order.
+- **Reliable MusicBrainz & Cover Art Lookup (PR #11)**:
+  - Added 4-attempt MusicBrainz retry with `Retry-After`/exponential backoff, `&toc=` fuzzy matching fallback, persistent `<discID>.json` disk caching, and non-blocking asynchronous cover art downloads, plus distinct lookup error vs. disc-not-found messages in the CD screen.
+- **Remote Queue & Playlist Fixes (PR #11)**:
+  - Queued the full visible list/album context when tapping tracks in Remote Tracks and Remote Album views, added on-demand sync fallback for Next/Previous in Local-Remote mode, and restored opening `PlaylistDetailPage` on tap from Remote → Playlists.
+- **Android In-Place APK Updates (PR #11)**:
+  - Configured persistent release keystore signing and tag-derived monotonic `versionCode` / `versionName` in `.github/workflows/release.yml` so future Android APKs update in place without uninstalling.
+
+---
+
 ## v0.4.0
 
 ### Highlights
