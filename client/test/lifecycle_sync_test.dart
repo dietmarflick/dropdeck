@@ -139,8 +139,12 @@ void main() {
     expect(find.text('Saved Mix'), findsOneWidget);
     expect(fakeApi.listPlaylistsCalls, 1);
 
-    // Simulate screen off (paused) -> screen on (resumed) -> refreshes player state & restores active playback.
+    // Simulate screen off (inactive -> hidden -> paused) -> screen on (hidden -> inactive -> resumed).
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
 
