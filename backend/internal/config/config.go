@@ -26,6 +26,7 @@ type Config struct {
 	CDImportTag      string
 	LyricsEnabled    bool
 	LyricsAPIBaseURL string
+	RadioAPIBaseURL  string
 }
 
 // Load parses flags and environment variables into a Config.
@@ -45,6 +46,7 @@ func Load() Config {
 		CDImportTag:      envOrDefault("DROPDECK_CD_IMPORT_TAG", "CD-Import"),
 		LyricsEnabled:    envBoolOrDefault("DROPDECK_LYRICS_ENABLED", true),
 		LyricsAPIBaseURL: envOrDefault("DROPDECK_LYRICS_API_URL", "https://lrclib.net"),
+		RadioAPIBaseURL:  envOrDefault("DROPDECK_RADIO_API_URL", ""),
 	}
 
 	flag.StringVar(&cfg.Addr, "addr", cfg.Addr, "HTTP listen address")
@@ -63,6 +65,7 @@ func Load() Config {
 	flag.StringVar(&cfg.CDImportTag, "cd-import-tag", cfg.CDImportTag, "Default searchable metadata tag written to imported CD tracks")
 	flag.BoolVar(&cfg.LyricsEnabled, "lyrics-enabled", cfg.LyricsEnabled, "Automatically fetch track lyrics from lrclib.net")
 	flag.StringVar(&cfg.LyricsAPIBaseURL, "lyrics-api-url", cfg.LyricsAPIBaseURL, "Base URL for lyrics API (defaults to https://lrclib.net)")
+	flag.StringVar(&cfg.RadioAPIBaseURL, "radio-api-url", cfg.RadioAPIBaseURL, "Base URL for Radio Browser API (defaults to automatic mirror discovery)")
 
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
@@ -75,7 +78,7 @@ func Load() Config {
 		fmt.Fprintf(out, "  DROPDECK_ALSA_DEVICE, DROPDECK_ALSA_MIXER, DROPDECK_DISCOVERY_PORT,\n")
 		fmt.Fprintf(out, "  DROPDECK_NOOP_PLAYER, DROPDECK_CD_DEVICE, DROPDECK_FFMPEG_PATH,\n")
 		fmt.Fprintf(out, "  DROPDECK_CD_IMPORT_FORMAT, DROPDECK_CD_IMPORT_BITRATE, DROPDECK_CD_IMPORT_TAG,\n")
-		fmt.Fprintf(out, "  DROPDECK_LYRICS_ENABLED, DROPDECK_LYRICS_API_URL\n\n")
+		fmt.Fprintf(out, "  DROPDECK_LYRICS_ENABLED, DROPDECK_LYRICS_API_URL, DROPDECK_RADIO_API_URL\n\n")
 		fmt.Fprintf(out, "Examples:\n")
 		fmt.Fprintf(out, "  %s --addr :8877 --data-dir ./data\n", filepath.Base(os.Args[0]))
 		fmt.Fprintf(out, "  %s --data-dir ./data --wipe-stale\n", filepath.Base(os.Args[0]))
@@ -99,6 +102,11 @@ func (c Config) CoversDir() string {
 // CDCacheDir returns the cached Audio CD cover art directory.
 func (c Config) CDCacheDir() string {
 	return filepath.Join(c.DataDir, "cd_cache")
+}
+
+// RadioCacheDir returns the cached Internet Radio favicon directory.
+func (c Config) RadioCacheDir() string {
+	return filepath.Join(c.DataDir, "radio_cache")
 }
 
 // UsersDir returns the root directory for per-user data and playlists.

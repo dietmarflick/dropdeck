@@ -10,6 +10,8 @@ class ConnectionSettings {
   final PlaybackTarget playbackTarget;
   final bool gaplessPlayback;
   final List<String> customMusicFolders;
+  final String radioCountryCode;
+  final String radioSearchScope;
 
   const ConnectionSettings({
     this.baseUrl = 'http://localhost:8877',
@@ -19,6 +21,8 @@ class ConnectionSettings {
     this.playbackTarget = PlaybackTarget.local,
     this.gaplessPlayback = false,
     this.customMusicFolders = const [],
+    this.radioCountryCode = '',
+    this.radioSearchScope = 'country',
   });
 
   bool get isConfigured => baseUrl.trim().isNotEmpty && username.trim().isNotEmpty;
@@ -31,6 +35,8 @@ class ConnectionSettings {
     PlaybackTarget? playbackTarget,
     bool? gaplessPlayback,
     List<String>? customMusicFolders,
+    String? radioCountryCode,
+    String? radioSearchScope,
   }) {
     return ConnectionSettings(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -40,6 +46,8 @@ class ConnectionSettings {
       playbackTarget: playbackTarget ?? this.playbackTarget,
       gaplessPlayback: gaplessPlayback ?? this.gaplessPlayback,
       customMusicFolders: customMusicFolders ?? this.customMusicFolders,
+      radioCountryCode: radioCountryCode ?? this.radioCountryCode,
+      radioSearchScope: radioSearchScope ?? this.radioSearchScope,
     );
   }
 }
@@ -54,11 +62,15 @@ class SettingsService {
   static const _kCustomFolders = 'dropdeck_custom_music_folders';
   static const _kStarredSha256s = 'dropdeck_starred_sha256s';
   static const _kStarredLocalPaths = 'dropdeck_starred_local_paths';
+  static const _kRadioCountryCode = 'dropdeck_radio_country_code';
+  static const _kRadioSearchScope = 'dropdeck_radio_search_scope';
 
   Future<ConnectionSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
     final targetStr = prefs.getString(_kPlaybackTarget);
     final target = targetStr == 'remote' ? PlaybackTarget.remote : PlaybackTarget.local;
+    final scopeStr = prefs.getString(_kRadioSearchScope);
+    final scope = scopeStr == 'international' ? 'international' : 'country';
     return ConnectionSettings(
       baseUrl: prefs.getString(_kBaseUrl) ?? 'http://localhost:8877',
       username: prefs.getString(_kUsername) ?? '',
@@ -67,6 +79,8 @@ class SettingsService {
       playbackTarget: target,
       gaplessPlayback: prefs.getBool(_kGaplessPlayback) ?? false,
       customMusicFolders: prefs.getStringList(_kCustomFolders) ?? const [],
+      radioCountryCode: (prefs.getString(_kRadioCountryCode) ?? '').toUpperCase(),
+      radioSearchScope: scope,
     );
   }
 
@@ -82,6 +96,11 @@ class SettingsService {
     );
     await prefs.setBool(_kGaplessPlayback, settings.gaplessPlayback);
     await prefs.setStringList(_kCustomFolders, settings.customMusicFolders);
+    await prefs.setString(_kRadioCountryCode, settings.radioCountryCode.trim().toUpperCase());
+    await prefs.setString(
+      _kRadioSearchScope,
+      settings.radioSearchScope == 'international' ? 'international' : 'country',
+    );
   }
 
   Future<({Set<String> sha256s, Set<String> localPaths})> loadStars() async {

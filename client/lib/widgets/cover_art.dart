@@ -164,6 +164,8 @@ class _CoverArtWidgetState extends State<CoverArtWidget> {
         if (sep > 0) {
           resolvedUrl = widget.api!.cdCoverUrl(rest.substring(0, sep));
         }
+      } else if (sha.startsWith('radio:')) {
+        resolvedUrl = widget.api!.radioFaviconUrl(sha.substring(6));
       }
       child = Image.network(
         resolvedUrl,
@@ -324,6 +326,8 @@ class _AmbientCoverBackdropState extends State<AmbientCoverBackdrop> {
         if (sep > 0) {
           resolvedUrl = widget.api!.cdCoverUrl(rest.substring(0, sep));
         }
+      } else if (sha.startsWith('radio:')) {
+        resolvedUrl = widget.api!.radioFaviconUrl(sha.substring(6));
       }
       artKey = 'remote:$sha';
       artLayer = Image.network(

@@ -40,6 +40,7 @@ class ApiClient {
 
   String coverUrl(String sha256) => _uri('/api/tracks/$sha256/cover').toString();
   String cdCoverUrl(String discId) => _uri('/api/cd/cover', {'disc_id': discId}).toString();
+  String radioFaviconUrl(String stationUuid) => _uri('/api/radio/stations/$stationUuid/favicon').toString();
 
   Uri _uri(String path, [Map<String, String>? query]) {
     final cleanBase = baseUrl.replaceAll(RegExp(r'/+$'), '');
@@ -345,6 +346,77 @@ class ApiClient {
       body: jsonEncode(settings.toJson()),
     );
     return CdImportSettings.fromJson(_decode(resp));
+  }
+
+  Future<List<RadioStation>> searchRadioStations({
+    String query = '',
+    String scope = 'country',
+    String countryCode = '',
+    int limit = 40,
+    int offset = 0,
+  }) async {
+    final params = <String, String>{
+      'scope': scope,
+      'limit': '$limit',
+      'offset': '$offset',
+    };
+    if (query.trim().isNotEmpty) params['q'] = query.trim();
+    if (countryCode.trim().isNotEmpty) params['country'] = countryCode.trim().toUpperCase();
+    final resp = await http.get(_uri('/api/radio/search', params), headers: _headers);
+    final data = _decode(resp);
+    return (data['stations'] as List<dynamic>? ?? const [])
+        .map((e) => RadioStation.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<RadioCountry>> listRadioCountries() async {
+    final resp = await http.get(_uri('/api/radio/countries'), headers: _headers);
+    final data = _decode(resp);
+    return (data['countries'] as List<dynamic>? ?? const [])
+        .map((e) => RadioCountry.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<RadioStation>> listRadioFavorites() async {
+    final resp = await http.get(_uri('/api/radio/favorites'), headers: _headers);
+    final data = _decode(resp);
+    return (data['stations'] as List<dynamic>? ?? const [])
+        .map((e) => RadioStation.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<RadioStation> addRadioFavorite(RadioStation station) async {
+    final resp = await http.put(
+      _uri('/api/radio/favorites/${Uri.encodeComponent(station.stationUuid)}'),
+      headers: _headers,
+      body: jsonEncode(station.toJson()),
+    );
+    final data = _decode(resp);
+    return RadioStation.fromJson(data['station'] as Map<String, dynamic>);
+  }
+
+  Future<void> removeRadioFavorite(String stationUuid) async {
+    final resp = await http.delete(
+      _uri('/api/radio/favorites/${Uri.encodeComponent(stationUuid)}'),
+      headers: _headers,
+    );
+    _decode(resp);
+  }
+
+  Future<PlayerState> playRadioStation(
+    RadioStation station, {
+    List<RadioStation>? queueStations,
+  }) async {
+    final resp = await http.post(
+      _uri('/api/radio/play'),
+      headers: _headers,
+      body: jsonEncode({
+        'station': station.toJson(),
+        if (queueStations != null && queueStations.isNotEmpty)
+          'queue_stations': queueStations.map((s) => s.toJson()).toList(),
+      }),
+    );
+    return PlayerState.fromJson(_decode(resp));
   }
 
   Future<PlayerState> _playerAction(String path, [Map<String, dynamic>? body]) async {

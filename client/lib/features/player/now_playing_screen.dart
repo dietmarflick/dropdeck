@@ -190,6 +190,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       builder: (context, _) {
         final st = widget.controller.playerState;
         final track = st.currentTrack;
+        final isRadio = !widget.controller.isLocalActive && (track?.isRadioTrack == true);
         final maxMs = st.durationMs > 0 ? st.durationMs.toDouble() : 1.0;
         final effectivePos = _effectivePositionMs(st);
         final posMs = (_draggingPositionMs ?? effectivePos.toDouble()).clamp(0.0, maxMs);
@@ -197,10 +198,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
         final sourceIcon = widget.controller.isLocalActive
             ? Icons.smartphone
-            : (track?.isCdTrack == true ? Icons.album : Icons.speaker);
+            : (track?.isCdTrack == true
+                ? Icons.album
+                : (isRadio ? Icons.radio : Icons.speaker));
         final sourceLabel = widget.controller.isLocalActive
             ? 'Local'
-            : (track?.isCdTrack == true ? 'CD' : 'Remote');
+            : (track?.isCdTrack == true ? 'CD' : (isRadio ? 'Radio' : 'Remote'));
 
         final backdrop = track == null
             ? const AmbientCoverBackdrop.empty()
@@ -225,7 +228,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               onPressed: () => Navigator.of(context).maybePop(),
             ),
             actions: [
-              if (track != null)
+              if (track != null && !isRadio)
                 IconButton(
                   tooltip: _showLyrics ? 'Show cover art' : 'Show lyrics',
                   icon: Icon(
@@ -234,7 +237,32 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ),
                   onPressed: _toggleLyrics,
                 ),
-              if (track != null && !track.isCdTrack)
+              if (track != null && isRadio)
+                IconButton(
+                  tooltip: widget.controller.isRadioStationFavorite(track.radioStationUuid)
+                      ? 'Remove from favourite radio'
+                      : 'Add to favourite radio',
+                  icon: Icon(
+                    widget.controller.isRadioStationFavorite(track.radioStationUuid)
+                        ? Icons.favorite
+                        : Icons.favorite_border,
+                    color: widget.controller.isRadioStationFavorite(track.radioStationUuid)
+                        ? Colors.pinkAccent
+                        : Colors.white70,
+                  ),
+                  onPressed: () async {
+                    try {
+                      await widget.controller.togglePlayingRadioFavorite(track);
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('$e')),
+                        );
+                      }
+                    }
+                  },
+                )
+              else if (track != null && !track.isCdTrack)
                 IconButton(
                   tooltip: widget.controller.isTrackStarred(track) ? 'Unstar song' : 'Star song',
                   icon: Icon(
@@ -271,7 +299,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       Expanded(
                         child: AnimatedSwitcher(
                           duration: const Duration(milliseconds: 250),
-                          child: _showLyrics && track != null
+                          child: _showLyrics && track != null && !isRadio
                               ? LyricsView(
                                   key: ValueKey('lyrics:${track.sha256}'),
                                   lyrics: _lyrics,
@@ -294,7 +322,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     final artSize = available.clamp(0.0, 480.0);
                                     return Center(
                                       child: GestureDetector(
-                                        onTap: track != null ? _toggleLyrics : null,
+                                        onTap: track != null && !isRadio ? _toggleLyrics : null,
                                         onVerticalDragEnd: (details) {
                                           if ((details.primaryVelocity ?? 0) > 450) {
                                             Navigator.of(context).maybePop();
@@ -329,7 +357,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                                           sha256: track.sha256,
                                                           size: artSize,
                                                           borderRadius: 24,
-                                                          fallbackIcon: Icons.album,
+                                                          fallbackIcon: isRadio ? Icons.radio : Icons.album,
                                                           expand: true,
                                                         ),
                                                 )
@@ -398,31 +426,63 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         ),
                       ],
                       const SizedBox(height: 12),
-                      Slider(
-                        value: posMs,
-                        min: 0,
-                        max: maxMs,
-                        onChanged: (v) => setState(() => _draggingPositionMs = v),
-                        onChangeEnd: (v) {
-                          final ms = v.toInt();
-                          setState(() {
-                            _draggingPositionMs = null;
-                            _anchorPosMs = ms;
-                            _anchorTime = DateTime.now();
-                          });
-                          widget.controller.seek(ms);
-                        },
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(formatDurationMs(posMs.toInt()), style: Theme.of(context).textTheme.bodySmall),
-                            Text(formatDurationMs(st.durationMs), style: Theme.of(context).textTheme.bodySmall),
-                          ],
+                      if (isRadio)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: Colors.redAccent.withAlpha(45),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: Colors.redAccent.withAlpha(160)),
+                                ),
+                                child: Text(
+                                  st.isPlaying ? 'LIVE' : st.status.toUpperCase(),
+                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                        color: Colors.redAccent,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 1.0,
+                                      ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                formatDurationMs(effectivePos),
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        )
+                      else ...[
+                        Slider(
+                          value: posMs,
+                          min: 0,
+                          max: maxMs,
+                          onChanged: (v) => setState(() => _draggingPositionMs = v),
+                          onChangeEnd: (v) {
+                            final ms = v.toInt();
+                            setState(() {
+                              _draggingPositionMs = null;
+                              _anchorPosMs = ms;
+                              _anchorTime = DateTime.now();
+                            });
+                            widget.controller.seek(ms);
+                          },
                         ),
-                      ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(formatDurationMs(posMs.toInt()), style: Theme.of(context).textTheme.bodySmall),
+                              Text(formatDurationMs(st.durationMs), style: Theme.of(context).textTheme.bodySmall),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -524,7 +584,11 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           final t = st.queue[idx];
                           final isCurrent = idx == st.queueIndex;
                           return ListTile(
-                            leading: Icon(isCurrent ? Icons.equalizer : Icons.music_note),
+                            leading: Icon(
+                              isCurrent
+                                  ? Icons.equalizer
+                                  : (t.isRadioTrack ? Icons.radio : Icons.music_note),
+                            ),
                             title: Text(
                               t.title,
                               style: isCurrent ? TextStyle(color: Theme.of(ctx).colorScheme.primary) : null,

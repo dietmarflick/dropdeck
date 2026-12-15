@@ -1,5 +1,20 @@
 # Release Notes
 
+## v0.6.0
+
+### Highlights
+- **Internet Radio Search & Direct Backend Playback (Closes #10)**:
+  - Pure-Go (`CGO_ENABLED=0`) `backend/internal/radio` service integrating with the Radio Browser API (automatic DNS/mirror discovery plus optional `--radio-api-url` / `DROPDECK_RADIO_API_URL` override), supporting **My Country** vs. **International** station search, popular station browsing, cached country list, and disk-cached station favicons (`GET /api/radio/stations/{uuid}/favicon`).
+  - Live backend streaming via `radio://` virtual URIs using `ffmpeg` (MP3, AAC/HE-AAC, HLS `.m3u8`, Ogg Vorbis, Opus, FLAC, legacy Shoutcast v1) with a pure-Go `beep/v2` fallback (MP3, Ogg Vorbis, FLAC), `.m3u`/`.pls` playlist resolution, a decoupled PCM ring buffer to prevent audio lock stalls, and live ICY `StreamTitle` updates broadcast over `/api/ws`.
+  - Live-stream safeguards in `player.Manager` (skip gapless preload, no-op seek, clean disconnect on Pause + live reconnect on Resume) and new `/api/radio/*` REST endpoints (`search`, `countries`, `favorites`, `play`, `favicon`).
+- **Favourite Radio Streams & Client UI (Closes #10)**:
+  - Per-user `user_radio_favorites` SQLite persistence synced to the Flutter client.
+  - Added a dedicated **Radio** tab (`RadioScreen`) with debounced search, **My Country (`XX`)** / **International** `SegmentedButton`, and a searchable persisted country picker.
+  - Displayed **Favourite Radio** directly on `PlaylistsScreen` with a **Search Radio** shortcut, one-tap playback queuing favourites for Next/Previous station zapping, and quick favourite removal.
+  - Updated `MiniPlayerBar`, `NowPlayingScreen`, and `CoverArtWidget` with `Radio` source badges, station favicons, `LIVE` indicator + elapsed listening time (replacing seek slider and hiding lyrics), and Favourite Radio toggling.
+
+---
+
 ## v0.5.0
 
 ### Highlights

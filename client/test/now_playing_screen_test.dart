@@ -181,4 +181,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(NowPlayingScreen), findsNothing);
   });
+
+  testWidgets('NowPlayingScreen displays live radio UI with LIVE badge, Radio source, and hides lyrics/seek slider',
+      (tester) async {
+    final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine())
+      ..connected = true
+      ..activePlayerTarget = PlaybackTarget.remote
+      ..remotePlayerState = const PlayerState(
+        status: 'playing',
+        currentTrack: Track(
+          sha256: 'radio:station-1',
+          ext: '.radio',
+          originalFilename: '',
+          title: 'FIP Radio',
+          artist: 'Miles Davis - So What',
+          album: 'France • AAC 192 kbps',
+          trackNumber: 0,
+          durationMs: 0,
+          fileSize: 0,
+          uploadedBy: '',
+          uploaders: [],
+        ),
+      );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: NowPlayingScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Radio'), findsOneWidget);
+    expect(find.text('LIVE'), findsOneWidget);
+    expect(find.text('FIP Radio'), findsOneWidget);
+    expect(find.byTooltip('Show lyrics'), findsNothing);
+    // Only 1 Slider should be present (volume), not 2 (no seek slider).
+    expect(find.byType(Slider), findsOneWidget);
+    expect(find.byTooltip('Add to favourite radio'), findsOneWidget);
+  });
 }

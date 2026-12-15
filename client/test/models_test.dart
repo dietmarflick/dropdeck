@@ -124,4 +124,48 @@ void main() {
       expect(formatFileSize(2 * 1024 * 1024 * 1024), '2.00 GB');
     });
   });
+
+  group('Internet Radio models', () {
+    test('Track detects radio: virtual tracks', () {
+      final radioTrack = Track.fromJson({
+        'sha256': 'radio:abc-123',
+        'ext': '.radio',
+        'title': 'DLF Kultur',
+        'artist': 'Germany • news',
+        'album': 'Germany • MP3 128 kbps',
+      });
+      expect(radioTrack.isRadioTrack, isTrue);
+      expect(radioTrack.isCdTrack, isFalse);
+      expect(radioTrack.radioStationUuid, 'abc-123');
+
+      final regular = Track.fromJson({'sha256': 'deadbeef'});
+      expect(regular.isRadioTrack, isFalse);
+      expect(regular.radioStationUuid, isNull);
+    });
+
+    test('RadioStation and RadioCountry parse and format cleanly', () {
+      final st = RadioStation.fromJson({
+        'station_uuid': 'u1',
+        'name': 'SomaFM',
+        'stream_url': 'https://ice.somafm.com/groovesalad',
+        'country': 'United States',
+        'country_code': 'us',
+        'codec': 'mp3',
+        'bitrate': 128,
+        'tags': 'ambient,chill,electronic',
+      });
+      expect(st.countryCode, 'US');
+      expect(st.subtitle, 'United States • MP3 128kbps • ambient, chill');
+      expect(st.toJson()['station_uuid'], 'u1');
+
+      final country = RadioCountry.fromJson({
+        'code': 'de',
+        'name': 'Germany',
+        'station_count': 4200,
+      });
+      expect(country.code, 'DE');
+      expect(country.name, 'Germany');
+      expect(country.stationCount, 4200);
+    });
+  });
 }

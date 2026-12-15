@@ -15,6 +15,7 @@ import (
 	"github.com/dropdeck/backend/internal/lyrics"
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
+	"github.com/dropdeck/backend/internal/radio"
 	"github.com/dropdeck/backend/internal/ws"
 )
 
@@ -29,6 +30,7 @@ type Server struct {
 	audioMode string
 	cd        *cd.Service
 	lyrics    *lyrics.Service
+	radio     *radio.Service
 }
 
 func New(
@@ -59,6 +61,11 @@ func (s *Server) SetCDService(cdSvc *cd.Service) {
 // SetLyricsService attaches a lyrics fetching/caching service to the HTTP server.
 func (s *Server) SetLyricsService(lyricsSvc *lyrics.Service) {
 	s.lyrics = lyricsSvc
+}
+
+// SetRadioService attaches an Internet Radio service to the HTTP server.
+func (s *Server) SetRadioService(radioSvc *radio.Service) {
+	s.radio = radioSvc
 }
 
 // Handler returns the root http.Handler with routing and CORS middleware.
@@ -114,6 +121,14 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/cd/import/cancel", s.handleCDImportCancel)
 	protected.HandleFunc("GET /api/cd/settings", s.handleCDGetSettings)
 	protected.HandleFunc("PUT /api/cd/settings", s.handleCDUpdateSettings)
+
+	protected.HandleFunc("GET /api/radio/search", s.handleRadioSearch)
+	protected.HandleFunc("GET /api/radio/countries", s.handleRadioCountries)
+	protected.HandleFunc("GET /api/radio/favorites", s.handleRadioFavorites)
+	protected.HandleFunc("PUT /api/radio/favorites/{uuid}", s.handleRadioAddFavorite)
+	protected.HandleFunc("DELETE /api/radio/favorites/{uuid}", s.handleRadioDeleteFavorite)
+	protected.HandleFunc("POST /api/radio/play", s.handleRadioPlay)
+	protected.HandleFunc("GET /api/radio/stations/{uuid}/favicon", s.handleRadioFavicon)
 
 	protected.Handle("GET /api/ws", s.hub)
 
@@ -527,7 +542,23 @@ func (s *Server) handlePlayerPlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	track, err := s.store.GetTrack(r.Context(), strings.TrimSpace(req.SHA256))
+	sha := strings.TrimSpace(req.SHA256)
+	if strings.HasPrefix(sha, "radio:") && s.radio != nil {
+		username := auth.UsernameFromContext(r.Context())
+		st, err := s.radio.PlayByUUID(r.Context(), username, strings.TrimPrefix(sha, "radio:"))
+		if errors.Is(err, radio.ErrStationNotFound) {
+			writeError(w, http.StatusNotFound, "radio station not found")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+		return
+	}
+
+	track, err := s.store.GetTrack(r.Context(), sha)
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "track not found")
 		return
@@ -894,6 +925,154 @@ func (s *Server) handleCDUpdateSettings(w http.ResponseWriter, r *http.Request) 
 		"device":           updated.Device,
 		"ffmpeg_available": ffOK,
 	})
+}
+
+func (s *Server) handleRadioSearch(w http.ResponseWriter, r *http.Request) {
+	if s.radio == nil {
+		writeError(w, http.StatusServiceUnavailable, "radio service unavailable")
+		return
+	}
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+
+	stations, err := s.radio.Search(r.Context(), radio.SearchOptions{
+		Query:       q.Get("q"),
+		Scope:       q.Get("scope"),
+		CountryCode: q.Get("country"),
+		Limit:       limit,
+		Offset:      offset,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stations": stations})
+}
+
+func (s *Server) handleRadioCountries(w http.ResponseWriter, r *http.Request) {
+	if s.radio == nil {
+		writeError(w, http.StatusServiceUnavailable, "radio service unavailable")
+		return
+	}
+	countries, err := s.radio.ListCountries(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"countries": countries})
+}
+
+func (s *Server) handleRadioFavorites(w http.ResponseWriter, r *http.Request) {
+	if s.radio == nil {
+		writeError(w, http.StatusServiceUnavailable, "radio service unavailable")
+		return
+	}
+	username := auth.UsernameFromContext(r.Context())
+	stations, err := s.radio.ListFavorites(r.Context(), username)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stations": stations})
+}
+
+func (s *Server) handleRadioAddFavorite(w http.ResponseWriter, r *http.Request) {
+	if s.radio == nil {
+		writeError(w, http.StatusServiceUnavailable, "radio service unavailable")
+		return
+	}
+	username := auth.UsernameFromContext(r.Context())
+	uuid := strings.TrimSpace(r.PathValue("uuid"))
+	var st db.RadioStation
+	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if uuid != "" {
+		st.StationUUID = uuid
+	}
+	saved, err := s.radio.AddFavorite(r.Context(), username, st)
+	if errors.Is(err, radio.ErrInvalidStation) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"station": saved})
+}
+
+func (s *Server) handleRadioDeleteFavorite(w http.ResponseWriter, r *http.Request) {
+	if s.radio == nil {
+		writeError(w, http.StatusServiceUnavailable, "radio service unavailable")
+		return
+	}
+	username := auth.UsernameFromContext(r.Context())
+	uuid := strings.TrimSpace(r.PathValue("uuid"))
+	if err := s.radio.RemoveFavorite(r.Context(), username, uuid); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleRadioPlay(w http.ResponseWriter, r *http.Request) {
+	if s.radio == nil {
+		writeError(w, http.StatusServiceUnavailable, "radio service unavailable")
+		return
+	}
+	username := auth.UsernameFromContext(r.Context())
+	var req radio.PlayRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+
+	var (
+		st  player.State
+		err error
+	)
+	if req.Station != nil {
+		st, err = s.radio.PlayStation(r.Context(), username, *req.Station, req.QueueStations)
+	} else {
+		st, err = s.radio.PlayByUUID(r.Context(), username, req.StationUUID)
+	}
+	if errors.Is(err, radio.ErrInvalidStation) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if errors.Is(err, radio.ErrStationNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleRadioFavicon(w http.ResponseWriter, r *http.Request) {
+	if s.radio == nil {
+		writeError(w, http.StatusNotFound, "favicon not found")
+		return
+	}
+	username := auth.UsernameFromContext(r.Context())
+	uuid := strings.TrimSpace(r.PathValue("uuid"))
+	favPath, contentType, err := s.radio.GetFaviconPath(r.Context(), username, uuid)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "favicon not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, favPath)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

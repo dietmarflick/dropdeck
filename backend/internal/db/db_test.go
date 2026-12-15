@@ -170,3 +170,106 @@ func TestTrackLyricsCRUDAndCascade(t *testing.T) {
 		t.Fatalf("expected cascade delete to remove lyrics, got %v", err)
 	}
 }
+
+func TestRadioFavoritesCRUDAndIsolation(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "radio.db")
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	if _, err := store.CreateUser(ctx, "alice", ""); err != nil {
+		t.Fatalf("CreateUser alice: %v", err)
+	}
+	if _, err := store.CreateUser(ctx, "bob", ""); err != nil {
+		t.Fatalf("CreateUser bob: %v", err)
+	}
+
+	empty, err := store.ListRadioFavorites(ctx, "alice")
+	if err != nil {
+		t.Fatalf("ListRadioFavorites empty: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("expected empty non-nil slice, got %+v", empty)
+	}
+
+	s1 := db.RadioStation{
+		StationUUID: "uuid-1",
+		Name:        "Alpha FM",
+		StreamURL:   "https://stream.example.com/alpha.mp3",
+		Homepage:    "https://alpha.example.com",
+		Favicon:     "https://alpha.example.com/icon.png",
+		Country:     "Germany",
+		CountryCode: "de",
+		Tags:        "news,talk",
+		Codec:       "MP3",
+		Bitrate:     128,
+	}
+	s2 := db.RadioStation{
+		StationUUID: "uuid-2",
+		Name:        "Beta Jazz",
+		StreamURL:   "https://stream.example.com/beta.aac",
+		Country:     "Austria",
+		CountryCode: "AT",
+		Codec:       "AAC",
+		Bitrate:     192,
+	}
+
+	if err := store.UpsertRadioFavorite(ctx, "alice", s1); err != nil {
+		t.Fatalf("UpsertRadioFavorite s1: %v", err)
+	}
+	if err := store.UpsertRadioFavorite(ctx, "alice", s2); err != nil {
+		t.Fatalf("UpsertRadioFavorite s2: %v", err)
+	}
+	if err := store.UpsertRadioFavorite(ctx, "bob", s1); err != nil {
+		t.Fatalf("UpsertRadioFavorite bob: %v", err)
+	}
+
+	// Update s1 in-place for alice.
+	s1Updated := s1
+	s1Updated.Name = "Alpha FM HD"
+	s1Updated.Bitrate = 320
+	if err := store.UpsertRadioFavorite(ctx, "alice", s1Updated); err != nil {
+		t.Fatalf("UpsertRadioFavorite update: %v", err)
+	}
+
+	gotAlice, err := store.ListRadioFavorites(ctx, "alice")
+	if err != nil {
+		t.Fatalf("ListRadioFavorites alice: %v", err)
+	}
+	if len(gotAlice) != 2 {
+		t.Fatalf("expected 2 favorites for alice, got %d", len(gotAlice))
+	}
+
+	gotOne, err := store.GetRadioFavorite(ctx, "alice", "uuid-1")
+	if err != nil {
+		t.Fatalf("GetRadioFavorite: %v", err)
+	}
+	if gotOne.Name != "Alpha FM HD" || gotOne.Bitrate != 320 || gotOne.CountryCode != "DE" {
+		t.Fatalf("unexpected updated station: %+v", gotOne)
+	}
+
+	foundAny, err := store.FindRadioFavoriteByUUID(ctx, "uuid-2")
+	if err != nil {
+		t.Fatalf("FindRadioFavoriteByUUID: %v", err)
+	}
+	if foundAny.Name != "Beta Jazz" {
+		t.Fatalf("unexpected FindRadioFavoriteByUUID: %+v", foundAny)
+	}
+
+	deleted, err := store.DeleteRadioFavorite(ctx, "alice", "uuid-1")
+	if err != nil || !deleted {
+		t.Fatalf("DeleteRadioFavorite alice uuid-1: deleted=%v err=%v", deleted, err)
+	}
+	if _, err := store.GetRadioFavorite(ctx, "alice", "uuid-1"); err != db.ErrNotFound {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+
+	// Bob's favourite must remain untouched.
+	gotBob, err := store.ListRadioFavorites(ctx, "bob")
+	if err != nil || len(gotBob) != 1 || gotBob[0].Name != "Alpha FM" {
+		t.Fatalf("expected bob's favorite untouched, got %+v err=%v", gotBob, err)
+	}
+}

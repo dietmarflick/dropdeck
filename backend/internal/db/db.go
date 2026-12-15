@@ -55,6 +55,22 @@ type TrackLyrics struct {
 	FetchedAt    time.Time `json:"fetched_at"`
 }
 
+type RadioStation struct {
+	StationUUID string    `json:"station_uuid"`
+	Name        string    `json:"name"`
+	StreamURL   string    `json:"stream_url"`
+	Homepage    string    `json:"homepage,omitempty"`
+	Favicon     string    `json:"favicon,omitempty"`
+	Country     string    `json:"country,omitempty"`
+	CountryCode string    `json:"country_code,omitempty"`
+	Tags        string    `json:"tags,omitempty"`
+	Codec       string    `json:"codec,omitempty"`
+	Bitrate     int       `json:"bitrate,omitempty"`
+	Votes       int       `json:"votes,omitempty"`
+	ClickCount  int       `json:"click_count,omitempty"`
+	CreatedAt   time.Time `json:"created_at,omitempty"`
+}
+
 type ArtistSummary struct {
 	Artist     string `json:"artist"`
 	TrackCount int    `json:"track_count"`
@@ -213,12 +229,29 @@ CREATE TABLE IF NOT EXISTS track_lyrics (
 	fetched_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS user_radio_favorites (
+	username     TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+	station_uuid TEXT NOT NULL,
+	name         TEXT NOT NULL,
+	stream_url   TEXT NOT NULL,
+	homepage     TEXT NOT NULL DEFAULT '',
+	favicon      TEXT NOT NULL DEFAULT '',
+	country      TEXT NOT NULL DEFAULT '',
+	country_code TEXT NOT NULL DEFAULT '',
+	tags         TEXT NOT NULL DEFAULT '',
+	codec        TEXT NOT NULL DEFAULT '',
+	bitrate      INTEGER NOT NULL DEFAULT 0,
+	created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (username, station_uuid)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
 CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_by ON tracks(uploaded_by);
 CREATE INDEX IF NOT EXISTS idx_playlists_username ON playlists(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_user_stars_username ON user_stars(username);
+CREATE INDEX IF NOT EXISTS idx_user_radio_favorites_username ON user_radio_favorites(username);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
@@ -994,4 +1027,132 @@ func (s *Store) UpsertTrackLyrics(ctx context.Context, l TrackLyrics) error {
 		sha, l.SyncedLyrics, l.PlainLyrics, instrumentalInt, source, status,
 	)
 	return err
+}
+
+// ListRadioFavorites returns all internet radio stations favourited by username, most recently added first.
+func (s *Store) ListRadioFavorites(ctx context.Context, username string) ([]RadioStation, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT station_uuid, name, stream_url, homepage, favicon, country, country_code, tags, codec, bitrate, created_at
+		FROM user_radio_favorites
+		WHERE username = ?
+		ORDER BY created_at DESC, name COLLATE NOCASE ASC`,
+		username,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	favorites := []RadioStation{}
+	for rows.Next() {
+		var st RadioStation
+		if err := rows.Scan(
+			&st.StationUUID, &st.Name, &st.StreamURL, &st.Homepage, &st.Favicon,
+			&st.Country, &st.CountryCode, &st.Tags, &st.Codec, &st.Bitrate, &st.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		favorites = append(favorites, st)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return favorites, nil
+}
+
+// UpsertRadioFavorite inserts or updates a favourited radio station for username.
+func (s *Store) UpsertRadioFavorite(ctx context.Context, username string, st RadioStation) error {
+	uuid := strings.TrimSpace(st.StationUUID)
+	name := strings.TrimSpace(st.Name)
+	streamURL := strings.TrimSpace(st.StreamURL)
+	if uuid == "" || name == "" || streamURL == "" {
+		return fmt.Errorf("station_uuid, name, and stream_url are required")
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO user_radio_favorites(
+			username, station_uuid, name, stream_url, homepage, favicon,
+			country, country_code, tags, codec, bitrate
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(username, station_uuid) DO UPDATE SET
+			name         = excluded.name,
+			stream_url   = excluded.stream_url,
+			homepage     = excluded.homepage,
+			favicon      = excluded.favicon,
+			country      = excluded.country,
+			country_code = excluded.country_code,
+			tags         = excluded.tags,
+			codec        = excluded.codec,
+			bitrate      = excluded.bitrate`,
+		username,
+		uuid,
+		name,
+		streamURL,
+		strings.TrimSpace(st.Homepage),
+		strings.TrimSpace(st.Favicon),
+		strings.TrimSpace(st.Country),
+		strings.ToUpper(strings.TrimSpace(st.CountryCode)),
+		strings.TrimSpace(st.Tags),
+		strings.TrimSpace(st.Codec),
+		st.Bitrate,
+	)
+	return err
+}
+
+// DeleteRadioFavorite removes a station from username's radio favourites.
+func (s *Store) DeleteRadioFavorite(ctx context.Context, username, stationUUID string) (bool, error) {
+	uuid := strings.TrimSpace(stationUUID)
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM user_radio_favorites WHERE username = ? AND station_uuid = ?`,
+		username, uuid,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// GetRadioFavorite returns a single favourited radio station for username, or ErrNotFound.
+func (s *Store) GetRadioFavorite(ctx context.Context, username, stationUUID string) (RadioStation, error) {
+	uuid := strings.TrimSpace(stationUUID)
+	var st RadioStation
+	err := s.db.QueryRowContext(ctx, `
+		SELECT station_uuid, name, stream_url, homepage, favicon, country, country_code, tags, codec, bitrate, created_at
+		FROM user_radio_favorites
+		WHERE username = ? AND station_uuid = ?`,
+		username, uuid,
+	).Scan(
+		&st.StationUUID, &st.Name, &st.StreamURL, &st.Homepage, &st.Favicon,
+		&st.Country, &st.CountryCode, &st.Tags, &st.Codec, &st.Bitrate, &st.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RadioStation{}, ErrNotFound
+	}
+	if err != nil {
+		return RadioStation{}, err
+	}
+	return st, nil
+}
+
+// FindRadioFavoriteByUUID returns any saved favourite radio station matching stationUUID across users.
+func (s *Store) FindRadioFavoriteByUUID(ctx context.Context, stationUUID string) (RadioStation, error) {
+	uuid := strings.TrimSpace(stationUUID)
+	var st RadioStation
+	err := s.db.QueryRowContext(ctx, `
+		SELECT station_uuid, name, stream_url, homepage, favicon, country, country_code, tags, codec, bitrate, created_at
+		FROM user_radio_favorites
+		WHERE station_uuid = ?
+		LIMIT 1`,
+		uuid,
+	).Scan(
+		&st.StationUUID, &st.Name, &st.StreamURL, &st.Homepage, &st.Favicon,
+		&st.Country, &st.CountryCode, &st.Tags, &st.Codec, &st.Bitrate, &st.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RadioStation{}, ErrNotFound
+	}
+	if err != nil {
+		return RadioStation{}, err
+	}
+	return st, nil
 }
