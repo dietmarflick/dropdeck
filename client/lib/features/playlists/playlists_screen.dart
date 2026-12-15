@@ -70,17 +70,24 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   }
 
   Future<void> _openPlaylist(PlaylistSummary summary) async {
-    final detail = await widget.controller.api.getPlaylist(summary.id);
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => _PlaylistDetailPage(
-          controller: widget.controller,
-          detail: detail,
-          onChanged: _load,
+    try {
+      final detail = await widget.controller.api.getPlaylist(summary.id);
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PlaylistDetailPage(
+            controller: widget.controller,
+            detail: detail,
+            onChanged: _load,
+          ),
         ),
-      ),
-    );
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to open playlist: $e')),
+      );
+    }
   }
 
   void _openStarredPlaylist() {
@@ -237,22 +244,23 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
   }
 }
 
-class _PlaylistDetailPage extends StatefulWidget {
+class PlaylistDetailPage extends StatefulWidget {
   final DropDeckController controller;
   final PlaylistDetail detail;
   final VoidCallback onChanged;
 
-  const _PlaylistDetailPage({
+  const PlaylistDetailPage({
+    super.key,
     required this.controller,
     required this.detail,
     required this.onChanged,
   });
 
   @override
-  State<_PlaylistDetailPage> createState() => _PlaylistDetailPageState();
+  State<PlaylistDetailPage> createState() => _PlaylistDetailPageState();
 }
 
-class _PlaylistDetailPageState extends State<_PlaylistDetailPage> {
+class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   late PlaylistDetail _detail;
   late PlaylistDetail _lastSyncedDetail;
   int _mutationVersion = 0;

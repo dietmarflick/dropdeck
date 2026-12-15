@@ -40,6 +40,7 @@ if ! id -u dropdeck >/dev/null 2>&1; then
   useradd --system --home-dir "${DATA_DIR}" --shell /usr/sbin/nologin dropdeck
 fi
 usermod -aG audio dropdeck
+usermod -aG cdrom dropdeck || true
 
 mkdir -p "${DATA_DIR}" "${ENV_DIR}"
 chown -R dropdeck:dropdeck "${DATA_DIR}"

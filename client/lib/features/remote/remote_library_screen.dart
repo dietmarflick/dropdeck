@@ -4,6 +4,7 @@ import '../../core/controller.dart';
 import '../../core/models.dart';
 import '../../widgets/cover_art.dart';
 import '../../widgets/remote_volume_sheet.dart';
+import '../playlists/playlists_screen.dart';
 
 class RemoteLibraryScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -141,6 +142,27 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
     }
   }
 
+  Future<void> _openPlaylist(PlaylistSummary summary) async {
+    try {
+      final detail = await widget.controller.api.getPlaylist(summary.id);
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PlaylistDetailPage(
+            controller: widget.controller,
+            detail: detail,
+            onChanged: _refresh,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to open playlist: $e')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!widget.controller.connected) {
@@ -260,7 +282,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
                 ),
               ],
             ),
-            onTap: () => widget.controller.playRemoteTrack(t),
+            onTap: () => widget.controller.playRemoteTrack(t, contextQueue: _tracks),
           );
         },
       ),
@@ -306,10 +328,14 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
           children: al.tracks
               .map((t) => ListTile(
                     contentPadding: const EdgeInsets.only(left: 32, right: 16),
-                    title: Text(t.title),
+                    title: Text(
+                      t.trackNumber > 0
+                          ? '${t.trackNumber.toString().padLeft(2, '0')}. ${t.title}'
+                          : t.title,
+                    ),
                     subtitle: Text('by ${t.uploadedBy}'),
                     trailing: Text(formatDurationMs(t.durationMs)),
-                    onTap: () => widget.controller.playRemoteTrack(t),
+                    onTap: () => widget.controller.playRemoteTrack(t, contextQueue: al.tracks),
                   ))
               .toList(),
         );
@@ -331,6 +357,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
             icon: const Icon(Icons.play_arrow),
             onPressed: () => widget.controller.playRemotePlaylist(p.id),
           ),
+          onTap: () => _openPlaylist(p),
         );
       },
     );

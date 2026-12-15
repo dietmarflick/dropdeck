@@ -257,12 +257,54 @@ func (s *Service) extractMetadata(filePath, originalFilename, ext string) extrac
 			}
 			trackNum, _ := m.Track()
 			meta.TrackNumber = trackNum
+
+			raw := m.Raw()
+			if meta.AlbumArtist == "" {
+				for _, key := range []string{"album_artist", "albumartist"} {
+					if v := rawTagString(raw, key); v != "" {
+						meta.AlbumArtist = v
+						break
+					}
+				}
+			}
+			if meta.TrackNumber == 0 {
+				for _, key := range []string{"tracknumber", "track"} {
+					if v := rawTagString(raw, key); v != "" {
+						if n := parseTrackNumberPrefix(v); n > 0 {
+							meta.TrackNumber = n
+							break
+						}
+					}
+				}
+			}
 		}
 		f.Close()
 	}
 
 	meta.DurationMs = s.decodeDurationMs(filePath, ext)
 	return meta
+}
+
+func rawTagString(raw map[string]any, key string) string {
+	for k, v := range raw {
+		if strings.EqualFold(k, key) {
+			if s, ok := v.(string); ok {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func parseTrackNumberPrefix(s string) int {
+	if idx := strings.IndexByte(s, '/'); idx >= 0 {
+		s = s[:idx]
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // GetCoverPath returns the cached cover image path and MIME content type for a track.

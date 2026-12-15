@@ -31,3 +31,8 @@ client/macos/Flutter/ephemeral/
 client/linux/flutter/ephemeral/
 client/windows/flutter/ephemeral/
 client/.metadata
+
+# Android release signing
+*.jks
+*.keystore
+key.properties

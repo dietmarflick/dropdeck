@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -24,6 +25,9 @@ const (
 	cdromLBA     = 0x01
 	cdromLeadout = 0xAA
 
+	cdslCurrent = uintptr(0x7fffffff)
+
+	cdsNoInfo        = 0
 	cdsNoDisc        = 1
 	cdsTrayOpen      = 2
 	cdsDriveNotReady = 3
@@ -40,7 +44,7 @@ type linuxTOCHdr struct {
 
 type linuxTOCEntry struct {
 	track    uint8
-	ctrlAdr  uint8
+	adrCtrl  uint8
 	format   uint8
 	pad0     uint8
 	addr     [4]byte
@@ -53,7 +57,13 @@ type linuxReadAudio struct {
 	addrFormat uint8
 	pad0       [3]byte
 	nframes    int32
-	buf        uintptr
+	buf        *byte
+}
+
+func linuxTOCEntryIsAudio(adrCtrl uint8) bool {
+	// On little-endian Linux (<uapi/linux/cdrom.h>), cdte_adr occupies bits 0..3
+	// and cdte_ctrl occupies bits 4..7. Bit 0x04 in cdte_ctrl marks a data track.
+	return ((adrCtrl >> 4) & 0x04) == 0
 }
 
 type linuxDrive struct {
@@ -103,14 +113,19 @@ func (d *linuxDrive) Status() (DriveStatus, error) {
 	}
 	defer unix.Close(fd)
 
-	drvStatus, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromDriveStatus, 0)
+	drvStatus, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromDriveStatus, cdslCurrent)
 	if errno != 0 {
 		if errno == unix.ENOMEDIUM {
 			return DriveStatusEmpty, nil
 		}
+		if errno == unix.ENOSYS || errno == unix.EINVAL {
+			return statusFromTOC(fd)
+		}
 		return DriveStatusNotReady, errno
 	}
 	switch int(drvStatus) {
+	case cdsNoInfo:
+		return statusFromTOC(fd)
 	case cdsNoDisc:
 		return DriveStatusEmpty, nil
 	case cdsTrayOpen:
@@ -120,7 +135,13 @@ func (d *linuxDrive) Status() (DriveStatus, error) {
 	case cdsDiscOK:
 		discStatus, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromDiscStatus, 0)
 		if errno != 0 {
+			if errno == unix.ENOSYS || errno == unix.EINVAL {
+				return statusFromTOC(fd)
+			}
 			return DriveStatusNotReady, errno
+		}
+		if int(discStatus) == cdsNoInfo {
+			return statusFromTOC(fd)
 		}
 		if int(discStatus) == cdsAudio || int(discStatus) == cdsMixed {
 			return DriveStatusAudioDisc, nil
@@ -131,13 +152,30 @@ func (d *linuxDrive) Status() (DriveStatus, error) {
 	}
 }
 
+func statusFromTOC(fd int) (DriveStatus, error) {
+	toc, err := readTOCFromFD(fd)
+	if err != nil {
+		if errors.Is(err, unix.ENOMEDIUM) || errors.Is(err, unix.EIO) || errors.Is(err, ErrNoDisc) {
+			return DriveStatusEmpty, nil
+		}
+		return DriveStatusNotReady, err
+	}
+	if len(toc.AudioTracks()) > 0 {
+		return DriveStatusAudioDisc, nil
+	}
+	return DriveStatusDataDisc, nil
+}
+
 func (d *linuxDrive) ReadTOC() (TOC, error) {
 	fd, _, err := d.openFD()
 	if err != nil {
 		return TOC{}, err
 	}
 	defer unix.Close(fd)
+	return readTOCFromFD(fd)
+}
 
+func readTOCFromFD(fd int) (TOC, error) {
 	var hdr linuxTOCHdr
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromReadTOCHdr, uintptr(unsafe.Pointer(&hdr))); errno != 0 {
 		return TOC{}, fmt.Errorf("CDROMREADTOCHDR: %w", errno)
@@ -155,9 +193,7 @@ func (d *linuxDrive) ReadTOC() (TOC, error) {
 			return 0, false, fmt.Errorf("CDROMREADTOCENTRY(%d): %w", track, errno)
 		}
 		lbaVal := int(int32(binary.LittleEndian.Uint32(entry.addr[:])))
-		// On little-endian Linux, cdte_ctrl is the low 4 bits; bit 0x04 indicates a data track.
-		audio := (entry.ctrlAdr & 0x04) == 0
-		return lbaVal, audio, nil
+		return lbaVal, linuxTOCEntryIsAudio(entry.adrCtrl), nil
 	}
 
 	leadoutLBA, _, err := readEntry(cdromLeadout)
@@ -226,7 +262,7 @@ func (d *linuxDrive) ReadSectors(startLBA int, count int, buf []byte) (int, erro
 		binary.LittleEndian.PutUint32(ra.addr[:], uint32(int32(lba)))
 		ra.addrFormat = cdromLBA
 		ra.nframes = int32(chunk)
-		ra.buf = uintptr(unsafe.Pointer(&buf[readTotal*SectorSize]))
+		ra.buf = &buf[readTotal*SectorSize]
 
 		var lastErrno unix.Errno
 		success := false
@@ -238,6 +274,7 @@ func (d *linuxDrive) ReadSectors(startLBA int, count int, buf []byte) (int, erro
 			}
 			lastErrno = errno
 		}
+		runtime.KeepAlive(buf)
 		if !success {
 			return readTotal, fmt.Errorf("CDROMREADAUDIO(lba=%d, n=%d): %w", lba, chunk, lastErrno)
 		}

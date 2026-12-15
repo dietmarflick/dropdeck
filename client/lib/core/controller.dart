@@ -18,7 +18,7 @@ import 'ws_client.dart';
 
 class DropDeckController extends ChangeNotifier {
   final SettingsService settingsService = SettingsService();
-  final ApiClient api = ApiClient();
+  final ApiClient api;
   final WsClient ws = WsClient();
   final LocalLibraryService localLibrary = LocalLibraryService();
   late final BackgroundSyncService backgroundSync;
@@ -68,9 +68,11 @@ class DropDeckController extends ChangeNotifier {
   StreamSubscription? _cdSub;
 
   DropDeckController({
+    ApiClient? apiClient,
     LocalPlaybackEngine? localEngine,
     Future<TrackLyrics> Function(Track track, {bool refresh})? lyricsFetcher,
-  }) : _lyricsFetcher = lyricsFetcher {
+  })  : api = apiClient ?? ApiClient(),
+        _lyricsFetcher = lyricsFetcher {
     backgroundSync = BackgroundSyncService(ApiSyncBackendClient(api));
     localPlayer = LocalPlayerService(engine: localEngine);
 
@@ -338,13 +340,23 @@ class DropDeckController extends ChangeNotifier {
   }
 
   /// Plays a track from the Remote view (always targets the remote server).
-  Future<void> playRemoteTrack(Track track) async {
+  /// When [contextQueue] is provided, replaces the remote queue with those tracks
+  /// starting at [track] so Next/Previous jump through the list or album.
+  Future<void> playRemoteTrack(Track track, {List<Track>? contextQueue}) async {
     if (localPlayer.state.isPlaying) {
       await localPlayer.pause();
     }
     _clearRemoteContextQueue();
     activePlayerTarget = PlaybackTarget.remote;
-    remotePlayerState = await api.playTrack(track.sha256);
+    if (contextQueue != null && contextQueue.isNotEmpty) {
+      final startIdx = contextQueue.indexWhere((t) => t.sha256 == track.sha256);
+      remotePlayerState = await api.replaceQueue(
+        contextQueue.map((t) => t.sha256).toList(),
+        startIndex: startIdx >= 0 ? startIdx : 0,
+      );
+    } else {
+      remotePlayerState = await api.playTrack(track.sha256);
+    }
     notifyListeners();
   }
 
@@ -536,7 +548,27 @@ class DropDeckController extends ChangeNotifier {
     if (isLocalActive) {
       await localPlayer.next();
     } else {
+      if (_remoteContextQueue.isNotEmpty &&
+          remotePlayerState.queueIndex + 1 >= remotePlayerState.queue.length) {
+        int? targetIdx;
+        if (_remoteContextIndex + 1 < _remoteContextQueue.length) {
+          targetIdx = _remoteContextIndex + 1;
+        } else if (remotePlayerState.repeat == 'all') {
+          targetIdx = 0;
+        }
+        if (targetIdx != null) {
+          _remoteContextGen++;
+          _remoteContextIndex = targetIdx;
+          _prefetchedNextPath = null;
+          final remoteTrack = await backgroundSync.ensureSynced(_remoteContextQueue[targetIdx]);
+          remotePlayerState = await api.replaceQueue([remoteTrack.sha256], startIndex: 0);
+          unawaited(_prefetchNextContextTrack());
+          notifyListeners();
+          return;
+        }
+      }
       remotePlayerState = await api.next();
+      _onRemotePlayerStateUpdated(remotePlayerState);
       notifyListeners();
     }
   }
@@ -545,7 +577,21 @@ class DropDeckController extends ChangeNotifier {
     if (isLocalActive) {
       await localPlayer.previous();
     } else {
+      if (_remoteContextQueue.isNotEmpty &&
+          remotePlayerState.positionMs <= 3000 &&
+          remotePlayerState.queueIndex <= 0 &&
+          _remoteContextIndex > 0) {
+        _remoteContextGen++;
+        _remoteContextIndex--;
+        _prefetchedNextPath = null;
+        final remoteTrack = await backgroundSync.ensureSynced(_remoteContextQueue[_remoteContextIndex]);
+        remotePlayerState = await api.replaceQueue([remoteTrack.sha256], startIndex: 0);
+        unawaited(_prefetchNextContextTrack());
+        notifyListeners();
+        return;
+      }
       remotePlayerState = await api.previous();
+      _onRemotePlayerStateUpdated(remotePlayerState);
       notifyListeners();
     }
   }

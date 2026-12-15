@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -42,6 +43,7 @@ type Service struct {
 	state        CDState
 	settings     ImportSettings
 	releases     []ReleaseDetail
+	currentTOC   *TOC
 	importCancel context.CancelFunc
 	closed       bool
 
@@ -240,6 +242,16 @@ func (s *Service) PollNow() {
 	s.pollOnce()
 }
 
+func (s *Service) isCDPlaying() bool {
+	if s.player == nil {
+		return false
+	}
+	st := s.player.State()
+	return st.Status == player.StatusPlaying &&
+		st.CurrentTrack != nil &&
+		strings.HasPrefix(st.CurrentTrack.SHA256, "cd:")
+}
+
 func (s *Service) pollOnce() {
 	s.mu.Lock()
 	if s.closed || (s.state.ImportJob != nil && s.state.ImportJob.Active) {
@@ -253,20 +265,29 @@ func (s *Service) pollOnce() {
 	prevStatus := s.state.Status
 	s.mu.Unlock()
 
+	if s.isCDPlaying() {
+		return
+	}
+
 	s.driveMu.Lock()
 	devPath := s.drive.DevicePath()
 	drvStatus, err := s.drive.Status()
 	s.driveMu.Unlock()
 
 	if err != nil {
+		errMsg := err.Error()
+		if os.IsPermission(err) {
+			errMsg = fmt.Sprintf("%s (ensure service user has access to %s, e.g. via cdrom group)", errMsg, devPath)
+		}
 		s.mu.Lock()
-		changed := s.state.Error != err.Error() || s.state.Status != "error"
+		changed := s.state.Error != errMsg || s.state.Status != "error" || s.state.Device != devPath
 		s.state.DriveAvailable = devPath != ""
 		s.state.Device = devPath
 		s.state.Status = "error"
-		s.state.Error = err.Error()
+		s.state.Error = errMsg
 		s.mu.Unlock()
 		if changed {
+			log.Printf("cd: drive %s status error: %s", devPath, errMsg)
 			s.notify()
 		}
 		return
@@ -275,6 +296,9 @@ func (s *Service) pollOnce() {
 	if drvStatus == DriveStatusNoDrive || devPath == "" {
 		s.clearDisc("no_drive", false, "", "")
 		if prevDriveAvail || prevPresent || prevStatus != "no_drive" || prevDevice != "" {
+			if prevPresent {
+				log.Printf("cd: drive %s removed", prevDevice)
+			}
 			s.notify()
 		}
 		return
@@ -287,6 +311,11 @@ func (s *Service) pollOnce() {
 		}
 		s.clearDisc(statusStr, true, devPath, "")
 		if !prevDriveAvail || prevPresent || prevStatus != statusStr || prevDevice != devPath {
+			if !prevDriveAvail {
+				log.Printf("cd: optical drive detected at %s (%s)", devPath, drvStatus)
+			} else if prevPresent {
+				log.Printf("cd: disc removed from %s", devPath)
+			}
 			s.notify()
 		}
 		return
@@ -296,10 +325,34 @@ func (s *Service) pollOnce() {
 	toc, err := s.drive.ReadTOC()
 	s.driveMu.Unlock()
 	if err != nil {
+		errMsg := fmt.Sprintf("read TOC failed: %v", err)
+		s.mu.Lock()
+		changed := s.state.Error != errMsg || s.state.Status != "error"
+		s.state.DriveAvailable = true
+		s.state.Device = devPath
+		s.state.Status = "error"
+		s.state.Error = errMsg
+		s.mu.Unlock()
+		if changed {
+			log.Printf("cd: %s (%s)", errMsg, devPath)
+			s.notify()
+		}
 		return
 	}
 	discID, err := ComputeDiscID(toc)
 	if err != nil {
+		errMsg := fmt.Sprintf("compute disc ID failed: %v", err)
+		s.mu.Lock()
+		changed := s.state.Error != errMsg || s.state.Status != "error"
+		s.state.DriveAvailable = true
+		s.state.Device = devPath
+		s.state.Status = "error"
+		s.state.Error = errMsg
+		s.mu.Unlock()
+		if changed {
+			log.Printf("cd: %s (%s)", errMsg, devPath)
+			s.notify()
+		}
 		return
 	}
 
@@ -308,6 +361,7 @@ func (s *Service) pollOnce() {
 	}
 
 	audioTracks := toc.AudioTracks()
+	log.Printf("cd: audio CD detected on %s (disc_id=%s, tracks=%d)", devPath, discID, len(audioTracks))
 	cdTracks := make([]CDTrack, 0, len(audioTracks))
 	for _, tr := range audioTracks {
 		sectors := tr.EndLBA - tr.StartLBA
@@ -325,8 +379,10 @@ func (s *Service) pollOnce() {
 		})
 	}
 
+	tocCopy := toc
 	s.mu.Lock()
 	s.releases = nil
+	s.currentTOC = &tocCopy
 	s.state = CDState{
 		DriveAvailable:  true,
 		Device:          devPath,
@@ -341,7 +397,7 @@ func (s *Service) pollOnce() {
 	s.mu.Unlock()
 	s.notify()
 
-	go s.fetchMetadataAsync(discID, len(cdTracks))
+	go s.fetchMetadataAsync(discID, len(cdTracks), &tocCopy, false)
 }
 
 func (s *Service) clearDisc(status string, driveAvail bool, device, errMsg string) {
@@ -349,6 +405,7 @@ func (s *Service) clearDisc(status string, driveAvail bool, device, errMsg strin
 	hadDisc := s.state.DiscPresent
 	cancel := s.importCancel
 	s.releases = nil
+	s.currentTOC = nil
 	s.state = CDState{
 		DriveAvailable:  driveAvail,
 		Device:          device,
@@ -380,16 +437,17 @@ func (s *Service) stopCDPlaybackIfActive() {
 	}
 }
 
-func (s *Service) fetchMetadataAsync(discID string, trackCount int) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *Service) fetchMetadataAsync(discID string, trackCount int, toc *TOC, forceRefresh bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 
-	res, err := s.meta.LookupDisc(ctx, discID, trackCount)
+	res, err := s.meta.LookupDiscWithTOC(ctx, discID, trackCount, toc, forceRefresh)
 	if err != nil {
 		status := "error"
 		if errors.Is(err, ErrDiscNotFound) {
 			status = "not_found"
 		}
+		log.Printf("cd: metadata lookup for %s finished (%s): %v", discID, status, err)
 		s.mu.Lock()
 		if s.state.DiscID == discID {
 			s.state.MetadataStatus = status
@@ -400,6 +458,7 @@ func (s *Service) fetchMetadataAsync(discID string, trackCount int) {
 	}
 
 	relOpts := make([]ReleaseOption, 0, len(res.Releases))
+	releaseIDs := make([]string, 0, len(res.Releases))
 	for _, r := range res.Releases {
 		relOpts = append(relOpts, ReleaseOption{
 			ID:      r.ID,
@@ -408,12 +467,18 @@ func (s *Service) fetchMetadataAsync(discID string, trackCount int) {
 			Date:    r.Date,
 			Country: r.Country,
 		})
+		if r.ID != "" {
+			releaseIDs = append(releaseIDs, r.ID)
+		}
 	}
 
 	selected := res.Releases[0]
-	_, _, coverErr := s.meta.FetchCover(ctx, discID, selected.ID, false)
-	hasCover := coverErr == nil
+	_, _, hasCover := s.meta.CachedCover(discID)
+	if forceRefresh {
+		hasCover = false
+	}
 
+	log.Printf("cd: metadata found for %s: %s - %s (%d release(s))", discID, selected.Artist, selected.Title, len(res.Releases))
 	s.mu.Lock()
 	if s.state.DiscID != discID {
 		s.mu.Unlock()
@@ -425,6 +490,31 @@ func (s *Service) fetchMetadataAsync(discID string, trackCount int) {
 	s.state.MetadataStatus = "found"
 	s.mu.Unlock()
 	s.notify()
+
+	if !hasCover && len(releaseIDs) > 0 {
+		go s.fetchCoverAsync(discID, releaseIDs, forceRefresh)
+	}
+}
+
+func (s *Service) fetchCoverAsync(discID string, releaseIDs []string, forceRefresh bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	maxTries := len(releaseIDs)
+	if maxTries > 3 {
+		maxTries = 3
+	}
+	for i := 0; i < maxTries; i++ {
+		if _, _, err := s.meta.FetchCover(ctx, discID, releaseIDs[i], forceRefresh && i == 0); err == nil {
+			s.mu.Lock()
+			if s.state.DiscID == discID {
+				s.state.HasCover = true
+			}
+			s.mu.Unlock()
+			s.notify()
+			return
+		}
+	}
 }
 
 func (s *Service) applyReleaseLocked(rel ReleaseDetail, hasCover bool) {
@@ -455,6 +545,7 @@ func (s *Service) RefreshLookup(ctx context.Context, releaseID string) (CDState,
 	}
 	discID := s.state.DiscID
 	trackCount := len(s.state.Tracks)
+	toc := s.currentTOC
 	var chosen *ReleaseDetail
 	if releaseID != "" {
 		for i := range s.releases {
@@ -484,7 +575,7 @@ func (s *Service) RefreshLookup(ctx context.Context, releaseID string) (CDState,
 	s.mu.Unlock()
 	s.notify()
 
-	s.fetchMetadataAsync(discID, trackCount)
+	s.fetchMetadataAsync(discID, trackCount, toc, true)
 	return s.State(), nil
 }
 
