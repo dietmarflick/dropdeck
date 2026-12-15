@@ -68,6 +68,7 @@ if ! id -u dropdeck >/dev/null 2>&1; then
   useradd --system --home-dir "${DATA_DIR}" --shell /usr/sbin/nologin dropdeck
 fi
 usermod -aG audio dropdeck || true
+usermod -aG cdrom dropdeck || true
 
 mkdir -p "${DATA_DIR}" "${ENV_DIR}"
 chown -R dropdeck:dropdeck "${DATA_DIR}"
@@ -91,7 +92,7 @@ Wants=network-online.target
 Type=simple
 User=dropdeck
 Group=dropdeck
-SupplementaryGroups=audio
+SupplementaryGroups=audio cdrom
 EnvironmentFile=-/etc/dropdeck/dropdeck.env
 WorkingDirectory=/var/lib/dropdeck
 ExecStart=/usr/local/bin/dropdeck
@@ -119,6 +120,11 @@ DROPDECK_ALSA_DEVICE=default
 # DROPDECK_ALSA_MIXER=Master
 DROPDECK_DISCOVERY_PORT=8877
 DROPDECK_NOOP_PLAYER=false
+DROPDECK_CD_DEVICE=auto
+DROPDECK_FFMPEG_PATH=ffmpeg
+DROPDECK_CD_IMPORT_FORMAT=opus
+DROPDECK_CD_IMPORT_BITRATE=160
+DROPDECK_CD_IMPORT_TAG=CD-Import
 EOF
   chmod 644 "${ENV_FILE}"
   echo "Created ${ENV_FILE} with default settings (port 8877)."

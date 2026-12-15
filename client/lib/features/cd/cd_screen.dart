@@ -336,10 +336,16 @@ class _CdScreenState extends State<CdScreen> {
                       'Looking up track names and cover art...',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
                     ),
-                  ] else if (cd.metadataStatus == 'not_found' || cd.metadataStatus == 'error') ...[
+                  ] else if (cd.metadataStatus == 'error') ...[
                     const SizedBox(height: 10),
                     Text(
-                      'Online metadata not found. You can still play directly or enter Artist & Album when importing.',
+                      'Online lookup temporarily failed. Tap Refresh to try again, or enter Artist & Album when importing.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.amberAccent),
+                    ),
+                  ] else if (cd.metadataStatus == 'not_found') ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Album not found online. You can still play directly or enter Artist & Album when importing.',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.amberAccent),
                     ),
                   ],

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -15,7 +18,7 @@ import (
 const (
 	defaultMusicBrainzURL = "https://musicbrainz.org/ws/2"
 	defaultCoverArtURL    = "https://coverartarchive.org"
-	defaultUserAgent      = "DropDeck/1.0 (https://github.com/dropdeck/dropdeck)"
+	defaultUserAgent      = "DropDeck/1.0 ( https://github.com/dietmarflick/dropdeck )"
 	maxCoverSizeBytes     = 10 << 20 // 10 MB
 )
 
@@ -41,34 +44,52 @@ type LookupResult struct {
 
 // MetadataClient fetches CD track metadata from MusicBrainz and cover art from Cover Art Archive.
 type MetadataClient struct {
-	httpClient *http.Client
-	mbBaseURL  string
-	caaBaseURL string
-	userAgent  string
-	cacheDir   string
+	httpClient  *http.Client
+	mbBaseURL   string
+	caaBaseURL  string
+	userAgent   string
+	cacheDir    string
+	retryDelays []time.Duration
+}
+
+func defaultHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
+		},
+	}
 }
 
 func NewMetadataClient(cacheDir string) *MetadataClient {
 	return &MetadataClient{
-		httpClient: &http.Client{Timeout: 10 * time.Second},
-		mbBaseURL:  defaultMusicBrainzURL,
-		caaBaseURL: defaultCoverArtURL,
-		userAgent:  defaultUserAgent,
-		cacheDir:   cacheDir,
+		httpClient:  defaultHTTPClient(),
+		mbBaseURL:   defaultMusicBrainzURL,
+		caaBaseURL:  defaultCoverArtURL,
+		userAgent:   defaultUserAgent,
+		cacheDir:    cacheDir,
+		retryDelays: []time.Duration{800 * time.Millisecond, 1600 * time.Millisecond, 3200 * time.Millisecond},
 	}
 }
 
 // NewMetadataClientWithURLs constructs a MetadataClient with custom base URLs (for testing).
 func NewMetadataClientWithURLs(cacheDir, mbBaseURL, caaBaseURL string, httpClient *http.Client) *MetadataClient {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		httpClient = defaultHTTPClient()
 	}
 	return &MetadataClient{
-		httpClient: httpClient,
-		mbBaseURL:  strings.TrimRight(mbBaseURL, "/"),
-		caaBaseURL: strings.TrimRight(caaBaseURL, "/"),
-		userAgent:  defaultUserAgent,
-		cacheDir:   cacheDir,
+		httpClient:  httpClient,
+		mbBaseURL:   strings.TrimRight(mbBaseURL, "/"),
+		caaBaseURL:  strings.TrimRight(caaBaseURL, "/"),
+		userAgent:   defaultUserAgent,
+		cacheDir:    cacheDir,
+		retryDelays: []time.Duration{800 * time.Millisecond, 1600 * time.Millisecond, 3200 * time.Millisecond},
 	}
 }
 
@@ -131,33 +152,198 @@ func joinArtistCredit(credits []mbArtistCredit) string {
 	return strings.TrimSpace(b.String())
 }
 
+func formatMusicBrainzTOC(toc TOC) string {
+	audio := toc.AudioTracks()
+	if len(audio) == 0 {
+		return ""
+	}
+	first := audio[0].Number
+	last := audio[len(audio)-1].Number
+	leadoutOffset := toc.LeadoutLBA + 150
+	for _, tr := range toc.Tracks {
+		if !tr.IsAudio && tr.Number == last+1 {
+			leadoutOffset = tr.StartLBA + 150 - 11400
+			break
+		}
+	}
+	parts := make([]string, 0, 3+len(audio))
+	parts = append(parts, strconv.Itoa(first), strconv.Itoa(last), strconv.Itoa(leadoutOffset))
+	for _, tr := range audio {
+		parts = append(parts, strconv.Itoa(tr.StartLBA+150))
+	}
+	return strings.Join(parts, "+")
+}
+
+func (c *MetadataClient) metaCachePath(discID string) string {
+	if c.cacheDir == "" || discID == "" {
+		return ""
+	}
+	return filepath.Join(c.cacheDir, discID+".json")
+}
+
+func (c *MetadataClient) loadCachedMetadata(discID string) (*LookupResult, bool) {
+	p := c.metaCachePath(discID)
+	if p == "" {
+		return nil, false
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil, false
+	}
+	var res LookupResult
+	if err := json.Unmarshal(raw, &res); err != nil || len(res.Releases) == 0 {
+		return nil, false
+	}
+	return &res, true
+}
+
+func (c *MetadataClient) saveCachedMetadata(res *LookupResult) {
+	p := c.metaCachePath(res.DiscID)
+	if p == "" {
+		return
+	}
+	_ = os.MkdirAll(c.cacheDir, 0o755)
+	data, err := json.Marshal(res)
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err == nil {
+		_ = os.Rename(tmp, p)
+	}
+}
+
+func isRetryableStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusInternalServerError ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+func retryDelayForResponse(resp *http.Response, fallback time.Duration) time.Duration {
+	if resp != nil {
+		if raw := strings.TrimSpace(resp.Header.Get("Retry-After")); raw != "" {
+			if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+				d := time.Duration(secs) * time.Second
+				if d > 5*time.Second {
+					d = 5 * time.Second
+				}
+				return d
+			}
+		}
+	}
+	return fallback
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 func (c *MetadataClient) LookupDisc(ctx context.Context, discID string, trackCount int) (*LookupResult, error) {
-	url := fmt.Sprintf("%s/discid/%s?inc=artist-credits+recordings&fmt=json", c.mbBaseURL, discID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", c.userAgent)
-	req.Header.Set("Accept", "application/json")
+	return c.LookupDiscWithTOC(ctx, discID, trackCount, nil, false)
+}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrDiscNotFound
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("musicbrainz returned HTTP %d", resp.StatusCode)
+func (c *MetadataClient) LookupDiscWithTOC(ctx context.Context, discID string, trackCount int, toc *TOC, forceRefresh bool) (*LookupResult, error) {
+	if !forceRefresh {
+		if cached, ok := c.loadCachedMetadata(discID); ok {
+			return cached, nil
+		}
 	}
 
-	var parsed mbDiscResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed); err != nil {
-		return nil, fmt.Errorf("decode musicbrainz response: %w", err)
+	reqURL := fmt.Sprintf("%s/discid/%s?inc=artist-credits+recordings&fmt=json", c.mbBaseURL, discID)
+	if toc != nil {
+		if tocStr := formatMusicBrainzTOC(*toc); tocStr != "" {
+			reqURL += "&toc=" + tocStr
+		}
 	}
 
+	maxAttempts := 1 + len(c.retryDelays)
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := c.retryDelays[attempt-1]
+			if err := sleepWithContext(ctx, delay); err != nil {
+				return nil, err
+			}
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", c.userAgent)
+		req.Header.Set("Accept", "application/json")
+		if attempt > 0 {
+			req.Close = true
+		}
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+			log.Printf("cd: musicbrainz lookup attempt %d/%d for %s failed: %v", attempt+1, maxAttempts, discID, err)
+			continue
+		}
+
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			return nil, ErrDiscNotFound
+		}
+		if isRetryableStatus(resp.StatusCode) {
+			waitHint := retryDelayForResponse(resp, 0)
+			resp.Body.Close()
+			lastErr = fmt.Errorf("musicbrainz returned HTTP %d", resp.StatusCode)
+			log.Printf("cd: musicbrainz lookup attempt %d/%d for %s returned HTTP %d", attempt+1, maxAttempts, discID, resp.StatusCode)
+			if waitHint > 0 && attempt+1 < maxAttempts {
+				if err := sleepWithContext(ctx, waitHint); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			return nil, fmt.Errorf("musicbrainz returned HTTP %d", resp.StatusCode)
+		}
+
+		var parsed mbDiscResponse
+		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed)
+		resp.Body.Close()
+		if err != nil {
+			lastErr = fmt.Errorf("decode musicbrainz response: %w", err)
+			log.Printf("cd: musicbrainz decode attempt %d/%d for %s failed: %v", attempt+1, maxAttempts, discID, err)
+			continue
+		}
+
+		releases := parseMBReleases(parsed, discID, trackCount)
+		if len(releases) == 0 {
+			return nil, ErrDiscNotFound
+		}
+		res := &LookupResult{
+			DiscID:   discID,
+			Releases: releases,
+		}
+		c.saveCachedMetadata(res)
+		return res, nil
+	}
+
+	if lastErr == nil {
+		lastErr = fmt.Errorf("musicbrainz lookup failed")
+	}
+	return nil, lastErr
+}
+
+func parseMBReleases(parsed mbDiscResponse, discID string, trackCount int) []ReleaseDetail {
 	releases := make([]ReleaseDetail, 0, len(parsed.Releases))
 	for _, rel := range parsed.Releases {
 		medium := pickMedium(rel.Media, discID, trackCount)
@@ -208,14 +394,7 @@ func (c *MetadataClient) LookupDisc(ctx context.Context, discID string, trackCou
 			Tracks:  tracks,
 		})
 	}
-
-	if len(releases) == 0 {
-		return nil, ErrDiscNotFound
-	}
-	return &LookupResult{
-		DiscID:   discID,
-		Releases: releases,
-	}, nil
+	return releases
 }
 
 func pickMedium(media []mbMedium, discID string, trackCount int) *mbMedium {
@@ -294,37 +473,55 @@ func (c *MetadataClient) FetchCover(ctx context.Context, discID, releaseID strin
 	var contentType string
 	var lastErr error
 	for _, url := range endpoints {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		req.Header.Set("User-Agent", c.userAgent)
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if resp.StatusCode == http.StatusNotFound {
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				if err := sleepWithContext(ctx, 500*time.Millisecond); err != nil {
+					return "", "", err
+				}
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			if err != nil {
+				lastErr = err
+				break
+			}
+			req.Header.Set("User-Agent", c.userAgent)
+			if attempt > 0 {
+				req.Close = true
+			}
+			resp, err := c.httpClient.Do(req)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if resp.StatusCode == http.StatusNotFound {
+				resp.Body.Close()
+				lastErr = ErrDiscNotFound
+				break
+			}
+			if isRetryableStatus(resp.StatusCode) {
+				resp.Body.Close()
+				lastErr = fmt.Errorf("cover art archive returned HTTP %d", resp.StatusCode)
+				continue
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				resp.Body.Close()
+				lastErr = fmt.Errorf("cover art archive returned HTTP %d", resp.StatusCode)
+				break
+			}
+			body, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverSizeBytes))
+			ct := resp.Header.Get("Content-Type")
 			resp.Body.Close()
-			lastErr = ErrDiscNotFound
-			continue
+			if err != nil || len(body) == 0 {
+				lastErr = err
+				continue
+			}
+			data = body
+			contentType = ct
+			break
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			resp.Body.Close()
-			lastErr = fmt.Errorf("cover art archive returned HTTP %d", resp.StatusCode)
-			continue
+		if len(data) > 0 {
+			break
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverSizeBytes))
-		ct := resp.Header.Get("Content-Type")
-		resp.Body.Close()
-		if err != nil || len(body) == 0 {
-			lastErr = err
-			continue
-		}
-		data = body
-		contentType = ct
-		break
 	}
 	if len(data) == 0 {
 		if lastErr == nil {

@@ -176,8 +176,8 @@ func TestServiceImportEndToEndWithFFmpeg(t *testing.T) {
 						"track-count": 2,
 						"discs": [{"id": "` + discID + `"}],
 						"tracks": [
-							{"position": 1, "title": "First Wave"},
-							{"position": 2, "title": "Second Wave"}
+							{"position": 1, "title": "Zeta Wave"},
+							{"position": 2, "title": "Alpha Wave"}
 						]
 					}]
 				}]
@@ -207,13 +207,14 @@ func TestServiceImportEndToEndWithFFmpeg(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if svc.State().MetadataStatus == "found" {
+		st := svc.State()
+		if st.MetadataStatus == "found" && st.HasCover {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if svc.State().MetadataStatus != "found" {
-		t.Fatalf("expected metadata found, got %+v", svc.State())
+	if st := svc.State(); st.MetadataStatus != "found" || !st.HasCover {
+		t.Fatalf("expected metadata and cover found, got %+v", st)
 	}
 
 	customTag := "CD-Import"
@@ -251,11 +252,24 @@ func TestServiceImportEndToEndWithFFmpeg(t *testing.T) {
 		t.Fatalf("expected 2 tracks matching tag 'CD-Import', got %d", len(sr.Tracks))
 	}
 	for _, tr := range sr.Tracks {
-		if tr.Ext != ".opus" || tr.Comment != "CD-Import" {
+		if tr.Ext != ".opus" || tr.Comment != "CD-Import" || tr.AlbumArtist != "Test Band" || tr.TrackNumber <= 0 {
 			t.Fatalf("unexpected imported track fields: %+v", tr)
 		}
 		if _, mime, err := libSvc.GetCoverPath(context.Background(), tr.SHA256); err != nil || mime != "image/png" {
 			t.Fatalf("expected cached cover art for %s: mime=%q err=%v", tr.SHA256, mime, err)
 		}
+	}
+
+	// Verify album tracks stay in CD track order (1: Zeta Wave, 2: Alpha Wave), not alphabetical.
+	albums, err := store.ListAlbums(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ListAlbums: %v", err)
+	}
+	if len(albums) != 1 || len(albums[0].Tracks) != 2 {
+		t.Fatalf("expected 1 album with 2 tracks, got %+v", albums)
+	}
+	if albums[0].Tracks[0].TrackNumber != 1 || albums[0].Tracks[0].Title != "Zeta Wave" ||
+		albums[0].Tracks[1].TrackNumber != 2 || albums[0].Tracks[1].Title != "Alpha Wave" {
+		t.Fatalf("album track order broken: %+v", albums[0].Tracks)
 	}
 }

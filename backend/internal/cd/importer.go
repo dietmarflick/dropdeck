@@ -206,12 +206,27 @@ func (s *Service) ripAndEncodeTrack(
 		return fmt.Errorf("unsupported format %q", settings.Format)
 	}
 
-	metaPairs := []struct{ k, v string }{
-		{"title", title},
-		{"artist", trackArtist},
-		{"album", album},
-		{"album_artist", albumArtist},
-		{"track", fmt.Sprintf("%d/%d", tr.Number, totalTracks)},
+	var metaPairs []struct{ k, v string }
+	if settings.Format == "opus" || settings.Format == "ogg" {
+		// VorbisComment / OpusTags store tracknumber and tracktotal as separate integer tags
+		// and use albumartist (no underscore). Passing "track=N/total" would write TRACKNUMBER=N/total,
+		// which breaks integer parsing in dhowden/tag.
+		metaPairs = []struct{ k, v string }{
+			{"title", title},
+			{"artist", trackArtist},
+			{"album", album},
+			{"albumartist", albumArtist},
+			{"tracknumber", strconv.Itoa(tr.Number)},
+			{"tracktotal", strconv.Itoa(totalTracks)},
+		}
+	} else {
+		metaPairs = []struct{ k, v string }{
+			{"title", title},
+			{"artist", trackArtist},
+			{"album", album},
+			{"album_artist", albumArtist},
+			{"track", fmt.Sprintf("%d/%d", tr.Number, totalTracks)},
+		}
 	}
 	if year != "" {
 		metaPairs = append(metaPairs, struct{ k, v string }{"date", year})

@@ -266,22 +266,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Text('CD Import Settings', style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 8),
           Card(
-            child: ListTile(
-              dense: true,
-              leading: Icon(
-                (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
-                    ? Icons.check_circle
-                    : Icons.warning_amber,
-                color: (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
-                    ? Colors.greenAccent
-                    : Colors.amberAccent,
-              ),
-              title: Text(
-                (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
-                    ? 'ffmpeg detected on server'
-                    : 'ffmpeg not found on server',
-              ),
-              subtitle: const Text('Required for converting Audio CD tracks during import'),
+            child: Column(
+              children: [
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    c.cdState.error.isNotEmpty
+                        ? Icons.error_outline
+                        : (c.cdState.driveAvailable ? Icons.album : Icons.disc_full_outlined),
+                    color: c.cdState.error.isNotEmpty
+                        ? Colors.redAccent
+                        : (c.cdState.driveAvailable ? Colors.greenAccent : Colors.white54),
+                  ),
+                  title: Text(
+                    c.cdState.error.isNotEmpty
+                        ? 'CD Drive Error (${c.cdState.device.isNotEmpty ? c.cdState.device : "unknown"})'
+                        : (c.cdState.driveAvailable
+                            ? 'CD Drive: ${c.cdState.device} (${c.cdState.discPresent ? "disc ready" : c.cdState.status})'
+                            : 'No CD drive detected on server'),
+                  ),
+                  subtitle: c.cdState.error.isNotEmpty ? Text(c.cdState.error) : null,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                        ? Icons.check_circle
+                        : Icons.warning_amber,
+                    color: (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                        ? Colors.greenAccent
+                        : Colors.amberAccent,
+                  ),
+                  title: Text(
+                    (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                        ? 'ffmpeg detected on server'
+                        : 'ffmpeg not found on server',
+                  ),
+                  subtitle: const Text('Required for converting Audio CD tracks during import'),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 12),

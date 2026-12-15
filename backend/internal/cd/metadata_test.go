@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func makeTinyPNG(t *testing.T) []byte {
@@ -116,5 +118,83 @@ func TestMetadataClientLookupAndCoverCache(t *testing.T) {
 	_, err = client.LookupDisc(context.Background(), "missing", 1)
 	if !errors.Is(err, ErrDiscNotFound) {
 		t.Fatalf("expected ErrDiscNotFound, got %v", err)
+	}
+}
+
+func TestMetadataClientRetries503SendsTOCAndCachesOnDisk(t *testing.T) {
+	var attempts atomic.Int32
+	var seenTOC string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenTOC = r.URL.Query().Get("toc")
+		n := attempts.Add(1)
+		if n <= 2 {
+			http.Error(w, "rate limited", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "retrydisc",
+			"releases": [{
+				"id": "rel-retry",
+				"title": "Reliable Album",
+				"date": "2025",
+				"artist-credit": [{"name": "Reliable Band", "joinphrase": ""}],
+				"media": [{
+					"track-count": 2,
+					"discs": [{"id": "retrydisc"}],
+					"tracks": [
+						{"position": 1, "title": "Track A"},
+						{"position": 2, "title": "Track B"}
+					]
+				}]
+			}]
+		}`))
+	}))
+	defer srv.Close()
+
+	client := NewMetadataClientWithURLs(t.TempDir(), srv.URL, srv.URL, srv.Client())
+	client.retryDelays = []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond}
+
+	toc := &TOC{
+		FirstTrack: 1,
+		LastTrack:  2,
+		LeadoutLBA: 300,
+		Tracks: []TOCTrack{
+			{Number: 1, StartLBA: 0, EndLBA: 150, IsAudio: true},
+			{Number: 2, StartLBA: 150, EndLBA: 300, IsAudio: true},
+		},
+	}
+
+	res, err := client.LookupDiscWithTOC(context.Background(), "retrydisc", 2, toc, false)
+	if err != nil {
+		t.Fatalf("LookupDiscWithTOC failed after retries: %v", err)
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("expected 3 HTTP attempts (2x 503 + 1x 200), got %d", attempts.Load())
+	}
+	if seenTOC != "1 2 450 150 300" && seenTOC != "1+2+450+150+300" {
+		t.Fatalf("unexpected toc query param: %q", seenTOC)
+	}
+	if res.Releases[0].Title != "Reliable Album" {
+		t.Fatalf("unexpected release: %+v", res.Releases[0])
+	}
+
+	// Second call without forceRefresh should hit disk cache with 0 additional HTTP requests.
+	cached, err := client.LookupDiscWithTOC(context.Background(), "retrydisc", 2, toc, false)
+	if err != nil {
+		t.Fatalf("cached LookupDiscWithTOC: %v", err)
+	}
+	if attempts.Load() != 3 || cached.Releases[0].Title != "Reliable Album" {
+		t.Fatalf("expected cached hit with 3 total attempts, got %d", attempts.Load())
+	}
+
+	// forceRefresh=true should issue a fresh HTTP request.
+	_, err = client.LookupDiscWithTOC(context.Background(), "retrydisc", 2, toc, true)
+	if err != nil {
+		t.Fatalf("forceRefresh LookupDiscWithTOC: %v", err)
+	}
+	if attempts.Load() != 4 {
+		t.Fatalf("expected 4 total attempts after forceRefresh, got %d", attempts.Load())
 	}
 }

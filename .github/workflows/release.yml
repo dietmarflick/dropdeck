@@ -180,9 +180,119 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
+      - name: Configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set; APK will be signed with an ephemeral debug key and cannot update in-place."
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          keystore_bytes = base64.b64decode(os.environ["ANDROID_KEYSTORE_BASE64"].strip())
+          Path("android/app/release.jks").write_bytes(keystore_bytes)
+
+          key_props = (
+              f"storeFile=release.jks\n"
+              f"storePassword={os.environ['ANDROID_KEYSTORE_PASSWORD']}\n"
+              f"keyAlias={os.environ['ANDROID_KEY_ALIAS']}\n"
+              f"keyPassword={os.environ['ANDROID_KEY_PASSWORD']}\n"
+          )
+          Path("android/key.properties").write_text(key_props, encoding="utf-8")
+
+          kts_app = Path("android/app/build.gradle.kts")
+          groovy_app = Path("android/app/build.gradle")
+          if kts_app.exists():
+              txt = kts_app.read_text(encoding="utf-8")
+              imports = "import java.io.FileInputStream\nimport java.util.Properties\n\n"
+              props_init = (
+                  "val keystoreProperties = Properties()\n"
+                  "val keystorePropertiesFile = rootProject.file(\"key.properties\")\n"
+                  "if (keystorePropertiesFile.exists()) {\n"
+                  "    keystoreProperties.load(FileInputStream(keystorePropertiesFile))\n"
+                  "}\n\n"
+              )
+              if "import java.util.Properties" not in txt:
+                  txt = imports + txt
+              if "keystorePropertiesFile" not in txt:
+                  assert "android {" in txt, "expected android { block in android/app/build.gradle.kts"
+                  txt = txt.replace("android {", props_init + "android {", 1)
+              signing_block = (
+                  "    signingConfigs {\n"
+                  "        create(\"release\") {\n"
+                  "            keyAlias = keystoreProperties.getProperty(\"keyAlias\")\n"
+                  "            keyPassword = keystoreProperties.getProperty(\"keyPassword\")\n"
+                  "            storeFile = keystoreProperties.getProperty(\"storeFile\")?.let { file(it) }\n"
+                  "            storePassword = keystoreProperties.getProperty(\"storePassword\")\n"
+                  "        }\n"
+                  "    }\n"
+                  "    buildTypes {"
+              )
+              assert "    buildTypes {" in txt, "expected buildTypes block in android/app/build.gradle.kts"
+              txt = txt.replace("    buildTypes {", signing_block, 1)
+              old_sig = 'signingConfig = signingConfigs.getByName("debug")'
+              assert old_sig in txt, f"expected {old_sig} in android/app/build.gradle.kts"
+              txt = txt.replace(old_sig, 'signingConfig = signingConfigs.getByName("release")', 1)
+              kts_app.write_text(txt, encoding="utf-8")
+          elif groovy_app.exists():
+              txt = groovy_app.read_text(encoding="utf-8")
+              props_init = (
+                  "def keystoreProperties = new Properties()\n"
+                  "def keystorePropertiesFile = rootProject.file('key.properties')\n"
+                  "if (keystorePropertiesFile.exists()) {\n"
+                  "    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))\n"
+                  "}\n\n"
+              )
+              if "keystorePropertiesFile" not in txt:
+                  assert "android {" in txt, "expected android { block in android/app/build.gradle"
+                  txt = txt.replace("android {", props_init + "android {", 1)
+              signing_block = (
+                  "    signingConfigs {\n"
+                  "        release {\n"
+                  "            keyAlias keystoreProperties['keyAlias']\n"
+                  "            keyPassword keystoreProperties['keyPassword']\n"
+                  "            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null\n"
+                  "            storePassword keystoreProperties['storePassword']\n"
+                  "        }\n"
+                  "    }\n"
+                  "    buildTypes {"
+              )
+              assert "    buildTypes {" in txt, "expected buildTypes block in android/app/build.gradle"
+              txt = txt.replace("    buildTypes {", signing_block, 1)
+              if "signingConfig signingConfigs.debug" in txt:
+                  txt = txt.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release", 1)
+              elif "signingConfig = signingConfigs.debug" in txt:
+                  txt = txt.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release", 1)
+              else:
+                  raise AssertionError("expected debug signingConfig in android/app/build.gradle")
+              groovy_app.write_text(txt, encoding="utf-8")
+          else:
+              raise FileNotFoundError("neither android/app/build.gradle.kts nor android/app/build.gradle found")
+          PY
+
       - name: Build release APK
         run: |
-          flutter build apk --release
+          REF_NAME="${GITHUB_REF_NAME:-}"
+          if [[ "$REF_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            PATCH="${BASH_REMATCH[3]}"
+            BUILD_NAME="${MAJOR}.${MINOR}.${PATCH}"
+            BUILD_NUMBER=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
+          else
+            BUILD_NAME="$(grep '^version:' pubspec.yaml | sed -E 's/version:\s*([^+]+).*/\1/' | tr -d '[:space:]')"
+            BUILD_NUMBER=$((100000 + GITHUB_RUN_NUMBER))
+          fi
+          echo "Building APK version ${BUILD_NAME}+${BUILD_NUMBER}"
+          flutter build apk --release --build-name="${BUILD_NAME}" --build-number="${BUILD_NUMBER}"
           mkdir -p ../dist
           cp build/app/outputs/flutter-apk/app-release.apk ../dist/dropdeck.apk
 
