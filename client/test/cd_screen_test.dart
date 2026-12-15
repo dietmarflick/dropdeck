@@ -201,8 +201,6 @@ class _FakeResetCdController extends DropDeckController {
               title: 'Track ${t.number}',
               artist: '',
               durationMs: t.durationMs,
-              startLba: t.startLba,
-              endLba: t.endLba,
               imported: t.imported,
               importedSha256: t.importedSha256,
             ),
