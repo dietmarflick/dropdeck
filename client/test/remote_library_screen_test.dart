@@ -172,7 +172,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(PlaylistDetailPage), findsOneWidget);
-    expect(find.text('First Song'), findsOneWidget);
-    expect(find.text('Second Song'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(PlaylistDetailPage), matching: find.text('First Song')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: find.byType(PlaylistDetailPage), matching: find.text('Second Song')),
+      findsOneWidget,
+    );
   });
 }
