@@ -84,7 +84,7 @@ func (m *Manager) UpdateTrackArtist(sha256, artist string) {
 	}
 	m.mu.Lock()
 	changed := false
-	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) && m.queue[m.queueIndex].SHA256 == sha256 {
+	if m.status != StatusStopped && m.queueIndex >= 0 && m.queueIndex < len(m.queue) && m.queue[m.queueIndex].SHA256 == sha256 {
 		if m.queue[m.queueIndex].Artist != artist {
 			m.queue[m.queueIndex].Artist = artist
 			changed = true
