@@ -1,5 +1,20 @@
 # Release Notes
 
+## Unreleased
+
+### Highlights
+- **UI Core Declutter & Pull-to-Refresh (PR #19, Closes #12)**:
+  - Removed the Gapless chip, Local Folders icon button, and manual refresh buttons from `LocalLibraryScreen` and `PlaylistsScreen`, replacing manual refreshes with `RefreshIndicator` pull-to-refresh across Local Library, Remote Library, and Playlists (including empty states).
+  - Centered and balanced the `SegmentedButton<PlaybackTarget>` (`Local` / `Remote`) switcher at the top of `LocalLibraryScreen`.
+  - Moved Local Music Folders management (with manual **Rescan Library** and live track/folder counts) into a dedicated **Local Music Library** section in `SettingsScreen`.
+- **Mini Player & Now Playing Visuals (PR #19, Closes #12)**:
+  - Enlarged cover art (`48dp`) and transport/action icons in `MiniPlayerBar` with a route-scoped `Hero` cover art transition and smooth bottom-to-top slide-up route into `NowPlayingScreen`.
+  - Removed the `"Now Playing (...)"` header text, switched to a transparent `AppBar` with a downward dismiss chevron (plus swipe-down-to-dismiss), replaced `Icons.all_inclusive` with `Icons.waves` for Gapless playback, added `AmbientCoverBackdrop` behind the player, and maximized cover art responsively with `LayoutBuilder`.
+- **Unified Track Context Bottom Sheet (PR #19, Closes #12)**:
+  - Replaced per-screen popup menus and added unified `⋮` track menus (`showTrackContextSheet`) across Local Tracks/Albums, Remote Tracks/Albums, Starred, and Playlist Detail views with Play, Play Next, Add to Queue, live Star/Unstar, Add to Playlist, Remove from Playlist (in user playlists), and expandable **Track Info** metadata.
+
+---
+
 ## v0.4.1
 
 ### Fixes & Improvements
