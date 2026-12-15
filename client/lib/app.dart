@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'core/controller.dart';
@@ -35,6 +37,13 @@ class DropDeckApp extends StatelessWidget {
   }
 }
 
+class _ShellTab {
+  final String key;
+  final NavigationDestination destination;
+
+  const _ShellTab({required this.key, required this.destination});
+}
+
 class HomeShell extends StatefulWidget {
   final DropDeckController controller;
 
@@ -44,13 +53,16 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
-  int _selectedIndex = 0;
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+  String _selectedTabKey = 'library';
+  final Set<String> _visitedTabs = {'library'};
   bool _wasShowingCd = false;
+  DateTime? _backgroundedAt;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _wasShowingCd = widget.controller.showCdTab;
     widget.controller.addListener(_handleControllerChanged);
   }
@@ -67,8 +79,26 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_handleControllerChanged);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.inactive:
+        _backgroundedAt ??= DateTime.now();
+      case AppLifecycleState.resumed:
+        final bgAt = _backgroundedAt;
+        _backgroundedAt = null;
+        final away = bgAt != null ? DateTime.now().difference(bgAt) : null;
+        unawaited(widget.controller.handleAppResumed(awayDuration: away));
+      case AppLifecycleState.detached:
+        break;
+    }
   }
 
   void _handleControllerChanged() {
@@ -76,19 +106,34 @@ class _HomeShellState extends State<HomeShell> {
     if (nowShowingCd == _wasShowingCd) return;
 
     setState(() {
-      if (nowShowingCd && !_wasShowingCd) {
-        if (_selectedIndex >= 2) {
-          _selectedIndex += 1;
-        }
-      } else if (!nowShowingCd && _wasShowingCd) {
-        if (_selectedIndex == 2) {
-          _selectedIndex = 1;
-        } else if (_selectedIndex > 2) {
-          _selectedIndex -= 1;
+      if (!nowShowingCd && _wasShowingCd) {
+        _visitedTabs.remove('cd');
+        if (_selectedTabKey == 'cd') {
+          _selectedTabKey = 'remote';
+          _visitedTabs.add('remote');
         }
       }
       _wasShowingCd = nowShowingCd;
     });
+  }
+
+  Widget _buildTabPage(String key) {
+    switch (key) {
+      case 'library':
+        return LocalLibraryScreen(controller: widget.controller);
+      case 'remote':
+        return RemoteLibraryScreen(controller: widget.controller);
+      case 'cd':
+        return CdScreen(controller: widget.controller);
+      case 'radio':
+        return RadioScreen(controller: widget.controller);
+      case 'playlists':
+        return PlaylistsScreen(controller: widget.controller);
+      case 'settings':
+        return SettingsScreen(controller: widget.controller);
+      default:
+        return const SizedBox.shrink();
+    }
   }
 
   @override
@@ -97,38 +142,92 @@ class _HomeShellState extends State<HomeShell> {
       animation: widget.controller,
       builder: (context, _) {
         final showCd = widget.controller.showCdTab;
-        final pages = [
-          LocalLibraryScreen(controller: widget.controller),
-          RemoteLibraryScreen(controller: widget.controller),
-          if (showCd) CdScreen(controller: widget.controller),
-          RadioScreen(controller: widget.controller),
-          PlaylistsScreen(controller: widget.controller),
-          SettingsScreen(controller: widget.controller),
-        ];
-        final destinations = [
-          const NavigationDestination(icon: Icon(Icons.library_music_outlined), selectedIcon: Icon(Icons.library_music), label: 'Library'),
-          const NavigationDestination(icon: Icon(Icons.cloud_outlined), selectedIcon: Icon(Icons.cloud), label: 'Remote'),
+        final tabs = [
+          const _ShellTab(
+            key: 'library',
+            destination: NavigationDestination(
+              icon: Icon(Icons.library_music_outlined),
+              selectedIcon: Icon(Icons.library_music),
+              label: 'Library',
+            ),
+          ),
+          const _ShellTab(
+            key: 'remote',
+            destination: NavigationDestination(
+              icon: Icon(Icons.cloud_outlined),
+              selectedIcon: Icon(Icons.cloud),
+              label: 'Remote',
+            ),
+          ),
           if (showCd)
-            const NavigationDestination(icon: Icon(Icons.album_outlined), selectedIcon: Icon(Icons.album), label: 'CD'),
-          const NavigationDestination(icon: Icon(Icons.radio_outlined), selectedIcon: Icon(Icons.radio), label: 'Radio'),
-          const NavigationDestination(icon: Icon(Icons.queue_music_outlined), selectedIcon: Icon(Icons.queue_music), label: 'Playlists'),
-          const NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
+            const _ShellTab(
+              key: 'cd',
+              destination: NavigationDestination(
+                icon: Icon(Icons.album_outlined),
+                selectedIcon: Icon(Icons.album),
+                label: 'CD',
+              ),
+            ),
+          const _ShellTab(
+            key: 'radio',
+            destination: NavigationDestination(
+              icon: Icon(Icons.radio_outlined),
+              selectedIcon: Icon(Icons.radio),
+              label: 'Radio',
+            ),
+          ),
+          const _ShellTab(
+            key: 'playlists',
+            destination: NavigationDestination(
+              icon: Icon(Icons.queue_music_outlined),
+              selectedIcon: Icon(Icons.queue_music),
+              label: 'Playlists',
+            ),
+          ),
+          const _ShellTab(
+            key: 'settings',
+            destination: NavigationDestination(
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'Settings',
+            ),
+          ),
         ];
-        final safeIndex = _selectedIndex.clamp(0, pages.length - 1);
+
+        var safeIndex = tabs.indexWhere((t) => t.key == _selectedTabKey);
+        if (safeIndex < 0) safeIndex = 0;
 
         return Scaffold(
           body: SafeArea(
             child: Column(
               children: [
-                Expanded(child: pages[safeIndex]),
+                Expanded(
+                  child: IndexedStack(
+                    index: safeIndex,
+                    children: [
+                      for (final tab in tabs)
+                        _visitedTabs.contains(tab.key)
+                            ? KeyedSubtree(
+                                key: ValueKey('tab:${tab.key}'),
+                                child: _buildTabPage(tab.key),
+                              )
+                            : const SizedBox.shrink(),
+                    ],
+                  ),
+                ),
                 MiniPlayerBar(controller: widget.controller),
               ],
             ),
           ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: safeIndex,
-            onDestinationSelected: (i) => setState(() => _selectedIndex = i),
-            destinations: destinations,
+            onDestinationSelected: (i) {
+              setState(() {
+                _selectedTabKey = tabs[i].key;
+                _visitedTabs.add(_selectedTabKey);
+              });
+            },
+            destinations: [for (final tab in tabs) tab.destination],
           ),
         );
       },

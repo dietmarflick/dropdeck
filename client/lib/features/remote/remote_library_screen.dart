@@ -23,6 +23,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
 
   bool _myUploadsOnly = false;
   bool _loading = false;
+  bool _hasLoadedOnce = false;
   bool _wasConnected = false;
   int _lastRevision = -1;
 
@@ -36,21 +37,34 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
     super.initState();
     _tabCtrl = TabController(length: 4, vsync: this);
     _wasConnected = widget.controller.connected;
+    widget.controller.addListener(_onControllerChanged);
     _refresh();
   }
 
   @override
   void didUpdateWidget(covariant RemoteLibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    _onControllerChanged();
+  }
+
+  void _onControllerChanged() {
     final nowConnected = widget.controller.connected;
-    if ((nowConnected && !_wasConnected) || _lastRevision != widget.controller.libraryRevision) {
+    final revChanged = _lastRevision != widget.controller.libraryRevision;
+    if ((nowConnected && !_wasConnected && !_hasLoadedOnce) || (nowConnected && revChanged)) {
       _refresh();
+    } else if (nowConnected != _wasConnected && mounted) {
+      setState(() {});
     }
     _wasConnected = nowConnected;
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     _tabCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -89,6 +103,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
           _artists = sr.artists;
           _albums = _filterAlbums(sr.albums);
           _playlists = sr.playlists;
+          _hasLoadedOnce = true;
         });
       } else {
         final results = await Future.wait([
@@ -103,6 +118,7 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
           _artists = results[1] as List<ArtistSummary>;
           _albums = _filterAlbums(results[2] as List<AlbumSummary>);
           _playlists = results[3] as List<PlaylistSummary>;
+          _hasLoadedOnce = true;
         });
       }
     } catch (_) {
@@ -175,7 +191,12 @@ class _RemoteLibraryScreenState extends State<RemoteLibraryScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.controller.connected) {
+    final c = widget.controller;
+    final hasCachedContent = _tracks.isNotEmpty ||
+        _artists.isNotEmpty ||
+        _albums.isNotEmpty ||
+        _playlists.isNotEmpty;
+    if (!c.hasRemoteConnection && !hasCachedContent) {
       return const Center(child: Text('Connect to a DropDeck server in Settings.'));
     }
 

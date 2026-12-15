@@ -128,4 +128,85 @@ void main() {
     expect(find.text('Importing 1 of 1: Song One'), findsOneWidget);
     expect(find.text('Phase: reading (50%)'), findsOneWidget);
   });
+
+  testWidgets('CdScreen Reset Names resets metadata to default numbered tracks', (tester) async {
+    final controller = _FakeResetCdController()
+      ..connected = true
+      ..cdState = const CdState(
+        driveAvailable: true,
+        discPresent: true,
+        discId: 'disc4',
+        status: 'ready',
+        metadataStatus: 'found',
+        artist: 'Wrong Artist',
+        album: 'Completely Wrong Album',
+        year: '2011',
+        selectedReleaseId: 'rel-wrong',
+        ffmpegAvailable: true,
+        tracks: [
+          CdTrack(number: 1, title: 'Bogus Track One', artist: 'Wrong Artist', durationMs: 120000),
+          CdTrack(number: 2, title: 'Bogus Track Two', artist: 'Wrong Artist', durationMs: 150000),
+        ],
+      );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(
+          body: AnimatedBuilder(
+            animation: controller,
+            builder: (_, __) => CdScreen(controller: controller),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Completely Wrong Album'), findsOneWidget);
+    expect(find.text('01. Bogus Track One'), findsOneWidget);
+    expect(find.text('02. Bogus Track Two'), findsOneWidget);
+    expect(find.text('Reset Names'), findsOneWidget);
+
+    await tester.tap(find.text('Reset Names'));
+    await tester.pumpAndSettle();
+
+    expect(controller.resetCalled, isTrue);
+    expect(find.text('Audio CD'), findsOneWidget);
+    expect(find.text('01. Track 1'), findsOneWidget);
+    expect(find.text('02. Track 2'), findsOneWidget);
+    expect(find.text('Reset Names'), findsNothing);
+  });
+}
+
+class _FakeResetCdController extends DropDeckController {
+  bool resetCalled = false;
+
+  _FakeResetCdController() : super(localEngine: NoopLocalPlaybackEngine());
+
+  @override
+  Future<void> resetCdMetadata() async {
+    resetCalled = true;
+    cdState = CdState(
+      driveAvailable: cdState.driveAvailable,
+      device: cdState.device,
+      discPresent: cdState.discPresent,
+      discId: cdState.discId,
+      status: cdState.status,
+      metadataStatus: 'not_found',
+      ffmpegAvailable: cdState.ffmpegAvailable,
+      tracks: cdState.tracks
+          .map(
+            (t) => CdTrack(
+              number: t.number,
+              title: 'Track ${t.number}',
+              artist: '',
+              durationMs: t.durationMs,
+              imported: t.imported,
+              importedSha256: t.importedSha256,
+            ),
+          )
+          .toList(),
+    );
+    notifyListeners();
+  }
 }

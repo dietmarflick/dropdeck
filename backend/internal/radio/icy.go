@@ -9,6 +9,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const maxPlaylistBytes = 64 * 1024
@@ -22,9 +23,6 @@ func resolveStreamURL(ctx context.Context, httpClient *http.Client, rawURL strin
 	if err != nil {
 		return "", false, err
 	}
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
 
 	u, _ := url.Parse(cleanURL)
 	ext := strings.ToLower(path.Ext(u.Path))
@@ -35,13 +33,16 @@ func resolveStreamURL(ctx context.Context, httpClient *http.Client, rawURL strin
 		return cleanURL, false, nil
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cleanURL, nil)
 	if err != nil {
 		return cleanURL, false, nil
 	}
 	req.Header.Set("User-Agent", defaultUserAgent)
 
-	resp, err := httpClient.Do(req)
+	client := newRadioHTTPClient(httpClient)
+	resp, err := client.Do(req)
 	if err != nil {
 		return cleanURL, false, nil
 	}

@@ -2,11 +2,15 @@ package radio
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -14,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopxl/beep/v2"
@@ -23,12 +28,69 @@ import (
 )
 
 const (
-	radioSampleRate     = 44100
-	ringBufferSeconds   = 3
-	startupWaitTimeout  = 8 * time.Second
-	streamStallTimeout  = 15 * time.Second
-	maxStreamReconnects = 5
+	radioSampleRate            = 44100
+	ringBufferSeconds          = 3
+	startupWaitTimeout         = 15 * time.Second
+	pipeStartupFallbackTimeout = 6 * time.Second
+	streamStallTimeout         = 15 * time.Second
+	maxStreamReconnects        = 5
 )
+
+type cappedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		b.max = 4096
+	}
+	remain := b.max - b.buf.Len()
+	if remain > 0 {
+		chunk := p
+		if len(chunk) > remain {
+			chunk = chunk[:remain]
+		}
+		_, _ = b.buf.Write(chunk)
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(b.buf.String())
+}
+
+func newRadioHTTPClient(base *http.Client) *http.Client {
+	client := &http.Client{}
+	if base != nil {
+		client.CheckRedirect = base.CheckRedirect
+		if base.Transport != nil {
+			client.Transport = base.Transport
+			return client
+		}
+	}
+	client.Transport = &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   6 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   6 * time.Second,
+		ResponseHeaderTimeout: 8 * time.Second,
+		TLSClientConfig: &tls.Config{
+			Renegotiation: tls.RenegotiateFreelyAsClient,
+		},
+	}
+	return client
+}
 
 type pcmRingBuffer struct {
 	mu     sync.Mutex
@@ -225,6 +287,7 @@ func OpenLiveStream(
 		_ = s.Close()
 		return nil, beep.Format{}, ctx.Err()
 	case <-waitTimer.C:
+		log.Printf("radio: timed out after %v waiting for first audio frame from %s", startupWaitTimeout, resolvedURL)
 		_ = s.Close()
 		return nil, beep.Format{}, fmt.Errorf("timed out waiting for radio stream audio")
 	}
@@ -314,14 +377,24 @@ func (s *liveRadioStreamer) streamOnce(
 	hasFFmpeg bool,
 	onFirstFrame func(beep.Format),
 ) (int, beep.Format, error) {
+	return s.streamOnceDepth(isHLS, hasFFmpeg, s.streamURL, 0, onFirstFrame)
+}
+
+func (s *liveRadioStreamer) streamOnceDepth(
+	isHLS bool,
+	hasFFmpeg bool,
+	targetURL string,
+	depth int,
+	onFirstFrame func(beep.Format),
+) (int, beep.Format, error) {
 	if isHLS {
 		if !hasFFmpeg {
 			return 0, beep.Format{}, &fatalStartupError{err: fmt.Errorf("ffmpeg is required for HLS radio streams")}
 		}
-		return s.streamViaFFmpegDirect(onFirstFrame)
+		return s.streamViaFFmpegDirect(targetURL, onFirstFrame)
 	}
 
-	req, err := http.NewRequestWithContext(s.ctx, http.MethodGet, s.streamURL, nil)
+	req, err := http.NewRequestWithContext(s.ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return 0, beep.Format{}, &fatalStartupError{err: err}
 	}
@@ -329,19 +402,16 @@ func (s *liveRadioStreamer) streamOnce(
 	req.Header.Set("Icy-MetaData", "1")
 	req.Header.Set("Accept", "*/*")
 
-	// Use a dedicated shallow client without total request timeout so live streams can run indefinitely.
-	streamHTTP := &http.Client{
-		Transport:     s.httpClient.Transport,
-		CheckRedirect: s.httpClient.CheckRedirect,
-	}
+	streamHTTP := newRadioHTTPClient(s.httpClient)
 	resp, err := streamHTTP.Do(req)
 	if err != nil {
 		if s.ctx.Err() != nil {
 			return 0, beep.Format{}, s.ctx.Err()
 		}
-		// Legacy Shoutcast v1 sends "ICY 200 OK" which net/http rejects as malformed HTTP; ffmpeg handles it.
-		if hasFFmpeg && isLegacyICYTransportErr(err) {
-			return s.streamViaFFmpegDirect(onFirstFrame)
+		// Legacy Shoutcast v1 ("ICY 200 OK") or strict TLS proxies: let ffmpeg open the URL directly.
+		if hasFFmpeg && isDirectFallbackTransportErr(err) {
+			log.Printf("radio: HTTP open failed (%v), falling back to direct ffmpeg for %s", err, targetURL)
+			return s.streamViaFFmpegDirect(targetURL, onFirstFrame)
 		}
 		return 0, beep.Format{}, err
 	}
@@ -355,6 +425,40 @@ func (s *liveRadioStreamer) streamOnce(
 		return 0, beep.Format{}, err
 	}
 
+	finalURL := targetURL
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if depth == 0 && (strings.Contains(ct, "mpegurl") || strings.Contains(ct, "scpls")) {
+		rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxPlaylistBytes))
+		if readErr == nil {
+			bodyText := string(rawBody)
+			if strings.Contains(bodyText, "#EXT-X-") {
+				if !hasFFmpeg {
+					return 0, beep.Format{}, &fatalStartupError{err: fmt.Errorf("ffmpeg is required for HLS radio streams")}
+				}
+				return s.streamViaFFmpegDirect(finalURL, onFirstFrame)
+			}
+			ext := ".m3u"
+			if strings.Contains(ct, "scpls") {
+				ext = ".pls"
+			}
+			baseU, _ := url.Parse(finalURL)
+			if extracted := extractPlaylistEntryURL(bodyText, ext, baseU); extracted != "" {
+				return s.streamOnceDepth(
+					strings.HasSuffix(strings.ToLower(extracted), ".m3u8"),
+					hasFFmpeg,
+					extracted,
+					depth+1,
+					onFirstFrame,
+				)
+			}
+		}
+		return 0, beep.Format{}, fmt.Errorf("empty or unsupported radio playlist")
+	}
+
 	var body io.ReadCloser = resp.Body
 	if metaintStr := strings.TrimSpace(resp.Header.Get("Icy-Metaint")); metaintStr != "" {
 		if metaint, convErr := strconv.Atoi(metaintStr); convErr == nil && metaint > 0 {
@@ -363,31 +467,60 @@ func (s *liveRadioStreamer) streamOnce(
 	}
 
 	if hasFFmpeg {
-		return s.streamViaFFmpegPipe(body, onFirstFrame)
+		pipeCtx, pipeCancel := context.WithCancel(s.ctx)
+		var pipeStarted atomic.Bool
+		pipeTimer := time.AfterFunc(pipeStartupFallbackTimeout, func() {
+			if !pipeStarted.Load() {
+				pipeCancel()
+			}
+		})
+		frames, pipeFormat, pipeErr := s.streamViaFFmpegPipe(pipeCtx, body, func(f beep.Format) {
+			pipeStarted.Store(true)
+			pipeTimer.Stop()
+			onFirstFrame(f)
+		})
+		pipeTimer.Stop()
+		pipeCancel()
+		if !pipeStarted.Load() && s.ctx.Err() == nil {
+			log.Printf("radio: ffmpeg pipe startup failed (%v), falling back to direct ffmpeg for %s", pipeErr, finalURL)
+			return s.streamViaFFmpegDirect(finalURL, onFirstFrame)
+		}
+		return frames, pipeFormat, pipeErr
 	}
-	return s.streamViaBeepGo(body, resp.Header.Get("Content-Type"), s.streamURL, onFirstFrame)
+	return s.streamViaBeepGo(body, resp.Header.Get("Content-Type"), finalURL, onFirstFrame)
 }
 
-func isLegacyICYTransportErr(err error) bool {
+func isDirectFallbackTransportErr(err error) bool {
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "malformed http") || strings.Contains(msg, "icy")
+	return strings.Contains(msg, "malformed http") ||
+		strings.Contains(msg, "icy") ||
+		strings.Contains(msg, "tls") ||
+		strings.Contains(msg, "renegotiat")
 }
 
-func (s *liveRadioStreamer) streamViaFFmpegDirect(onFirstFrame func(beep.Format)) (int, beep.Format, error) {
+func (s *liveRadioStreamer) streamViaFFmpegDirect(targetURL string, onFirstFrame func(beep.Format)) (int, beep.Format, error) {
 	args := []string{
 		"-v", "error",
+		"-fflags", "+nobuffer",
+		"-probesize", "8192",
+		"-analyzeduration", "300000",
 		"-user_agent", defaultUserAgent,
+		"-icy", "1",
 		"-reconnect", "1",
 		"-reconnect_streamed", "1",
 		"-reconnect_delay_max", "5",
-		"-i", s.streamURL,
+		"-rw_timeout", "10000000",
+		"-i", targetURL,
 		"-f", "s16le",
 		"-acodec", "pcm_s16le",
 		"-ar", strconv.Itoa(radioSampleRate),
 		"-ac", "2",
+		"-flush_packets", "1",
 		"pipe:1",
 	}
 	cmd := exec.CommandContext(s.ctx, s.ffmpegPath, args...)
+	var stderrBuf cappedBuffer
+	cmd.Stderr = &stderrBuf
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return 0, beep.Format{}, err
@@ -403,23 +536,32 @@ func (s *liveRadioStreamer) streamViaFFmpegDirect(onFirstFrame func(beep.Format)
 	if pumpErr != nil {
 		return frames, defaultRadioFormat(), pumpErr
 	}
-	return frames, defaultRadioFormat(), waitErr
+	if waitErr != nil && frames == 0 {
+		if msg := stderrBuf.String(); msg != "" {
+			return 0, defaultRadioFormat(), fmt.Errorf("ffmpeg: %s", msg)
+		}
+		return 0, defaultRadioFormat(), waitErr
+	}
+	return frames, defaultRadioFormat(), nil
 }
 
-func (s *liveRadioStreamer) streamViaFFmpegPipe(body io.ReadCloser, onFirstFrame func(beep.Format)) (int, beep.Format, error) {
+func (s *liveRadioStreamer) streamViaFFmpegPipe(pipeCtx context.Context, body io.ReadCloser, onFirstFrame func(beep.Format)) (int, beep.Format, error) {
 	args := []string{
 		"-v", "error",
 		"-fflags", "+nobuffer",
 		"-probesize", "8192",
-		"-analyzeduration", "500000",
+		"-analyzeduration", "300000",
 		"-i", "pipe:0",
 		"-f", "s16le",
 		"-acodec", "pcm_s16le",
 		"-ar", strconv.Itoa(radioSampleRate),
 		"-ac", "2",
+		"-flush_packets", "1",
 		"pipe:1",
 	}
-	cmd := exec.CommandContext(s.ctx, s.ffmpegPath, args...)
+	cmd := exec.CommandContext(pipeCtx, s.ffmpegPath, args...)
+	var stderrBuf cappedBuffer
+	cmd.Stderr = &stderrBuf
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return 0, beep.Format{}, err
@@ -440,7 +582,7 @@ func (s *liveRadioStreamer) streamViaFFmpegPipe(body io.ReadCloser, onFirstFrame
 		defer close(copyDone)
 		defer stdin.Close()
 		// Close body if context cancels so io.Copy unblocks promptly.
-		stopWatch := context.AfterFunc(s.ctx, func() {
+		stopWatch := context.AfterFunc(pipeCtx, func() {
 			_ = body.Close()
 		})
 		defer stopWatch()
@@ -456,6 +598,9 @@ func (s *liveRadioStreamer) streamViaFFmpegPipe(body io.ReadCloser, onFirstFrame
 		return frames, defaultRadioFormat(), pumpErr
 	}
 	if waitErr != nil && frames == 0 {
+		if msg := stderrBuf.String(); msg != "" {
+			return 0, defaultRadioFormat(), fmt.Errorf("ffmpeg: %s", msg)
+		}
 		return 0, defaultRadioFormat(), waitErr
 	}
 	return frames, defaultRadioFormat(), nil

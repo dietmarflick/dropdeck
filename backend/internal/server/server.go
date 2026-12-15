@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 
 	protected.HandleFunc("GET /api/cd/state", s.handleCDState)
 	protected.HandleFunc("POST /api/cd/lookup", s.handleCDLookup)
+	protected.HandleFunc("POST /api/cd/reset", s.handleCDReset)
 	protected.HandleFunc("GET /api/cd/cover", s.handleCDCover)
 	protected.HandleFunc("POST /api/cd/play", s.handleCDPlay)
 	protected.HandleFunc("POST /api/cd/eject", s.handleCDEject)
@@ -790,6 +791,25 @@ func (s *Server) handleCDLookup(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusInternalServerError
 		if errors.Is(err, cd.ErrNoDisc) {
 			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleCDReset(w http.ResponseWriter, r *http.Request) {
+	if s.cd == nil {
+		writeError(w, http.StatusServiceUnavailable, "CD service unavailable")
+		return
+	}
+	st, err := s.cd.ResetMetadata()
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, cd.ErrNoDisc) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, cd.ErrImportInProgress) {
+			status = http.StatusConflict
 		}
 		writeError(w, status, err.Error())
 		return

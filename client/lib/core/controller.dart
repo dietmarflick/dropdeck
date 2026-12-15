@@ -28,6 +28,7 @@ class DropDeckController extends ChangeNotifier {
   ConnectionSettings settings = const ConnectionSettings();
   PlayerState remotePlayerState = const PlayerState();
   bool connected = false;
+  bool reconnecting = false;
   String? lastError;
   int libraryRevision = 0;
 
@@ -89,6 +90,7 @@ class DropDeckController extends ChangeNotifier {
     _stateSub = ws.playerStateStream.listen((st) {
       remotePlayerState = st;
       _onRemotePlayerStateUpdated(st);
+      _syncActiveTargetForRemoteState(st);
       notifyListeners();
     });
     _cdSub = ws.cdStateStream.listen((st) {
@@ -97,13 +99,15 @@ class DropDeckController extends ChangeNotifier {
     });
     _wsConnSub = ws.connectedStream.listen((c) {
       connected = c;
+      reconnecting = !c && ws.shouldReconnect;
       _updateBackgroundSync();
       if (c) {
+        unawaited(refreshRemotePlayerState());
         unawaited(refreshStarredTracks());
         unawaited(refreshRadioFavorites());
         unawaited(refreshCdState());
         unawaited(loadCdSettings());
-      } else {
+      } else if (!reconnecting) {
         cdState = const CdState();
         radioFavorites = const [];
         _radioFavoriteUuids = {};
@@ -121,7 +125,59 @@ class DropDeckController extends ChangeNotifier {
       activePlayerTarget == PlaybackTarget.local ? localPlayer.state : remotePlayerState;
 
   bool get isLocalActive => activePlayerTarget == PlaybackTarget.local;
-  bool get showCdTab => connected && cdState.driveAvailable && cdState.discPresent;
+  bool get hasRemoteConnection => connected || reconnecting;
+  bool get showCdTab => hasRemoteConnection && cdState.driveAvailable && cdState.discPresent;
+
+  void _syncActiveTargetForRemoteState(PlayerState st) {
+    if (localPlayer.state.isPlaying) return;
+    if (st.isPlaying) {
+      activePlayerTarget = PlaybackTarget.remote;
+    } else if (localPlayer.state.currentTrack == null &&
+        localPlayer.state.queue.isEmpty &&
+        st.currentTrack != null) {
+      activePlayerTarget = PlaybackTarget.remote;
+    }
+  }
+
+  /// Fetches the latest backend playback state and brings the UI in sync immediately
+  /// (e.g., on app resume or WebSocket reconnect).
+  Future<void> refreshRemotePlayerState() async {
+    if (!settings.isConfigured) return;
+    try {
+      final st = await api.getPlayerState();
+      remotePlayerState = st;
+      connected = true;
+      reconnecting = false;
+      lastError = null;
+      _onRemotePlayerStateUpdated(st);
+      _syncActiveTargetForRemoteState(st);
+      _updateBackgroundSync();
+      notifyListeners();
+    } on ApiException catch (e) {
+      if (e.statusCode == 401) {
+        await connectWithSettings(settings.copyWith(token: ''));
+      }
+    } catch (_) {}
+  }
+
+  /// Re-establishes WebSocket connectivity and refreshes playback state when the app returns
+  /// from background/sleep without discarding already loaded library/playlist/radio UI data.
+  Future<void> handleAppResumed({Duration? awayDuration}) async {
+    if (!settings.isConfigured) return;
+    if (settings.token.isEmpty) {
+      if (!connected) {
+        await connectWithSettings(settings);
+      }
+      return;
+    }
+    api.baseUrl = settings.baseUrl;
+    api.token = settings.token;
+    api.username = settings.username;
+    ws.ensureConnected(
+      forceReconnect: awayDuration != null && awayDuration > const Duration(seconds: 5),
+    );
+    await refreshRemotePlayerState();
+  }
 
   Future<void> init() async {
     settings = await settingsService.load();
@@ -148,8 +204,10 @@ class DropDeckController extends ChangeNotifier {
       lastError = null;
       try {
         remotePlayerState = await api.getPlayerState();
+        _syncActiveTargetForRemoteState(remotePlayerState);
         ws.connect(settings.baseUrl, settings.token);
         connected = true;
+        reconnecting = false;
         if (gapless != remotePlayerState.gapless) {
           unawaited(api.setMode(gapless: gapless).catchError((_) => remotePlayerState));
         }
@@ -186,6 +244,10 @@ class DropDeckController extends ChangeNotifier {
     lastError = null;
     if (prevBaseUrl != next.baseUrl) {
       backgroundSync.reset();
+      cdState = const CdState();
+      radioFavorites = const [];
+      _radioFavoriteUuids = {};
+      _radioCountriesCache = null;
     }
 
     try {
@@ -194,6 +256,8 @@ class DropDeckController extends ChangeNotifier {
       await settingsService.save(settings);
       ws.connect(next.baseUrl, token);
       connected = true;
+      reconnecting = false;
+      unawaited(refreshRemotePlayerState());
       unawaited(api.setMode(gapless: gapless).catchError((_) => remotePlayerState));
       _updateBackgroundSync();
       unawaited(refreshStarredTracks());
@@ -204,6 +268,7 @@ class DropDeckController extends ChangeNotifier {
       return true;
     } catch (e) {
       connected = false;
+      reconnecting = false;
       lastError = e.toString();
       _updateBackgroundSync();
       notifyListeners();
@@ -896,6 +961,11 @@ class DropDeckController extends ChangeNotifier {
 
   Future<void> refreshCdLookup({String? releaseId}) async {
     cdState = await api.refreshCdLookup(releaseId: releaseId);
+    notifyListeners();
+  }
+
+  Future<void> resetCdMetadata() async {
+    cdState = await api.resetCdMetadata();
     notifyListeners();
   }
 

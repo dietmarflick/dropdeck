@@ -44,6 +44,7 @@ type Service struct {
 	settings     ImportSettings
 	releases     []ReleaseDetail
 	currentTOC   *TOC
+	metaGen      uint64
 	importCancel context.CancelFunc
 	closed       bool
 
@@ -383,6 +384,8 @@ func (s *Service) pollOnce() {
 	s.mu.Lock()
 	s.releases = nil
 	s.currentTOC = &tocCopy
+	s.metaGen++
+	gen := s.metaGen
 	s.state = CDState{
 		DriveAvailable:  true,
 		Device:          devPath,
@@ -397,7 +400,7 @@ func (s *Service) pollOnce() {
 	s.mu.Unlock()
 	s.notify()
 
-	go s.fetchMetadataAsync(discID, len(cdTracks), &tocCopy, false)
+	go s.fetchMetadataAsync(discID, len(cdTracks), &tocCopy, false, gen)
 }
 
 func (s *Service) clearDisc(status string, driveAvail bool, device, errMsg string) {
@@ -406,6 +409,7 @@ func (s *Service) clearDisc(status string, driveAvail bool, device, errMsg strin
 	cancel := s.importCancel
 	s.releases = nil
 	s.currentTOC = nil
+	s.metaGen++
 	s.state = CDState{
 		DriveAvailable:  driveAvail,
 		Device:          device,
@@ -437,22 +441,68 @@ func (s *Service) stopCDPlaybackIfActive() {
 	}
 }
 
-func (s *Service) fetchMetadataAsync(discID string, trackCount int, toc *TOC, forceRefresh bool) {
+func (s *Service) resetMetadataLocked() {
+	s.releases = nil
+	s.state.Releases = []ReleaseOption{}
+	s.state.SelectedReleaseID = ""
+	s.state.Album = ""
+	s.state.Artist = ""
+	s.state.Year = ""
+	s.state.HasCover = false
+	s.state.MetadataStatus = "not_found"
+	for i := range s.state.Tracks {
+		s.state.Tracks[i].Title = fmt.Sprintf("Track %d", s.state.Tracks[i].Number)
+		s.state.Tracks[i].Artist = ""
+	}
+}
+
+// ResetMetadata clears fetched release/cover metadata and restores default Track <N> names.
+func (s *Service) ResetMetadata() (CDState, error) {
+	s.mu.Lock()
+	if s.state.ImportJob != nil && s.state.ImportJob.Active {
+		s.mu.Unlock()
+		return s.State(), ErrImportInProgress
+	}
+	if !s.state.DiscPresent || s.state.DiscID == "" {
+		s.mu.Unlock()
+		return s.State(), ErrNoDisc
+	}
+	discID := s.state.DiscID
+	s.metaGen++
+	s.resetMetadataLocked()
+	s.mu.Unlock()
+
+	s.meta.ClearMetadataCache(discID)
+	s.notify()
+	return s.State(), nil
+}
+
+func (s *Service) fetchMetadataAsync(discID string, trackCount int, toc *TOC, forceRefresh bool, gen uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 
 	res, err := s.meta.LookupDiscWithTOC(ctx, discID, trackCount, toc, forceRefresh)
 	if err != nil {
+		notFound := errors.Is(err, ErrDiscNotFound)
 		status := "error"
-		if errors.Is(err, ErrDiscNotFound) {
+		if notFound {
 			status = "not_found"
 		}
 		log.Printf("cd: metadata lookup for %s finished (%s): %v", discID, status, err)
 		s.mu.Lock()
-		if s.state.DiscID == discID {
+		if s.state.DiscID != discID || s.metaGen != gen {
+			s.mu.Unlock()
+			return
+		}
+		if notFound {
+			s.resetMetadataLocked()
+		} else {
 			s.state.MetadataStatus = status
 		}
 		s.mu.Unlock()
+		if notFound {
+			s.meta.ClearMetadataCache(discID)
+		}
 		s.notify()
 		return
 	}
@@ -480,7 +530,7 @@ func (s *Service) fetchMetadataAsync(discID string, trackCount int, toc *TOC, fo
 
 	log.Printf("cd: metadata found for %s: %s - %s (%d release(s))", discID, selected.Artist, selected.Title, len(res.Releases))
 	s.mu.Lock()
-	if s.state.DiscID != discID {
+	if s.state.DiscID != discID || s.metaGen != gen {
 		s.mu.Unlock()
 		return
 	}
@@ -492,11 +542,11 @@ func (s *Service) fetchMetadataAsync(discID string, trackCount int, toc *TOC, fo
 	s.notify()
 
 	if !hasCover && len(releaseIDs) > 0 {
-		go s.fetchCoverAsync(discID, releaseIDs, forceRefresh)
+		go s.fetchCoverAsync(discID, releaseIDs, forceRefresh, gen)
 	}
 }
 
-func (s *Service) fetchCoverAsync(discID string, releaseIDs []string, forceRefresh bool) {
+func (s *Service) fetchCoverAsync(discID string, releaseIDs []string, forceRefresh bool, gen uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
@@ -505,12 +555,23 @@ func (s *Service) fetchCoverAsync(discID string, releaseIDs []string, forceRefre
 		maxTries = 3
 	}
 	for i := 0; i < maxTries; i++ {
+		s.mu.Lock()
+		stale := s.state.DiscID != discID || s.metaGen != gen
+		s.mu.Unlock()
+		if stale {
+			return
+		}
 		if _, _, err := s.meta.FetchCover(ctx, discID, releaseIDs[i], forceRefresh && i == 0); err == nil {
 			s.mu.Lock()
-			if s.state.DiscID == discID {
+			match := s.state.DiscID == discID && s.metaGen == gen
+			if match {
 				s.state.HasCover = true
 			}
 			s.mu.Unlock()
+			if !match {
+				s.meta.ClearCoverCache(discID)
+				return
+			}
 			s.notify()
 			return
 		}
@@ -559,9 +620,13 @@ func (s *Service) RefreshLookup(ctx context.Context, releaseID string) (CDState,
 	s.mu.Unlock()
 
 	if chosen != nil {
+		s.mu.Lock()
+		s.metaGen++
+		gen := s.metaGen
+		s.mu.Unlock()
 		_, _, coverErr := s.meta.FetchCover(ctx, discID, chosen.ID, true)
 		s.mu.Lock()
-		if s.state.DiscID == discID {
+		if s.state.DiscID == discID && s.metaGen == gen {
 			s.applyReleaseLocked(*chosen, coverErr == nil)
 			s.state.MetadataStatus = "found"
 		}
@@ -571,11 +636,13 @@ func (s *Service) RefreshLookup(ctx context.Context, releaseID string) (CDState,
 	}
 
 	s.mu.Lock()
+	s.metaGen++
+	gen := s.metaGen
 	s.state.MetadataStatus = "loading"
 	s.mu.Unlock()
 	s.notify()
 
-	s.fetchMetadataAsync(discID, trackCount, toc, true)
+	s.fetchMetadataAsync(discID, trackCount, toc, true, gen)
 	return s.State(), nil
 }
 
