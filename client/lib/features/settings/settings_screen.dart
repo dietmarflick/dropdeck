@@ -7,8 +7,13 @@ import '../../widgets/local_folders_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
   final DropDeckController controller;
+  final bool autoScanLan;
 
-  const SettingsScreen({super.key, required this.controller});
+  const SettingsScreen({
+    super.key,
+    required this.controller,
+    this.autoScanLan = true,
+  });
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -41,9 +46,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _cdBitrate = cdSet.bitrateKbps;
     _tagCtrl = TextEditingController(text: cdSet.tag);
     _deviceCtrl = TextEditingController(text: cdSet.device);
-    if (!widget.controller.connected) {
+    if (!widget.controller.connected && widget.autoScanLan) {
       _scanLan();
-    } else if (widget.controller.cdSettings == null) {
+    } else if (widget.controller.connected && widget.controller.cdSettings == null) {
       widget.controller.loadCdSettings();
     }
   }

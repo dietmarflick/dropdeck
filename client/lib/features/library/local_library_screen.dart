@@ -110,14 +110,17 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final visibleTracks = c.playbackTarget == PlaybackTarget.remote
-        ? c.localTracks.where(BackgroundSyncService.isSyncable).toList()
-        : c.localTracks;
-    final filteredTracks = LocalLibraryService.filterTracks(visibleTracks, _searchCtrl.text);
-    final artists = LocalLibraryService.groupArtists(filteredTracks);
-    final albums = LocalLibraryService.groupAlbums(filteredTracks);
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) {
+        final visibleTracks = c.playbackTarget == PlaybackTarget.remote
+            ? c.localTracks.where(BackgroundSyncService.isSyncable).toList()
+            : c.localTracks;
+        final filteredTracks = LocalLibraryService.filterTracks(visibleTracks, _searchCtrl.text);
+        final artists = LocalLibraryService.groupArtists(filteredTracks);
+        final albums = LocalLibraryService.groupAlbums(filteredTracks);
 
-    return Column(
+        return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
@@ -195,7 +198,9 @@ class _LocalLibraryScreenState extends State<LocalLibraryScreen>
                   ],
                 ),
         ),
-      ],
+          ],
+        );
+      },
     );
   }
 
