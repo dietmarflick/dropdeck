@@ -3,11 +3,16 @@ package player
 import (
 	"errors"
 	"math/rand"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/dropdeck/backend/internal/db"
 )
+
+func isRadioTrack(t db.Track) bool {
+	return strings.HasPrefix(t.SHA256, "radio:")
+}
 
 var (
 	ErrEmptyQueue   = errors.New("queue is empty")
@@ -68,6 +73,27 @@ func (m *Manager) SetOnTrackStarted(fn func(db.Track)) {
 	m.mu.Lock()
 	m.onTrackStarted = fn
 	m.mu.Unlock()
+}
+
+// UpdateTrackArtist updates the Artist field of the matching active track (e.g., live ICY StreamTitle)
+// and broadcasts the updated state to WebSocket subscribers.
+func (m *Manager) UpdateTrackArtist(sha256, artist string) {
+	artist = strings.TrimSpace(artist)
+	if sha256 == "" || artist == "" {
+		return
+	}
+	m.mu.Lock()
+	changed := false
+	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) && m.queue[m.queueIndex].SHA256 == sha256 {
+		if m.queue[m.queueIndex].Artist != artist {
+			m.queue[m.queueIndex].Artist = artist
+			changed = true
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		m.notify()
+	}
 }
 
 func (m *Manager) positionLoop() {
@@ -221,6 +247,10 @@ func (m *Manager) syncPreparedNextLocked() {
 		m.backend.ClearNext()
 		return
 	}
+	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) && isRadioTrack(m.queue[m.queueIndex]) {
+		m.backend.ClearNext()
+		return
+	}
 	nextIdx := -1
 	if m.repeat == RepeatOne && m.queueIndex >= 0 && m.queueIndex < len(m.queue) {
 		nextIdx = m.queueIndex
@@ -233,6 +263,10 @@ func (m *Manager) syncPreparedNextLocked() {
 	}
 	gen := m.playGen
 	nextTrack := m.queue[nextIdx]
+	if isRadioTrack(nextTrack) {
+		m.backend.ClearNext()
+		return
+	}
 	path := m.resolvePath(nextTrack)
 	if err := m.backend.PrepareNext(path, func(durMs int64) {
 		m.onGaplessAdvanced(gen, nextIdx, durMs)
@@ -265,6 +299,12 @@ func (m *Manager) onTrackFinished(gen uint64) {
 	m.mu.Lock()
 	if m.playGen != gen || m.status != StatusPlaying {
 		m.mu.Unlock()
+		return
+	}
+	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) && isRadioTrack(m.queue[m.queueIndex]) {
+		m.status = StatusStopped
+		m.mu.Unlock()
+		m.notify()
 		return
 	}
 	if m.repeat == RepeatOne && m.queueIndex >= 0 && m.queueIndex < len(m.queue) {
@@ -309,6 +349,17 @@ func (m *Manager) nextIndexLocked() int {
 func (m *Manager) Pause() error {
 	m.mu.Lock()
 	if m.status == StatusPlaying {
+		if m.queueIndex >= 0 && m.queueIndex < len(m.queue) && isRadioTrack(m.queue[m.queueIndex]) {
+			m.playGen++
+			if err := m.backend.Stop(); err != nil {
+				m.mu.Unlock()
+				return err
+			}
+			m.status = StatusPaused
+			m.mu.Unlock()
+			m.notify()
+			return nil
+		}
 		if err := m.backend.Pause(); err != nil {
 			m.mu.Unlock()
 			return err
@@ -324,6 +375,15 @@ func (m *Manager) Resume() error {
 	m.mu.Lock()
 	switch m.status {
 	case StatusPaused:
+		if m.queueIndex >= 0 && m.queueIndex < len(m.queue) && isRadioTrack(m.queue[m.queueIndex]) {
+			if err := m.startAtLocked(m.queueIndex); err != nil {
+				m.mu.Unlock()
+				return err
+			}
+			m.mu.Unlock()
+			m.notify()
+			return nil
+		}
 		if err := m.backend.Resume(); err != nil {
 			m.mu.Unlock()
 			return err
@@ -385,8 +445,9 @@ func (m *Manager) Previous() error {
 		m.mu.Unlock()
 		return ErrEmptyQueue
 	}
-	// If > 3 seconds into track, restart current track
-	if m.status != StatusStopped && m.backend.PositionMs() > 3000 && m.queueIndex >= 0 {
+	// If > 3 seconds into track, restart current track (not applicable for live radio).
+	isRadio := m.queueIndex >= 0 && m.queueIndex < len(m.queue) && isRadioTrack(m.queue[m.queueIndex])
+	if !isRadio && m.status != StatusStopped && m.backend.PositionMs() > 3000 && m.queueIndex >= 0 {
 		err := m.backend.SeekTo(0)
 		m.mu.Unlock()
 		m.notify()
@@ -409,6 +470,10 @@ func (m *Manager) Previous() error {
 func (m *Manager) SeekTo(positionMs int64) error {
 	m.mu.Lock()
 	if m.status == StatusStopped {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) && isRadioTrack(m.queue[m.queueIndex]) {
 		m.mu.Unlock()
 		return nil
 	}

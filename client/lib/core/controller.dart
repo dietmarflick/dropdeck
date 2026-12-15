@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -62,6 +63,12 @@ class DropDeckController extends ChangeNotifier {
   CdState cdState = const CdState();
   CdImportSettings? cdSettings;
 
+  // Internet Radio favourites & station metadata cache
+  List<RadioStation> radioFavorites = const [];
+  Set<String> _radioFavoriteUuids = {};
+  final Map<String, RadioStation> _knownRadioStations = {};
+  List<RadioCountry>? _radioCountriesCache;
+
   StreamSubscription? _stateSub;
   StreamSubscription? _wsConnSub;
   StreamSubscription? _libSub;
@@ -93,10 +100,13 @@ class DropDeckController extends ChangeNotifier {
       _updateBackgroundSync();
       if (c) {
         unawaited(refreshStarredTracks());
+        unawaited(refreshRadioFavorites());
         unawaited(refreshCdState());
         unawaited(loadCdSettings());
       } else {
         cdState = const CdState();
+        radioFavorites = const [];
+        _radioFavoriteUuids = {};
       }
       notifyListeners();
     });
@@ -145,6 +155,7 @@ class DropDeckController extends ChangeNotifier {
         }
         _updateBackgroundSync();
         unawaited(refreshStarredTracks());
+        unawaited(refreshRadioFavorites());
         unawaited(refreshCdState());
         unawaited(loadCdSettings());
         notifyListeners();
@@ -186,6 +197,7 @@ class DropDeckController extends ChangeNotifier {
       unawaited(api.setMode(gapless: gapless).catchError((_) => remotePlayerState));
       _updateBackgroundSync();
       unawaited(refreshStarredTracks());
+      unawaited(refreshRadioFavorites());
       unawaited(refreshCdState());
       unawaited(loadCdSettings());
       notifyListeners();
@@ -682,6 +694,166 @@ class DropDeckController extends ChangeNotifier {
       }
       notifyListeners();
     }
+  }
+
+  // --- Internet Radio Controls ---
+
+  String get effectiveRadioCountryCode {
+    final override = settings.radioCountryCode.trim().toUpperCase();
+    if (override.length == 2) return override;
+    final localeCountry = (PlatformDispatcher.instance.locale.countryCode ?? '').trim().toUpperCase();
+    if (localeCountry.length == 2) return localeCountry;
+    return '';
+  }
+
+  String get radioSearchScope => settings.radioSearchScope == 'international' ? 'international' : 'country';
+
+  Future<void> setRadioCountryCode(String code) async {
+    final normalized = code.trim().toUpperCase();
+    if (settings.radioCountryCode == normalized) return;
+    settings = settings.copyWith(radioCountryCode: normalized);
+    await settingsService.save(settings);
+    notifyListeners();
+  }
+
+  Future<void> setRadioSearchScope(String scope) async {
+    final normalized = scope == 'international' ? 'international' : 'country';
+    if (settings.radioSearchScope == normalized) return;
+    settings = settings.copyWith(radioSearchScope: normalized);
+    await settingsService.save(settings);
+    notifyListeners();
+  }
+
+  Future<List<RadioStation>> searchRadioStations({
+    String query = '',
+    String? scope,
+    String? countryCode,
+    int limit = 40,
+    int offset = 0,
+  }) async {
+    if (!connected) {
+      throw StateError('Not connected to DropDeck server.');
+    }
+    final activeScope = scope ?? radioSearchScope;
+    final activeCountry = countryCode ?? effectiveRadioCountryCode;
+    final stations = await api.searchRadioStations(
+      query: query,
+      scope: activeScope,
+      countryCode: activeScope == 'country' ? activeCountry : '',
+      limit: limit,
+      offset: offset,
+    );
+    for (final st in stations) {
+      _knownRadioStations[st.stationUuid] = st;
+    }
+    return stations;
+  }
+
+  Future<List<RadioCountry>> listRadioCountries({bool forceRefresh = false}) async {
+    if (!connected) {
+      throw StateError('Not connected to DropDeck server.');
+    }
+    if (!forceRefresh && _radioCountriesCache != null && _radioCountriesCache!.isNotEmpty) {
+      return _radioCountriesCache!;
+    }
+    final list = await api.listRadioCountries();
+    _radioCountriesCache = list;
+    return list;
+  }
+
+  Future<void> refreshRadioFavorites() async {
+    if (!connected) return;
+    try {
+      final list = await api.listRadioFavorites();
+      radioFavorites = list;
+      _radioFavoriteUuids = list.map((s) => s.stationUuid).toSet();
+      for (final st in list) {
+        _knownRadioStations[st.stationUuid] = st;
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  bool isRadioStationFavorite(String? stationUuid) {
+    if (stationUuid == null || stationUuid.isEmpty) return false;
+    return _radioFavoriteUuids.contains(stationUuid);
+  }
+
+  Future<void> toggleRadioFavorite(RadioStation station) async {
+    if (!connected) {
+      throw StateError('Not connected to DropDeck server.');
+    }
+    final uuid = station.stationUuid;
+    _knownRadioStations[uuid] = station;
+    final wasFav = _radioFavoriteUuids.contains(uuid);
+
+    if (wasFav) {
+      radioFavorites = radioFavorites.where((s) => s.stationUuid != uuid).toList();
+      _radioFavoriteUuids = {..._radioFavoriteUuids}..remove(uuid);
+    } else {
+      radioFavorites = [station, ...radioFavorites.where((s) => s.stationUuid != uuid)];
+      _radioFavoriteUuids = {..._radioFavoriteUuids, uuid};
+    }
+    notifyListeners();
+
+    try {
+      if (wasFav) {
+        await api.removeRadioFavorite(uuid);
+      } else {
+        await api.addRadioFavorite(station);
+      }
+      await refreshRadioFavorites();
+    } catch (e) {
+      await refreshRadioFavorites();
+      rethrow;
+    }
+  }
+
+  Future<void> togglePlayingRadioFavorite(Track track) async {
+    final uuid = track.radioStationUuid;
+    if (uuid == null || uuid.isEmpty) return;
+
+    if (isRadioStationFavorite(uuid)) {
+      final existing = radioFavorites.where((s) => s.stationUuid == uuid).firstOrNull ??
+          _knownRadioStations[uuid] ??
+          RadioStation(stationUuid: uuid, name: track.title, streamUrl: '');
+      await toggleRadioFavorite(existing);
+      return;
+    }
+
+    final known = _knownRadioStations[uuid];
+    if (known != null && known.streamUrl.isNotEmpty) {
+      await toggleRadioFavorite(known);
+      return;
+    }
+    throw StateError('Station stream details unavailable to favourite. Favourite it from Radio search.');
+  }
+
+  Future<void> playRadioStation(
+    RadioStation station, {
+    List<RadioStation>? queueStations,
+  }) async {
+    if (!connected) {
+      throw StateError('Not connected to DropDeck server.');
+    }
+    if (localPlayer.state.isPlaying) {
+      await localPlayer.pause();
+    }
+    _clearRemoteContextQueue();
+    _knownRadioStations[station.stationUuid] = station;
+    if (queueStations != null) {
+      for (final qs in queueStations) {
+        _knownRadioStations[qs.stationUuid] = qs;
+      }
+    }
+    activePlayerTarget = PlaybackTarget.remote;
+    remotePlayerState = await api.playRadioStation(station, queueStations: queueStations);
+    notifyListeners();
+  }
+
+  Future<void> playRadioFavoriteAt(int index) async {
+    if (index < 0 || index >= radioFavorites.length) return;
+    await playRadioStation(radioFavorites[index], queueStations: radioFavorites);
   }
 
   // --- Audio CD Controls ---

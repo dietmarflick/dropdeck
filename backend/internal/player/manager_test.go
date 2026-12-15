@@ -138,3 +138,85 @@ func TestQueueRemoveWhilePausedDoesNotAutoPlay(t *testing.T) {
 		t.Fatalf("unexpected queue state after remove: %+v", st)
 	}
 }
+
+func TestManagerRadioLiveBehavior(t *testing.T) {
+	backend := player.NewNoopBackend()
+	playCalls := 0
+	var lastOnFinished func()
+	pm := player.NewManager(
+		&radioSpyBackend{
+			NoopBackend: backend,
+			onPlay: func(onFinished func()) {
+				playCalls++
+				lastOnFinished = onFinished
+			},
+		},
+		func(tr db.Track) string { return "radio://" + tr.SHA256 },
+	)
+	defer pm.Close()
+
+	r1 := db.Track{SHA256: "radio:uuid-1", Ext: ".radio", Title: "Radio One", Artist: "Germany"}
+	r2 := db.Track{SHA256: "radio:uuid-2", Ext: ".radio", Title: "Radio Two", Artist: "Austria"}
+
+	gapless := true
+	if err := pm.SetMode(nil, nil, &gapless); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+
+	if err := pm.ReplaceQueueAndPlay([]db.Track{r1, r2}); err != nil {
+		t.Fatalf("ReplaceQueueAndPlay: %v", err)
+	}
+	if playCalls != 1 {
+		t.Fatalf("expected 1 play call, got %d", playCalls)
+	}
+	// Gapless must NOT prepare next live radio stream.
+	if backend.PreparedNextPath() != "" {
+		t.Fatalf("expected empty prepared next path for radio, got %q", backend.PreparedNextPath())
+	}
+
+	// SeekTo must be a no-op for radio.
+	if err := pm.SeekTo(15000); err != nil {
+		t.Fatalf("SeekTo: %v", err)
+	}
+
+	// UpdateTrackArtist updates live ICY metadata.
+	pm.UpdateTrackArtist("radio:uuid-1", "Miles Davis - Blue in Green")
+	if got := pm.State().CurrentTrack.Artist; got != "Miles Davis - Blue in Green" {
+		t.Fatalf("expected updated live artist, got %q", got)
+	}
+
+	// Pause stops stream; Resume reconnects live (increments playCalls).
+	if err := pm.Pause(); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	if pm.State().Status != player.StatusPaused {
+		t.Fatalf("expected paused, got %s", pm.State().Status)
+	}
+	if err := pm.Resume(); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if playCalls != 2 || pm.State().Status != player.StatusPlaying {
+		t.Fatalf("expected live reconnect on resume (playCalls=%d, status=%s)", playCalls, pm.State().Status)
+	}
+
+	// Stream drop stops cleanly rather than advancing to next station.
+	if lastOnFinished == nil {
+		t.Fatalf("expected onFinished callback")
+	}
+	lastOnFinished()
+	if st := pm.State(); st.Status != player.StatusStopped || st.QueueIndex != 0 {
+		t.Fatalf("expected stopped at index 0 after radio drop, got status=%s idx=%d", st.Status, st.QueueIndex)
+	}
+}
+
+type radioSpyBackend struct {
+	*player.NoopBackend
+	onPlay func(onFinished func())
+}
+
+func (s *radioSpyBackend) Play(filePath string, volume float64, onFinished func()) (int64, error) {
+	if s.onPlay != nil {
+		s.onPlay(onFinished)
+	}
+	return s.NoopBackend.Play(filePath, volume, onFinished)
+}

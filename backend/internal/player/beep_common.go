@@ -19,9 +19,10 @@ import (
 type StreamOpener func(uri string) (beep.StreamSeekCloser, beep.Format, error)
 
 var (
-	streamCfgMu    sync.RWMutex
-	ffmpegBinPath  = "ffmpeg"
-	cdStreamOpener StreamOpener
+	streamCfgMu       sync.RWMutex
+	ffmpegBinPath     = "ffmpeg"
+	cdStreamOpener    StreamOpener
+	radioStreamOpener StreamOpener
 )
 
 // SetFFmpegPath configures the ffmpeg binary path used to decode .opus/.m4a files.
@@ -40,6 +41,13 @@ func SetCDStreamOpener(fn StreamOpener) {
 	streamCfgMu.Unlock()
 }
 
+// SetRadioStreamOpener registers a handler for opening radio:// Internet Radio streams.
+func SetRadioStreamOpener(fn StreamOpener) {
+	streamCfgMu.Lock()
+	radioStreamOpener = fn
+	streamCfgMu.Unlock()
+}
+
 func openAudioStream(filePath string) (beep.StreamSeekCloser, beep.Format, *os.File, error) {
 	if strings.HasPrefix(filePath, "cdda://") {
 		streamCfgMu.RLock()
@@ -47,6 +55,20 @@ func openAudioStream(filePath string) (beep.StreamSeekCloser, beep.Format, *os.F
 		streamCfgMu.RUnlock()
 		if opener == nil {
 			return nil, beep.Format{}, nil, fmt.Errorf("audio CD playback is not configured")
+		}
+		streamer, format, err := opener(filePath)
+		if err != nil {
+			return nil, beep.Format{}, nil, err
+		}
+		return streamer, format, nil, nil
+	}
+
+	if strings.HasPrefix(filePath, "radio://") {
+		streamCfgMu.RLock()
+		opener := radioStreamOpener
+		streamCfgMu.RUnlock()
+		if opener == nil {
+			return nil, beep.Format{}, nil, fmt.Errorf("internet radio playback is not configured")
 		}
 		streamer, format, err := opener(filePath)
 		if err != nil {

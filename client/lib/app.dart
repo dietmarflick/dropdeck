@@ -5,6 +5,7 @@ import 'features/cd/cd_screen.dart';
 import 'features/library/local_library_screen.dart';
 import 'features/player/mini_player.dart';
 import 'features/playlists/playlists_screen.dart';
+import 'features/radio/radio_screen.dart';
 import 'features/remote/remote_library_screen.dart';
 import 'features/settings/settings_screen.dart';
 
@@ -100,6 +101,7 @@ class _HomeShellState extends State<HomeShell> {
           LocalLibraryScreen(controller: widget.controller),
           RemoteLibraryScreen(controller: widget.controller),
           if (showCd) CdScreen(controller: widget.controller),
+          RadioScreen(controller: widget.controller),
           PlaylistsScreen(controller: widget.controller),
           SettingsScreen(controller: widget.controller),
         ];
@@ -108,6 +110,7 @@ class _HomeShellState extends State<HomeShell> {
           const NavigationDestination(icon: Icon(Icons.cloud_outlined), selectedIcon: Icon(Icons.cloud), label: 'Remote'),
           if (showCd)
             const NavigationDestination(icon: Icon(Icons.album_outlined), selectedIcon: Icon(Icons.album), label: 'CD'),
+          const NavigationDestination(icon: Icon(Icons.radio_outlined), selectedIcon: Icon(Icons.radio), label: 'Radio'),
           const NavigationDestination(icon: Icon(Icons.queue_music_outlined), selectedIcon: Icon(Icons.queue_music), label: 'Playlists'),
           const NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
         ];

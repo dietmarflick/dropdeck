@@ -23,6 +23,13 @@ All protected `/api/*` endpoints require either:
 | | `GET /api/search` | FTS5 prefix search across tracks, artists, albums, playlists (`q`) |
 | **Stars** | `GET /api/stars` | List tracks starred by the authenticated user |
 | | `PUT /api/stars/{sha256}` | Star or unstar a track (`{"starred": true\|false}`) |
+| **Internet Radio** | `GET /api/radio/search` | Search Radio Browser stations (`q`, `scope=country\|international`, `country`, `limit`, `offset`) |
+| | `GET /api/radio/countries` | List countries with station counts |
+| | `GET /api/radio/favorites` | List authenticated user's favourite radio stations |
+| | `PUT /api/radio/favorites/{uuid}` | Add or update a favourite radio station |
+| | `DELETE /api/radio/favorites/{uuid}` | Remove a favourite radio station |
+| | `POST /api/radio/play` | Start streaming a radio station on the backend (`station` or `station_uuid`, optional `queue_stations`) |
+| | `GET /api/radio/stations/{uuid}/favicon` | Cached proxy for station favicon image |
 | **Playlists** | `GET /api/playlists` | List user's playlists |
 | | `POST /api/playlists` | Create a playlist |
 | | `GET /api/playlists/{id}` | Get playlist details and resolved tracks |

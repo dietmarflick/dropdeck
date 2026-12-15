@@ -20,6 +20,7 @@ import (
 	"github.com/dropdeck/backend/internal/lyrics"
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
+	"github.com/dropdeck/backend/internal/radio"
 	"github.com/dropdeck/backend/internal/server"
 	"github.com/dropdeck/backend/internal/ws"
 )
@@ -108,10 +109,13 @@ func main() {
 		if strings.HasPrefix(t.SHA256, "cd:") {
 			return "cdda://" + strings.TrimPrefix(t.SHA256, "cd:")
 		}
+		if strings.HasPrefix(t.SHA256, "radio:") {
+			return "radio://" + strings.TrimPrefix(t.SHA256, "radio:")
+		}
 		return libSvc.TrackFilePath(t.SHA256, t.Ext)
 	})
 	pm.SetOnTrackStarted(func(t db.Track) {
-		if strings.HasPrefix(t.SHA256, "cd:") {
+		if strings.HasPrefix(t.SHA256, "cd:") || strings.HasPrefix(t.SHA256, "radio:") {
 			return
 		}
 		if err := store.MarkTrackPlayed(context.Background(), t.SHA256); err != nil {
@@ -122,6 +126,10 @@ func main() {
 
 	hub := ws.NewHub(pm)
 	defer hub.Close()
+
+	radioSvc := radio.NewService(store, pm, cfg, nil)
+	player.SetRadioStreamOpener(radioSvc.OpenStream)
+	radioSvc.SetOnStreamTitle(pm.UpdateTrackArtist)
 
 	cdSvc := cd.NewService(store, libSvc, pm, cfg, nil, nil)
 	defer cdSvc.Close()
@@ -153,6 +161,7 @@ func main() {
 	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, audioMode)
 	srv.SetCDService(cdSvc)
 	srv.SetLyricsService(lyricsSvc)
+	srv.SetRadioService(radioSvc)
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

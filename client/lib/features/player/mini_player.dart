@@ -18,9 +18,10 @@ class MiniPlayerBar extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    final progress = st.durationMs > 0
-        ? (st.positionMs / st.durationMs).clamp(0.0, 1.0)
-        : 0.0;
+    final isRadio = !controller.isLocalActive && (track?.isRadioTrack == true);
+    final progress = isRadio
+        ? 1.0
+        : (st.durationMs > 0 ? (st.positionMs / st.durationMs).clamp(0.0, 1.0) : 0.0);
     final heroTag = 'now-playing-cover-${ModalRoute.of(context)?.hashCode ?? 0}';
     const compactBtnPadding = EdgeInsets.all(6);
     const compactBtnConstraints = BoxConstraints(minWidth: 36, minHeight: 40);
@@ -59,6 +60,7 @@ class MiniPlayerBar extends StatelessWidget {
                                 sha256: track.sha256,
                                 size: 48,
                                 borderRadius: 8,
+                                fallbackIcon: isRadio ? Icons.radio : Icons.music_note,
                                 expand: true,
                               ),
                       ),
@@ -85,7 +87,9 @@ class MiniPlayerBar extends StatelessWidget {
                         ),
                         Text(
                           track != null
-                              ? '${controller.isLocalActive ? 'Local' : (track.isCdTrack ? 'CD' : 'Remote')} • ${track.artist} • ${track.album}'
+                              ? (isRadio
+                                  ? 'Radio • ${track.artist}'
+                                  : '${controller.isLocalActive ? 'Local' : (track.isCdTrack ? 'CD' : 'Remote')} • ${track.artist} • ${track.album}')
                               : 'Tap to open player',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -94,7 +98,36 @@ class MiniPlayerBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (track != null && !track.isCdTrack)
+                  if (track != null && isRadio)
+                    IconButton(
+                      tooltip: controller.isRadioStationFavorite(track.radioStationUuid)
+                          ? 'Remove from favourite radio'
+                          : 'Add to favourite radio',
+                      padding: compactBtnPadding,
+                      constraints: compactBtnConstraints,
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        controller.isRadioStationFavorite(track.radioStationUuid)
+                            ? Icons.favorite
+                            : Icons.favorite_border,
+                        size: 24,
+                        color: controller.isRadioStationFavorite(track.radioStationUuid)
+                            ? Colors.pinkAccent
+                            : Colors.white70,
+                      ),
+                      onPressed: () async {
+                        try {
+                          await controller.togglePlayingRadioFavorite(track);
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('$e')),
+                            );
+                          }
+                        }
+                      },
+                    )
+                  else if (track != null && !track.isCdTrack)
                     IconButton(
                       tooltip: controller.isTrackStarred(track) ? 'Unstar song' : 'Star song',
                       padding: compactBtnPadding,

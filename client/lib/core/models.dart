@@ -30,6 +30,7 @@ class Track {
   });
 
   bool get isCdTrack => sha256.startsWith('cd:');
+  bool get isRadioTrack => sha256.startsWith('radio:');
 
   String? get cdDiscId {
     if (!isCdTrack) return null;
@@ -37,6 +38,12 @@ class Track {
     final sep = rest.indexOf(':');
     if (sep <= 0) return null;
     return rest.substring(0, sep);
+  }
+
+  String? get radioStationUuid {
+    if (!isRadioTrack) return null;
+    final uuid = sha256.substring(6).trim();
+    return uuid.isEmpty ? null : uuid;
   }
 
   factory Track.fromJson(Map<String, dynamic> json) {
@@ -645,6 +652,115 @@ class TrackLyrics {
       instrumental: json['instrumental'] as bool? ?? false,
       source: json['source'] as String? ?? 'lrclib',
       status: json['status'] as String? ?? 'not_found',
+    );
+  }
+}
+
+class RadioStation {
+  final String stationUuid;
+  final String name;
+  final String streamUrl;
+  final String homepage;
+  final String favicon;
+  final String country;
+  final String countryCode;
+  final String tags;
+  final String codec;
+  final int bitrate;
+  final int votes;
+  final int clickCount;
+
+  const RadioStation({
+    required this.stationUuid,
+    required this.name,
+    required this.streamUrl,
+    this.homepage = '',
+    this.favicon = '',
+    this.country = '',
+    this.countryCode = '',
+    this.tags = '',
+    this.codec = '',
+    this.bitrate = 0,
+    this.votes = 0,
+    this.clickCount = 0,
+  });
+
+  String get subtitle {
+    final parts = <String>[];
+    if (country.trim().isNotEmpty) {
+      parts.add(country.trim());
+    } else if (countryCode.trim().isNotEmpty) {
+      parts.add(countryCode.trim().toUpperCase());
+    }
+    final cleanCodec = codec.trim().toUpperCase();
+    if (cleanCodec.isNotEmpty && bitrate > 0) {
+      parts.add('$cleanCodec ${bitrate}kbps');
+    } else if (cleanCodec.isNotEmpty) {
+      parts.add(cleanCodec);
+    } else if (bitrate > 0) {
+      parts.add('${bitrate}kbps');
+    }
+    final cleanTags = tags
+        .split(',')
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .take(2)
+        .join(', ');
+    if (cleanTags.isNotEmpty) {
+      parts.add(cleanTags);
+    }
+    return parts.isEmpty ? 'Internet Radio' : parts.join(' • ');
+  }
+
+  factory RadioStation.fromJson(Map<String, dynamic> json) {
+    return RadioStation(
+      stationUuid: json['station_uuid'] as String? ?? '',
+      name: json['name'] as String? ?? 'Unknown Station',
+      streamUrl: json['stream_url'] as String? ?? '',
+      homepage: json['homepage'] as String? ?? '',
+      favicon: json['favicon'] as String? ?? '',
+      country: json['country'] as String? ?? '',
+      countryCode: (json['country_code'] as String? ?? '').toUpperCase(),
+      tags: json['tags'] as String? ?? '',
+      codec: json['codec'] as String? ?? '',
+      bitrate: (json['bitrate'] as num?)?.toInt() ?? 0,
+      votes: (json['votes'] as num?)?.toInt() ?? 0,
+      clickCount: (json['click_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'station_uuid': stationUuid,
+        'name': name,
+        'stream_url': streamUrl,
+        'homepage': homepage,
+        'favicon': favicon,
+        'country': country,
+        'country_code': countryCode,
+        'tags': tags,
+        'codec': codec,
+        'bitrate': bitrate,
+        'votes': votes,
+        'click_count': clickCount,
+      };
+}
+
+class RadioCountry {
+  final String code;
+  final String name;
+  final int stationCount;
+
+  const RadioCountry({
+    required this.code,
+    required this.name,
+    required this.stationCount,
+  });
+
+  factory RadioCountry.fromJson(Map<String, dynamic> json) {
+    return RadioCountry(
+      code: (json['code'] as String? ?? '').toUpperCase(),
+      name: json['name'] as String? ?? '',
+      stationCount: (json['station_count'] as num?)?.toInt() ?? 0,
     );
   }
 }

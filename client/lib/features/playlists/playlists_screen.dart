@@ -3,8 +3,10 @@ import 'package:flutter/material.dart';
 import '../../core/background_sync_service.dart';
 import '../../core/controller.dart';
 import '../../core/models.dart';
+import '../../widgets/cover_art.dart';
 import '../../widgets/track_context_sheet.dart';
 import '../player/mini_player.dart';
+import '../radio/radio_screen.dart';
 
 class PlaylistsScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -39,7 +41,10 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   }
 
   Future<void> _load() async {
-    await widget.controller.refreshStarredTracks();
+    await Future.wait([
+      widget.controller.refreshStarredTracks(),
+      widget.controller.refreshRadioFavorites(),
+    ]);
     if (!mounted || !widget.controller.connected) {
       if (mounted) setState(() => _initialLoaded = true);
       return;
@@ -109,81 +114,212 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     );
   }
 
+  void _openRadioSearch() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AnimatedBuilder(
+          animation: widget.controller,
+          builder: (context, _) {
+            final hasPlayer = widget.controller.playerState.currentTrack != null ||
+                widget.controller.playerState.queue.isNotEmpty;
+            return Scaffold(
+              appBar: AppBar(title: const Text('Internet Radio')),
+              body: RadioScreen(controller: widget.controller),
+              bottomNavigationBar: hasPlayer
+                  ? SafeArea(
+                      top: false,
+                      child: MiniPlayerBar(controller: widget.controller),
+                    )
+                  : null,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _playFavoriteRadio(int index) async {
+    try {
+      await widget.controller.playRadioFavoriteAt(index);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to play radio: $e')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final starred = c.starredPlaylistTracks;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('My Playlists'),
-      ),
-      body: _loading && !_initialLoaded
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: [
-                ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: Colors.amber.withAlpha(45),
-                    child: const Icon(Icons.star, color: Colors.amber),
-                  ),
-                  title: const Text('Starred'),
-                  subtitle: Text('Dynamic • ${starred.length} tracks'),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.play_arrow),
-                    onPressed: starred.isEmpty ? null : () => c.playStarredPlaylist(),
-                  ),
-                  onTap: _openStarredPlaylist,
-                ),
-                const Divider(height: 1),
-                if (!c.connected)
-                  const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Center(
-                      child: Text('Connect to a DropDeck server in Settings to view server playlists.'),
-                    ),
-                  )
-                else if (_playlists.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Center(child: Text('No server playlists yet. Tap + to create one.')),
-                  )
-                else
-                  for (final pl in _playlists)
-                    ListTile(
-                      leading: const CircleAvatar(child: Icon(Icons.queue_music)),
-                      title: Text(pl.name),
-                      subtitle: Text('${pl.trackCount} tracks'),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.play_arrow),
-                            onPressed: () => c.playRemotePlaylist(pl.id),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: () async {
-                              await c.api.deletePlaylist(pl.id);
-                              _load();
-                            },
-                          ),
-                        ],
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) {
+        final starred = c.starredPlaylistTracks;
+        final radioFavs = c.radioFavorites;
+        final current = c.playerState.currentTrack;
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('My Playlists'),
+          ),
+          body: _loading && !_initialLoaded
+              ? const Center(child: CircularProgressIndicator())
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: Colors.amber.withAlpha(45),
+                          child: const Icon(Icons.star, color: Colors.amber),
+                        ),
+                        title: const Text('Starred'),
+                        subtitle: Text('Dynamic • ${starred.length} tracks'),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.play_arrow),
+                          onPressed: starred.isEmpty ? null : () => c.playStarredPlaylist(),
+                        ),
+                        onTap: _openStarredPlaylist,
                       ),
-                      onTap: () => _openPlaylist(pl),
-                    ),
-                ],
-              ),
-            ),
-      floatingActionButton: c.connected
-          ? FloatingActionButton(
-              onPressed: _createPlaylist,
-              child: const Icon(Icons.add),
-            )
-          : null,
+                      const Divider(height: 1),
+                      if (c.connected || radioFavs.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.radio, size: 20),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Favourite Radio (${radioFavs.length})',
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                              const Spacer(),
+                              TextButton.icon(
+                                onPressed: _openRadioSearch,
+                                icon: const Icon(Icons.search, size: 18),
+                                label: const Text('Search Radio'),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (radioFavs.isEmpty)
+                          ListTile(
+                            leading: const CircleAvatar(child: Icon(Icons.radio)),
+                            title: const Text('No favourite radio stations yet'),
+                            subtitle: const Text('Tap Search Radio to find and save stations'),
+                            onTap: _openRadioSearch,
+                          )
+                        else
+                          for (var i = 0; i < radioFavs.length; i++)
+                            ListTile(
+                              leading: CoverArtWidget.remote(
+                                api: c.api,
+                                sha256: radioFavs[i].favicon.isNotEmpty
+                                    ? 'radio:${radioFavs[i].stationUuid}'
+                                    : '',
+                                size: 40,
+                                borderRadius: 8,
+                                fallbackIcon: Icons.radio,
+                              ),
+                              title: Text(
+                                radioFavs[i].name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: (!c.isLocalActive &&
+                                        current != null &&
+                                        current.sha256 == 'radio:${radioFavs[i].stationUuid}')
+                                    ? TextStyle(
+                                        color: Theme.of(context).colorScheme.primary,
+                                        fontWeight: FontWeight.w600,
+                                      )
+                                    : null,
+                              ),
+                              subtitle: Text(
+                                radioFavs[i].subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Play radio station',
+                                    icon: Icon(
+                                      (!c.isLocalActive &&
+                                              current != null &&
+                                              current.sha256 == 'radio:${radioFavs[i].stationUuid}')
+                                          ? Icons.play_circle_filled
+                                          : Icons.play_arrow,
+                                      color: (!c.isLocalActive &&
+                                              current != null &&
+                                              current.sha256 == 'radio:${radioFavs[i].stationUuid}')
+                                          ? Theme.of(context).colorScheme.primary
+                                          : null,
+                                    ),
+                                    onPressed: () => _playFavoriteRadio(i),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Remove from favourite radio',
+                                    icon: const Icon(Icons.favorite, color: Colors.pinkAccent),
+                                    onPressed: () => c.toggleRadioFavorite(radioFavs[i]),
+                                  ),
+                                ],
+                              ),
+                              onTap: () => _playFavoriteRadio(i),
+                            ),
+                        const Divider(height: 1),
+                      ],
+                      if (!c.connected)
+                        const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(
+                            child: Text('Connect to a DropDeck server in Settings to view server playlists.'),
+                          ),
+                        )
+                      else if (_playlists.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(child: Text('No server playlists yet. Tap + to create one.')),
+                        )
+                      else
+                        for (final pl in _playlists)
+                          ListTile(
+                            leading: const CircleAvatar(child: Icon(Icons.queue_music)),
+                            title: Text(pl.name),
+                            subtitle: Text('${pl.trackCount} tracks'),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.play_arrow),
+                                  onPressed: () => c.playRemotePlaylist(pl.id),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline),
+                                  onPressed: () async {
+                                    await c.api.deletePlaylist(pl.id);
+                                    _load();
+                                  },
+                                ),
+                              ],
+                            ),
+                            onTap: () => _openPlaylist(pl),
+                          ),
+                    ],
+                  ),
+                ),
+          floatingActionButton: c.connected
+              ? FloatingActionButton(
+                  onPressed: _createPlaylist,
+                  child: const Icon(Icons.add),
+                )
+              : null,
+        );
+      },
     );
   }
 }

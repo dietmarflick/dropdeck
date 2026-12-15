@@ -25,6 +25,7 @@ import (
 	"github.com/dropdeck/backend/internal/lyrics"
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
+	"github.com/dropdeck/backend/internal/radio"
 	"github.com/dropdeck/backend/internal/server"
 	"github.com/dropdeck/backend/internal/ws"
 )
@@ -917,5 +918,194 @@ func TestPlayPlaylistStartIndexAndLyricsEndpoint(t *testing.T) {
 	handler.ServeHTTP(missingRec, missingReq)
 	if missingRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown track lyrics, got %d", missingRec.Code)
+	}
+}
+
+func TestRadioEndpointsSearchFavoritesPlayAndFavicon(t *testing.T) {
+	dir := t.TempDir()
+	pngStub := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
+
+	var radioMock *httptest.Server
+	radioMock = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/json/countries":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"name":"Germany","iso_3166_1":"DE","stationcount":100},{"name":"United States","iso_3166_1":"US","stationcount":200}]`))
+		case "/json/stations/search":
+			w.Header().Set("Content-Type", "application/json")
+			cc := r.URL.Query().Get("countrycode")
+			if cc == "DE" {
+				_, _ = fmt.Fprintf(w, `[{"stationuuid":"de-uuid","name":"DLF Kultur","url_resolved":"https://stream.example.de/dlf.mp3","favicon":"%s/icon.png","country":"Germany","countrycode":"DE","tags":"culture,news","codec":"MP3","bitrate":128,"clickcount":50}]`, radioMock.URL)
+			} else {
+				_, _ = fmt.Fprintf(w, `[{"stationuuid":"us-uuid","name":"SomaFM Groove","url_resolved":"https://stream.example.com/groove.mp3","favicon":"%s/icon.png","country":"United States","countrycode":"US","tags":"ambient","codec":"AAC","bitrate":128,"clickcount":100}]`, radioMock.URL)
+			}
+		case "/icon.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngStub)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer radioMock.Close()
+
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		if strings.HasPrefix(tr.SHA256, "radio:") {
+			return "radio://" + strings.TrimPrefix(tr.SHA256, "radio:")
+		}
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	defer pm.Close()
+	hub := ws.NewHub(pm)
+	defer hub.Close()
+
+	cfg := config.Config{
+		DataDir:         dir,
+		RadioAPIBaseURL: radioMock.URL,
+	}
+	radioSvc := radio.NewService(store, pm, cfg, radioMock.Client())
+
+	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, "noop")
+	srv.SetRadioService(radioSvc)
+	handler := srv.Handler()
+
+	aliceTok := loginUser(t, handler, "alice", "")
+	bobTok := loginUser(t, handler, "bob", "")
+
+	// 1. Country-scoped search
+	req := httptest.NewRequest(http.MethodGet, "/api/radio/search?scope=country&country=DE&q=DLF", nil)
+	req.Header.Set("Authorization", "Bearer "+aliceTok)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/radio/search status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var searchResp struct {
+		Stations []db.RadioStation `json:"stations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &searchResp); err != nil {
+		t.Fatalf("decode search: %v", err)
+	}
+	if len(searchResp.Stations) != 1 || searchResp.Stations[0].StationUUID != "de-uuid" {
+		t.Fatalf("unexpected country search stations: %+v", searchResp.Stations)
+	}
+
+	// 2. International search
+	reqIntl := httptest.NewRequest(http.MethodGet, "/api/radio/search?scope=international&q=SomaFM", nil)
+	reqIntl.Header.Set("Authorization", "Bearer "+aliceTok)
+	recIntl := httptest.NewRecorder()
+	handler.ServeHTTP(recIntl, reqIntl)
+	if recIntl.Code != http.StatusOK {
+		t.Fatalf("GET /api/radio/search intl status=%d", recIntl.Code)
+	}
+	var intlResp struct {
+		Stations []db.RadioStation `json:"stations"`
+	}
+	_ = json.Unmarshal(recIntl.Body.Bytes(), &intlResp)
+	if len(intlResp.Stations) != 1 || intlResp.Stations[0].StationUUID != "us-uuid" {
+		t.Fatalf("unexpected international search stations: %+v", intlResp.Stations)
+	}
+
+	// 3. Countries endpoint
+	cReq := httptest.NewRequest(http.MethodGet, "/api/radio/countries", nil)
+	cReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	cRec := httptest.NewRecorder()
+	handler.ServeHTTP(cRec, cReq)
+	if cRec.Code != http.StatusOK || !strings.Contains(cRec.Body.String(), `"DE"`) {
+		t.Fatalf("GET /api/radio/countries failed: %d %s", cRec.Code, cRec.Body.String())
+	}
+
+	// 4. Add & list favourites (with per-user isolation)
+	stJSON, _ := json.Marshal(searchResp.Stations[0])
+	putReq := httptest.NewRequest(http.MethodPut, "/api/radio/favorites/de-uuid", bytes.NewReader(stJSON))
+	putReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	putRec := httptest.NewRecorder()
+	handler.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT favorite failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	favReq := httptest.NewRequest(http.MethodGet, "/api/radio/favorites", nil)
+	favReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	favRec := httptest.NewRecorder()
+	handler.ServeHTTP(favRec, favReq)
+	var favResp struct {
+		Stations []db.RadioStation `json:"stations"`
+	}
+	_ = json.Unmarshal(favRec.Body.Bytes(), &favResp)
+	if len(favResp.Stations) != 1 || favResp.Stations[0].Name != "DLF Kultur" {
+		t.Fatalf("unexpected alice favorites: %+v", favResp.Stations)
+	}
+
+	bobFavReq := httptest.NewRequest(http.MethodGet, "/api/radio/favorites", nil)
+	bobFavReq.Header.Set("Authorization", "Bearer "+bobTok)
+	bobFavRec := httptest.NewRecorder()
+	handler.ServeHTTP(bobFavRec, bobFavReq)
+	var bobFavResp struct {
+		Stations []db.RadioStation `json:"stations"`
+	}
+	_ = json.Unmarshal(bobFavRec.Body.Bytes(), &bobFavResp)
+	if len(bobFavResp.Stations) != 0 {
+		t.Fatalf("expected bob favorites empty, got %+v", bobFavResp.Stations)
+	}
+
+	// 5. Play radio station with queue
+	playPayload, _ := json.Marshal(map[string]any{
+		"station":        searchResp.Stations[0],
+		"queue_stations": []db.RadioStation{searchResp.Stations[0], intlResp.Stations[0]},
+	})
+	playReq := httptest.NewRequest(http.MethodPost, "/api/radio/play", bytes.NewReader(playPayload))
+	playReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	playRec := httptest.NewRecorder()
+	handler.ServeHTTP(playRec, playReq)
+	if playRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/radio/play failed: %d %s", playRec.Code, playRec.Body.String())
+	}
+	var pState player.State
+	_ = json.Unmarshal(playRec.Body.Bytes(), &pState)
+	if pState.Status != player.StatusPlaying || pState.CurrentTrack == nil || pState.CurrentTrack.SHA256 != "radio:de-uuid" || len(pState.Queue) != 2 {
+		t.Fatalf("unexpected player state after radio play: %+v", pState)
+	}
+
+	// 6. Switching to queued radio station via /api/player/play works
+	switchReq := httptest.NewRequest(http.MethodPost, "/api/player/play", bytes.NewBufferString(`{"sha256":"radio:us-uuid"}`))
+	switchReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	switchRec := httptest.NewRecorder()
+	handler.ServeHTTP(switchRec, switchReq)
+	if switchRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/player/play radio:us-uuid failed: %d %s", switchRec.Code, switchRec.Body.String())
+	}
+	_ = json.Unmarshal(switchRec.Body.Bytes(), &pState)
+	if pState.CurrentTrack == nil || pState.CurrentTrack.SHA256 != "radio:us-uuid" {
+		t.Fatalf("expected switched radio:us-uuid, got %+v", pState.CurrentTrack)
+	}
+
+	// 7. Favicon proxy caches & serves PNG
+	iconReq := httptest.NewRequest(http.MethodGet, "/api/radio/stations/de-uuid/favicon", nil)
+	iconReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	iconRec := httptest.NewRecorder()
+	handler.ServeHTTP(iconRec, iconReq)
+	if iconRec.Code != http.StatusOK || iconRec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(iconRec.Body.Bytes(), pngStub) {
+		t.Fatalf("favicon proxy failed: status=%d ct=%q len=%d", iconRec.Code, iconRec.Header().Get("Content-Type"), iconRec.Body.Len())
+	}
+
+	// 8. Delete favourite
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/radio/favorites/de-uuid", nil)
+	delReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	delRec := httptest.NewRecorder()
+	handler.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE favorite failed: %d %s", delRec.Code, delRec.Body.String())
 	}
 }
