@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.6.2
+
+### Fixes & Improvements
+- **Radio Stream Startup Timeout & FFmpeg Fallback**:
+  - Extended `startupWaitTimeout` from `15s` to `30s` in `backend/internal/radio/streamer.go` so streams that fall back from Go HTTP + piped `ffmpeg` (`6s` watchdog) to direct `ffmpeg` streaming (`-rw_timeout 10s`) have sufficient budget to connect and deliver the first PCM frame.
+  - Increased `ffmpeg` probing limits (`-probesize 65536 -analyzeduration 1500000`) for both piped and direct `ffmpeg` streaming to prevent probe failures/stalls on streams with larger ID3v2, Ogg, AAC, or HLS headers.
+  - Broadened HTTP-to-direct-`ffmpeg` fallback to cover any non-cancelled Go HTTP `Do` failure (including HTTP/2 errors and header timeouts), and prevented `runProducer` from retrying `attempt == 0` into `startupWaitTimeout` once `>= 10s` of the startup budget has elapsed so real errors surface directly.
+
+---
+
 ## v0.6.1
 
 ### Fixes & Improvements

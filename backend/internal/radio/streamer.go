@@ -30,7 +30,7 @@ import (
 const (
 	radioSampleRate            = 44100
 	ringBufferSeconds          = 3
-	startupWaitTimeout         = 15 * time.Second
+	startupWaitTimeout         = 30 * time.Second
 	pipeStartupFallbackTimeout = 6 * time.Second
 	streamStallTimeout         = 15 * time.Second
 	maxStreamReconnects        = 5
@@ -305,6 +305,7 @@ func (s *liveRadioStreamer) runProducer(isHLS, hasFFmpeg bool, readyCh chan<- st
 		readyCh <- startupResult{format: format, err: err}
 	}
 
+	startTime := time.Now()
 	var lastErr error
 	for attempt := 0; attempt <= maxStreamReconnects; attempt++ {
 		if s.ctx.Err() != nil {
@@ -329,8 +330,8 @@ func (s *liveRadioStreamer) runProducer(isHLS, hasFFmpeg bool, readyCh chan<- st
 			return
 		}
 		if !signaledReady && err != nil {
-			// Do not silently retry unsupported codec/HTTP 4xx startup failures.
-			if isFatalStartupErr(err) || attempt >= 1 {
+			// Do not silently retry unsupported codec/HTTP 4xx startup failures, or retry if startup budget is nearly spent.
+			if isFatalStartupErr(err) || attempt >= 1 || time.Since(startTime) >= 10*time.Second {
 				signalReady(beep.Format{}, err)
 				s.ring.markFinished(err)
 				return
@@ -408,8 +409,8 @@ func (s *liveRadioStreamer) streamOnceDepth(
 		if s.ctx.Err() != nil {
 			return 0, beep.Format{}, s.ctx.Err()
 		}
-		// Legacy Shoutcast v1 ("ICY 200 OK") or strict TLS proxies: let ffmpeg open the URL directly.
-		if hasFFmpeg && isDirectFallbackTransportErr(err) {
+		// Legacy Shoutcast v1 ("ICY 200 OK"), strict TLS proxies, HTTP/2 errors, or header timeouts: let ffmpeg open the URL directly.
+		if hasFFmpeg {
 			log.Printf("radio: HTTP open failed (%v), falling back to direct ffmpeg for %s", err, targetURL)
 			return s.streamViaFFmpegDirect(targetURL, onFirstFrame)
 		}
@@ -490,20 +491,12 @@ func (s *liveRadioStreamer) streamOnceDepth(
 	return s.streamViaBeepGo(body, resp.Header.Get("Content-Type"), finalURL, onFirstFrame)
 }
 
-func isDirectFallbackTransportErr(err error) bool {
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "malformed http") ||
-		strings.Contains(msg, "icy") ||
-		strings.Contains(msg, "tls") ||
-		strings.Contains(msg, "renegotiat")
-}
-
 func (s *liveRadioStreamer) streamViaFFmpegDirect(targetURL string, onFirstFrame func(beep.Format)) (int, beep.Format, error) {
 	args := []string{
 		"-v", "error",
 		"-fflags", "+nobuffer",
-		"-probesize", "8192",
-		"-analyzeduration", "300000",
+		"-probesize", "65536",
+		"-analyzeduration", "1500000",
 		"-user_agent", defaultUserAgent,
 		"-icy", "1",
 		"-reconnect", "1",
@@ -549,8 +542,8 @@ func (s *liveRadioStreamer) streamViaFFmpegPipe(pipeCtx context.Context, body io
 	args := []string{
 		"-v", "error",
 		"-fflags", "+nobuffer",
-		"-probesize", "8192",
-		"-analyzeduration", "300000",
+		"-probesize", "65536",
+		"-analyzeduration", "1500000",
 		"-i", "pipe:0",
 		"-f", "s16le",
 		"-acodec", "pcm_s16le",
