@@ -47,7 +47,7 @@ class _RadioScreenState extends State<RadioScreen> {
 
   void _onControllerChanged() {
     final nowConnected = widget.controller.connected;
-    if (nowConnected && !_wasConnected) {
+    if (nowConnected && !_wasConnected && _stations.isEmpty) {
       _search();
     }
     _wasConnected = nowConnected;
@@ -167,7 +167,7 @@ class _RadioScreenState extends State<RadioScreen> {
       animation: widget.controller,
       builder: (context, _) {
         final c = widget.controller;
-        if (!c.connected) {
+        if (!c.hasRemoteConnection && _stations.isEmpty) {
           return const Center(
             child: Padding(
               padding: EdgeInsets.all(24),

@@ -27,20 +27,35 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   void initState() {
     super.initState();
     _wasConnected = widget.controller.connected;
+    widget.controller.addListener(_onControllerChanged);
     _load();
   }
 
   @override
   void didUpdateWidget(covariant PlaylistsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    _onControllerChanged();
+  }
+
+  void _onControllerChanged() {
     final nowConnected = widget.controller.connected;
     if (nowConnected && !_wasConnected) {
-      _load();
+      _load(silent: _playlists.isNotEmpty);
     }
     _wasConnected = nowConnected;
   }
 
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
     await Future.wait([
       widget.controller.refreshStarredTracks(),
       widget.controller.refreshRadioFavorites(),
@@ -49,10 +64,13 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       if (mounted) setState(() => _initialLoaded = true);
       return;
     }
-    setState(() => _loading = true);
+    if (!silent) {
+      setState(() => _loading = true);
+    }
     try {
       final list = await widget.controller.api.listPlaylists();
       if (mounted) setState(() => _playlists = list);
+    } catch (_) {
     } finally {
       if (mounted) {
         setState(() {
@@ -186,7 +204,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                         onTap: _openStarredPlaylist,
                       ),
                       const Divider(height: 1),
-                      if (c.connected || radioFavs.isNotEmpty) ...[
+                      if (c.hasRemoteConnection || radioFavs.isNotEmpty) ...[
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
                           child: Row(
@@ -273,7 +291,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                             ),
                         const Divider(height: 1),
                       ],
-                      if (!c.connected)
+                      if (!c.hasRemoteConnection && _playlists.isEmpty)
                         const Padding(
                           padding: EdgeInsets.all(24),
                           child: Center(

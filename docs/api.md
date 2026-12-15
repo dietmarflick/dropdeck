@@ -47,4 +47,14 @@ All protected `/api/*` endpoints require either:
 | | `POST /api/player/volume` | Set playback/mixer volume (`0.0`–`1.0`) |
 | | `POST /api/player/mode` | Set `shuffle`, `repeat`, or `gapless` |
 | | `POST /api/player/queue` | Modify queue (`add`, `play_next`, `remove`, `clear`, `replace`) |
+| **Audio CD** | `GET /api/cd/state` | Current CD drive, disc, metadata, and import job state |
+| | `POST /api/cd/lookup` | Refresh MusicBrainz lookup or select a release (`{"release_id": "..."}`) |
+| | `POST /api/cd/reset` | Clear fetched CD metadata/cover cache and reset track names to `Track 1`, `Track 2`, ... |
+| | `GET /api/cd/cover` | Fetch cached Audio CD cover art (`?disc_id=...`) |
+| | `POST /api/cd/play` | Play Audio CD directly from track (`{"track_number": 1}`) |
+| | `POST /api/cd/eject` | Eject current Audio CD |
+| | `POST /api/cd/import` | Start ripping/importing CD tracks into library |
+| | `POST /api/cd/import/cancel` | Cancel an active CD import job |
+| | `GET /api/cd/settings` | Get persisted CD import format/bitrate/tag/device settings |
+| | `PUT /api/cd/settings` | Update CD import settings |
 | **Live Sync** | `GET /api/ws?token=...` | WebSocket stream broadcasting `player_state` and `library_updated` |

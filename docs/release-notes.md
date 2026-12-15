@@ -1,5 +1,20 @@
 # Release Notes
 
+## v0.6.1
+
+### Fixes & Improvements
+- **Reliable Internet Radio Stream Startup**:
+  - Fixed `502 timed out waiting for radio stream audio` on streams such as `bigFM Tomorrowland One World Radio` by switching radio HTTP clients to a fresh HTTP/2-capable TLS transport (`RenegotiateFreelyAsClient`), extending the startup wait timeout (`15s`), adding low-latency FFmpeg probing flags (`-fflags +nobuffer -probesize 8192 -analyzeduration 300000 -flush_packets 1`), and adding a `6s` watchdog that automatically falls back from piped FFmpeg to direct FFmpeg streaming.
+  - Added `Content-Type`-based `.m3u`, `.pls`, and HLS (`#EXT-X-`) playlist resolution for extensionless radio URLs, fixed `.pls` INI parsing, added diagnostic stderr logging, and added an opt-in live radio test (`DROPDECK_LIVE_RADIO_TEST=1`).
+- **App Sleep/Wake State Preservation & Active Playback Sync**:
+  - Added periodic WebSocket ping keepalives (`25s` backend / `20s` client), automatic `WidgetsBindingObserver` resume reconnection (`handleAppResumed`), and immediate remote player state refresh (`refreshRemotePlayerState`) so waking the app immediately reflects what is playing on the backend without requiring extra Android permissions or background services.
+  - Switched the main tab shell to a lazy `IndexedStack` and introduced a transient `reconnecting` state so loaded Library, Playlists, Radio, and CD screens stay intact across screen-off/sleep instead of wiping and reloading on wake.
+- **Audio CD Lookup Accuracy & Reset to Default Track Names**:
+  - Fixed MusicBrainz fuzzy TOC fallback matching unrelated albums by decoding MusicBrainz track durations (`length`), strictly validating fuzzy matches against CD TOC track durations (requiring 3+ tracks, exact track count, ≤ 5s max per-track delta, ≤ 2.5s average delta, ≤ 10s total disc delta), prioritizing exact DiscID matches, removing the wrong-track-count `media[0]` fallback, and versioning disk metadata caches (`CacheVersion = 2`) to invalidate stale pre-fix entries.
+  - Added `POST /api/cd/reset` (`Service.ResetMetadata`) with async lookup/cover generation guards and a **Reset Names** button on the CD screen to clear wrong album/cover metadata and restore default `Track 1`, `Track 2`, ... names at any time.
+
+---
+
 ## v0.6.0
 
 ### Highlights

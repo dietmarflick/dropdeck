@@ -173,15 +173,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Row(
               children: [
                 Icon(
-                  c.connected ? Icons.cloud_done : Icons.cloud_off,
-                  color: c.connected ? Colors.greenAccent : Colors.redAccent,
+                  c.connected
+                      ? Icons.cloud_done
+                      : (c.reconnecting ? Icons.sync : Icons.cloud_off),
+                  color: c.connected
+                      ? Colors.greenAccent
+                      : (c.reconnecting ? Colors.amberAccent : Colors.redAccent),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
                     c.connected
                         ? 'Connected as ${c.settings.username}'
-                        : (c.lastError ?? 'Disconnected'),
+                        : (c.reconnecting ? 'Reconnecting...' : (c.lastError ?? 'Disconnected')),
                   ),
                 ),
               ],

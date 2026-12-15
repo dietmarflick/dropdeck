@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ const (
 	defaultCoverArtURL    = "https://coverartarchive.org"
 	defaultUserAgent      = "DropDeck/1.0 ( https://github.com/dietmarflick/dropdeck )"
 	maxCoverSizeBytes     = 10 << 20 // 10 MB
+	metadataCacheVersion  = 2
 )
 
 type TrackMeta struct {
@@ -29,17 +31,20 @@ type TrackMeta struct {
 }
 
 type ReleaseDetail struct {
-	ID      string
-	Title   string
-	Artist  string
-	Date    string
-	Country string
-	Tracks  []TrackMeta
+	ID              string
+	Title           string
+	Artist          string
+	Date            string
+	Country         string
+	Tracks          []TrackMeta
+	ExactMatch      bool
+	MatchDistanceMs int64
 }
 
 type LookupResult struct {
-	DiscID   string
-	Releases []ReleaseDetail
+	CacheVersion int
+	DiscID       string
+	Releases     []ReleaseDetail
 }
 
 // MetadataClient fetches CD track metadata from MusicBrainz and cover art from Cover Art Archive.
@@ -129,9 +134,11 @@ type mbTrack struct {
 	Position     int              `json:"position"`
 	Number       string           `json:"number"`
 	Title        string           `json:"title"`
+	Length       int              `json:"length"`
 	ArtistCredit []mbArtistCredit `json:"artist-credit"`
 	Recording    *struct {
 		Title        string           `json:"title"`
+		Length       int              `json:"length"`
 		ArtistCredit []mbArtistCredit `json:"artist-credit"`
 	} `json:"recording"`
 }
@@ -194,7 +201,18 @@ func (c *MetadataClient) loadCachedMetadata(discID string) (*LookupResult, bool)
 	if err := json.Unmarshal(raw, &res); err != nil || len(res.Releases) == 0 {
 		return nil, false
 	}
+	if res.CacheVersion < metadataCacheVersion {
+		return nil, false
+	}
 	return &res, true
+}
+
+// ClearMetadataCache removes cached track metadata JSON and cover art for discID.
+func (c *MetadataClient) ClearMetadataCache(discID string) {
+	if p := c.metaCachePath(discID); p != "" {
+		_ = os.Remove(p)
+	}
+	c.ClearCoverCache(discID)
 }
 
 func (c *MetadataClient) saveCachedMetadata(res *LookupResult) {
@@ -325,13 +343,17 @@ func (c *MetadataClient) LookupDiscWithTOC(ctx context.Context, discID string, t
 			continue
 		}
 
-		releases := parseMBReleases(parsed, discID, trackCount)
+		releases := parseMBReleases(parsed, discID, trackCount, toc)
 		if len(releases) == 0 {
+			if len(parsed.Releases) > 0 {
+				log.Printf("cd: rejected %d unverified fuzzy MusicBrainz release(s) for %s", len(parsed.Releases), discID)
+			}
 			return nil, ErrDiscNotFound
 		}
 		res := &LookupResult{
-			DiscID:   discID,
-			Releases: releases,
+			CacheVersion: metadataCacheVersion,
+			DiscID:       discID,
+			Releases:     releases,
 		}
 		c.saveCachedMetadata(res)
 		return res, nil
@@ -343,10 +365,23 @@ func (c *MetadataClient) LookupDiscWithTOC(ctx context.Context, discID string, t
 	return nil, lastErr
 }
 
-func parseMBReleases(parsed mbDiscResponse, discID string, trackCount int) []ReleaseDetail {
+func parseMBReleases(parsed mbDiscResponse, discID string, trackCount int, toc *TOC) []ReleaseDetail {
+	var cdDurationsMs []int64
+	if toc != nil {
+		audio := toc.AudioTracks()
+		cdDurationsMs = make([]int64, 0, len(audio))
+		for _, tr := range audio {
+			sectors := tr.EndLBA - tr.StartLBA
+			if sectors < 0 {
+				sectors = 0
+			}
+			cdDurationsMs = append(cdDurationsMs, int64(sectors)*1000/SectorsPerSecond)
+		}
+	}
+
 	releases := make([]ReleaseDetail, 0, len(parsed.Releases))
 	for _, rel := range parsed.Releases {
-		medium := pickMedium(rel.Media, discID, trackCount)
+		medium, exactMatch, distMs := selectMatchingMedium(rel.Media, parsed.ID, discID, trackCount, cdDurationsMs)
 		if medium == nil {
 			continue
 		}
@@ -386,34 +421,130 @@ func parseMBReleases(parsed mbDiscResponse, discID string, trackCount int) []Rel
 			year = year[:4]
 		}
 		releases = append(releases, ReleaseDetail{
-			ID:      rel.ID,
-			Title:   strings.TrimSpace(rel.Title),
-			Artist:  relArtist,
-			Date:    year,
-			Country: strings.TrimSpace(rel.Country),
-			Tracks:  tracks,
+			ID:              rel.ID,
+			Title:           strings.TrimSpace(rel.Title),
+			Artist:          relArtist,
+			Date:            year,
+			Country:         strings.TrimSpace(rel.Country),
+			Tracks:          tracks,
+			ExactMatch:      exactMatch,
+			MatchDistanceMs: distMs,
 		})
 	}
+
+	sort.SliceStable(releases, func(i, j int) bool {
+		if releases[i].ExactMatch != releases[j].ExactMatch {
+			return releases[i].ExactMatch
+		}
+		return releases[i].MatchDistanceMs < releases[j].MatchDistanceMs
+	})
 	return releases
 }
 
-func pickMedium(media []mbMedium, discID string, trackCount int) *mbMedium {
+func mbTrackDurationMs(tr mbTrack) int64 {
+	if tr.Length > 0 {
+		return int64(tr.Length)
+	}
+	if tr.Recording != nil && tr.Recording.Length > 0 {
+		return int64(tr.Recording.Length)
+	}
+	return 0
+}
+
+func abs64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func hasExclusiveOtherDiscID(discs []mbDisc, discID string) bool {
+	if len(discs) == 0 {
+		return false
+	}
+	hasOther := false
+	for _, d := range discs {
+		if d.ID == discID {
+			return false
+		}
+		if d.ID != "" {
+			hasOther = true
+		}
+	}
+	return hasOther
+}
+
+func selectMatchingMedium(media []mbMedium, responseDiscID, discID string, trackCount int, cdDurationsMs []int64) (*mbMedium, bool, int64) {
+	// Priority 1: exact DiscID listed on a medium.
 	for i := range media {
 		for _, d := range media[i].Discs {
 			if d.ID == discID {
-				return &media[i]
+				return &media[i], true, 0
 			}
 		}
 	}
+
+	// Priority 2: exact top-level DiscID without conflicting disc IDs on the medium.
+	if responseDiscID == discID && discID != "" {
+		for i := range media {
+			m := &media[i]
+			if hasExclusiveOtherDiscID(m.Discs, discID) {
+				continue
+			}
+			countOK := trackCount <= 0 || len(m.Tracks) == trackCount || (len(m.Tracks) == 0 && m.TrackCount == trackCount)
+			if countOK {
+				return m, true, 0
+			}
+		}
+		return nil, false, 0
+	}
+
+	// Priority 3: fuzzy TOC match — validate strict track count & track durations.
+	if len(cdDurationsMs) < 3 {
+		return nil, false, 0
+	}
+
+	var bestMedium *mbMedium
+	var bestDist int64
 	for i := range media {
-		if len(media[i].Tracks) == trackCount || media[i].TrackCount == trackCount {
-			return &media[i]
+		m := &media[i]
+		if len(m.Tracks) != len(cdDurationsMs) {
+			continue
+		}
+		var sumDiff, maxDiff, totalCD, totalMB int64
+		valid := true
+		for idx, tr := range m.Tracks {
+			mbMs := mbTrackDurationMs(tr)
+			if mbMs <= 0 {
+				valid = false
+				break
+			}
+			cdMs := cdDurationsMs[idx]
+			diff := abs64(cdMs - mbMs)
+			sumDiff += diff
+			if diff > maxDiff {
+				maxDiff = diff
+			}
+			totalCD += cdMs
+			totalMB += mbMs
+		}
+		if !valid {
+			continue
+		}
+		avgDiff := sumDiff / int64(len(cdDurationsMs))
+		totalDiff := abs64(totalCD - totalMB)
+		if maxDiff > 5000 || avgDiff > 2500 || totalDiff > 10000 {
+			continue
+		}
+		if bestMedium == nil || sumDiff < bestDist {
+			bestMedium = m
+			bestDist = sumDiff
 		}
 	}
-	if len(media) > 0 {
-		return &media[0]
+	if bestMedium != nil {
+		return bestMedium, false, bestDist
 	}
-	return nil
+	return nil, false, 0
 }
 
 func (c *MetadataClient) CachedCover(discID string) (string, string, bool) {

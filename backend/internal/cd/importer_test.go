@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -271,5 +272,103 @@ func TestServiceImportEndToEndWithFFmpeg(t *testing.T) {
 	if albums[0].Tracks[0].TrackNumber != 1 || albums[0].Tracks[0].Title != "Zeta Wave" ||
 		albums[0].Tracks[1].TrackNumber != 2 || albums[0].Tracks[1].Title != "Alpha Wave" {
 		t.Fatalf("album track order broken: %+v", albums[0].Tracks)
+	}
+}
+
+func TestServiceResetMetadataRestoresDefaultTrackNamesAndClearsCache(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	defer pm.Close()
+
+	toc := TOC{
+		FirstTrack: 1,
+		LastTrack:  2,
+		LeadoutLBA: 300,
+		Tracks: []TOCTrack{
+			{Number: 1, StartLBA: 0, EndLBA: 150, IsAudio: true},
+			{Number: 2, StartLBA: 150, EndLBA: 300, IsAudio: true},
+		},
+	}
+	discID, err := ComputeDiscID(toc)
+	if err != nil {
+		t.Fatalf("ComputeDiscID: %v", err)
+	}
+	pngBytes := makeTinyPNG(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws/2/discid/" + discID:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id": "` + discID + `",
+				"releases": [{
+					"id": "rel-wrong",
+					"title": "Wrong Matched Album",
+					"date": "2020",
+					"artist-credit": [{"name": "Wrong Artist", "joinphrase": ""}],
+					"media": [{
+						"track-count": 2,
+						"discs": [{"id": "` + discID + `"}],
+						"tracks": [
+							{"position": 1, "title": "Bogus One"},
+							{"position": 2, "title": "Bogus Two"}
+						]
+					}]
+				}]
+			}`))
+		case "/caa/release/rel-wrong/front-500":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cacheDir := filepath.Join(dir, "cd_cache")
+	meta := NewMetadataClientWithURLs(cacheDir, srv.URL+"/ws/2", srv.URL+"/caa", srv.Client())
+	svc := NewService(store, libSvc, pm, config.Config{DataDir: dir, FFmpegPath: "ffmpeg"}, NewMockDrive("/dev/mock0", toc), meta)
+	defer svc.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := svc.State()
+		if st.MetadataStatus == "found" && st.HasCover {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := svc.State(); st.Album != "Wrong Matched Album" || !st.HasCover {
+		t.Fatalf("expected initial matched state with cover, got %+v", st)
+	}
+
+	resetState, err := svc.ResetMetadata()
+	if err != nil {
+		t.Fatalf("ResetMetadata: %v", err)
+	}
+	if resetState.MetadataStatus != "not_found" || resetState.Album != "" || resetState.Artist != "" ||
+		resetState.Year != "" || resetState.SelectedReleaseID != "" || resetState.HasCover || len(resetState.Releases) != 0 {
+		t.Fatalf("expected cleared release metadata after reset, got %+v", resetState)
+	}
+	if len(resetState.Tracks) != 2 || resetState.Tracks[0].Title != "Track 1" || resetState.Tracks[0].Artist != "" ||
+		resetState.Tracks[1].Title != "Track 2" || resetState.Tracks[1].Artist != "" {
+		t.Fatalf("expected default Track 1 / Track 2 after reset, got %+v", resetState.Tracks)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, discID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("expected metadata cache file removed after reset, got %v", err)
+	}
+	if _, _, hasCover := meta.CachedCover(discID); hasCover {
+		t.Fatal("expected cover cache cleared after reset")
 	}
 }

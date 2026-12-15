@@ -794,6 +794,113 @@ func TestCDEndpointsPlaySettingsAndEject(t *testing.T) {
 	}
 }
 
+func TestCDResetEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	defer pm.Close()
+	hub := ws.NewHub(pm)
+	defer hub.Close()
+
+	toc := cd.TOC{
+		FirstTrack: 1,
+		LastTrack:  2,
+		LeadoutLBA: 300,
+		Tracks: []cd.TOCTrack{
+			{Number: 1, StartLBA: 0, EndLBA: 150, IsAudio: true},
+			{Number: 2, StartLBA: 150, EndLBA: 300, IsAudio: true},
+		},
+	}
+	discID, err := cd.ComputeDiscID(toc)
+	if err != nil {
+		t.Fatalf("ComputeDiscID: %v", err)
+	}
+
+	mbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ws/2/discid/"+discID {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id": "` + discID + `",
+				"releases": [{
+					"id": "rel-bad",
+					"title": "Wrong Album",
+					"date": "2022",
+					"artist-credit": [{"name": "Wrong Artist", "joinphrase": ""}],
+					"media": [{
+						"track-count": 2,
+						"discs": [{"id": "` + discID + `"}],
+						"tracks": [
+							{"position": 1, "title": "Wrong Track 1"},
+							{"position": 2, "title": "Wrong Track 2"}
+						]
+					}]
+				}]
+			}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mbSrv.Close()
+
+	drive := cd.NewMockDrive("/dev/mock0", toc)
+	meta := cd.NewMetadataClientWithURLs(filepath.Join(dir, "cd_cache"), mbSrv.URL+"/ws/2", mbSrv.URL+"/caa", mbSrv.Client())
+	cdSvc := cd.NewService(store, libSvc, pm, config.Config{DataDir: dir, FFmpegPath: "ffmpeg"}, drive, meta)
+	defer cdSvc.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if cdSvc.State().MetadataStatus == "found" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, "noop")
+	srv.SetCDService(cdSvc)
+	handler := srv.Handler()
+	tok := loginUser(t, handler, "alice", "")
+
+	resetReq := httptest.NewRequest(http.MethodPost, "/api/cd/reset", nil)
+	resetReq.Header.Set("Authorization", "Bearer "+tok)
+	resetRec := httptest.NewRecorder()
+	handler.ServeHTTP(resetRec, resetReq)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/cd/reset status=%d body=%s", resetRec.Code, resetRec.Body.String())
+	}
+
+	var resetSt cd.CDState
+	if err := json.Unmarshal(resetRec.Body.Bytes(), &resetSt); err != nil {
+		t.Fatalf("decode reset state: %v", err)
+	}
+	if resetSt.MetadataStatus != "not_found" || resetSt.Album != "" || resetSt.Artist != "" ||
+		len(resetSt.Tracks) != 2 || resetSt.Tracks[0].Title != "Track 1" || resetSt.Tracks[1].Title != "Track 2" {
+		t.Fatalf("unexpected reset CD state: %+v", resetSt)
+	}
+
+	// Eject disc, then POST /api/cd/reset should return 404.
+	_ = cdSvc.Eject()
+	noDiscReq := httptest.NewRequest(http.MethodPost, "/api/cd/reset", nil)
+	noDiscReq.Header.Set("Authorization", "Bearer "+tok)
+	noDiscRec := httptest.NewRecorder()
+	handler.ServeHTTP(noDiscRec, noDiscReq)
+	if noDiscRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after eject, got %d body=%s", noDiscRec.Code, noDiscRec.Body.String())
+	}
+}
+
 func TestPlayPlaylistStartIndexAndLyricsEndpoint(t *testing.T) {
 	dir := t.TempDir()
 	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))

@@ -292,6 +292,11 @@ class ApiClient {
     return CdState.fromJson(_decode(resp));
   }
 
+  Future<CdState> resetCdMetadata() async {
+    final resp = await http.post(_uri('/api/cd/reset'), headers: _headers);
+    return CdState.fromJson(_decode(resp));
+  }
+
   Future<PlayerState> playCdTrack(int trackNumber) async {
     final resp = await http.post(
       _uri('/api/cd/play'),

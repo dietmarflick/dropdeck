@@ -171,3 +171,109 @@ func TestOpenLiveStreamFFmpegPipeIfAvailable(t *testing.T) {
 		t.Fatalf("expected 512 samples, got n=%d ok=%v err=%v", n, ok, streamer.Err())
 	}
 }
+
+func TestOpenLiveStreamContentTypePlaylistAndFallback(t *testing.T) {
+	mp3Data := makeSilentMP3Frames(16)
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/live":
+			w.Header().Set("Content-Type", "audio/x-mpegurl")
+			_, _ = fmt.Fprintf(w, "#EXTM3U\n%s/actual\n", ts.URL)
+		case "/actual":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write(mp3Data)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	streamer, format, err := OpenLiveStream(
+		context.Background(),
+		ts.URL+"/live",
+		"nonexistent-ffmpeg-binary-for-pure-go-test",
+		ts.Client(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("OpenLiveStream content-type playlist: %v", err)
+	}
+	defer streamer.Close()
+
+	if format.SampleRate != 44100 {
+		t.Fatalf("expected 44100 sample rate, got %d", format.SampleRate)
+	}
+	samples := make([][2]float64, 256)
+	n, ok := streamer.Stream(samples)
+	if !ok || n == 0 {
+		t.Fatalf("expected samples from resolved playlist stream, got n=%d ok=%v err=%v", n, ok, streamer.Err())
+	}
+}
+
+func TestOpenLiveStreamFFmpegDirectFallbackOnPipeFailure(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed on host; skipping ffmpeg fallback test")
+	}
+
+	mp3Bytes, err := exec.Command(
+		"ffmpeg", "-v", "error",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-f", "mp3", "-b:a", "128k",
+		"pipe:1",
+	).Output()
+	if err != nil {
+		t.Fatalf("generate test mp3: %v", err)
+	}
+
+	var calls int
+	var mu sync.Mutex
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		callNum := calls
+		mu.Unlock()
+
+		if callNum == 1 {
+			// First request (Go HTTP pipe) gets empty body -> pipe fails -> must fall back to ffmpeg direct.
+			w.Header().Set("Content-Type", "audio/mpeg")
+			return
+		}
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = w.Write(mp3Bytes)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+
+	streamer, _, err := OpenLiveStream(
+		context.Background(),
+		ts.URL+"/stream",
+		"ffmpeg",
+		ts.Client(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("OpenLiveStream fallback to direct ffmpeg: %v", err)
+	}
+	defer streamer.Close()
+
+	samples := make([][2]float64, 512)
+	n, ok := streamer.Stream(samples)
+	if !ok || n != 512 {
+		t.Fatalf("expected 512 samples from direct ffmpeg fallback, got n=%d ok=%v", n, ok)
+	}
+
+	mu.Lock()
+	totalCalls := calls
+	mu.Unlock()
+	if totalCalls < 2 {
+		t.Fatalf("expected fallback to issue second request via ffmpeg direct, got %d call(s)", totalCalls)
+	}
+}

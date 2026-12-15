@@ -64,6 +64,21 @@ class _CdScreenState extends State<CdScreen> {
     }
   }
 
+  Future<void> _resetMetadata() async {
+    setState(() => _busy = true);
+    try {
+      await widget.controller.resetCdMetadata();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Reset failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _eject() async {
     setState(() => _busy = true);
     try {
@@ -222,6 +237,16 @@ class _CdScreenState extends State<CdScreen> {
     final importing = job?.active == true;
     final totalMs = cd.tracks.fold<int>(0, (acc, t) => acc + t.durationMs);
     final currentSha = widget.controller.remotePlayerState.currentTrack?.sha256 ?? '';
+    final hasCustomTrackNames = cd.tracks.any(
+      (t) => t.title != 'Track ${t.number}' || t.artist.isNotEmpty,
+    );
+    final canResetMetadata = cd.metadataStatus == 'found' ||
+        cd.album.isNotEmpty ||
+        cd.artist.isNotEmpty ||
+        cd.year.isNotEmpty ||
+        cd.selectedReleaseId.isNotEmpty ||
+        cd.hasCover ||
+        hasCustomTrackNames;
 
     return Column(
       children: [
@@ -433,6 +458,12 @@ class _CdScreenState extends State<CdScreen> {
                       : () => _showImportDialog(_selectedTracks.toList()..sort()),
                   icon: const Icon(Icons.library_add),
                   label: Text('Import Selected (${_selectedTracks.length})'),
+                ),
+              if (canResetMetadata)
+                OutlinedButton.icon(
+                  onPressed: (_busy || importing) ? null : _resetMetadata,
+                  icon: const Icon(Icons.restart_alt),
+                  label: const Text('Reset Names'),
                 ),
               TextButton(
                 onPressed: importing || cd.tracks.isEmpty

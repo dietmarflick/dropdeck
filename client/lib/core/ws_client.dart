@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'models.dart';
@@ -13,6 +14,8 @@ class WsClient {
   String? _token;
   int _reconnectAttempt = 0;
   bool _shouldReconnect = false;
+  bool _isConnected = false;
+  DateTime? _lastActivityAt;
   bool _disposed = false;
 
   final _stateController = StreamController<PlayerState>.broadcast();
@@ -25,6 +28,9 @@ class WsClient {
   Stream<String> get libraryUpdatedStream => _libraryUpdates.stream;
   Stream<bool> get connectedStream => _connectedController.stream;
 
+  bool get shouldReconnect => _shouldReconnect;
+  bool get isConnected => _isConnected;
+
   void connect(String baseUrl, String token) {
     _cleanupSocket();
     _baseUrl = baseUrl;
@@ -32,6 +38,20 @@ class WsClient {
     _shouldReconnect = true;
     _reconnectAttempt = 0;
     _open();
+  }
+
+  /// Ensures the WebSocket is actively connected (e.g. after device sleep/wake).
+  /// Tears down stale/half-open sockets and reconnects immediately without waiting for backoff.
+  void ensureConnected({bool forceReconnect = false}) {
+    if (_disposed || !_shouldReconnect || _baseUrl == null || _token == null) {
+      return;
+    }
+    _reconnectAttempt = 0;
+    final stale = _lastActivityAt != null &&
+        DateTime.now().difference(_lastActivityAt!) > const Duration(seconds: 25);
+    if (!_isConnected || forceReconnect || stale) {
+      _open();
+    }
   }
 
   void _open() {
@@ -48,12 +68,17 @@ class WsClient {
       queryParameters: {'token': _token!},
     );
 
-    final channel = WebSocketChannel.connect(wsUri);
+    final channel = IOWebSocketChannel.connect(
+      wsUri,
+      pingInterval: const Duration(seconds: 20),
+    );
     _channel = channel;
 
     channel.ready.then((_) {
       if (_disposed || _channel != channel) return;
       _reconnectAttempt = 0;
+      _isConnected = true;
+      _lastActivityAt = DateTime.now();
       _connectedController.add(true);
     }).catchError((_) {
       if (_disposed || _channel != channel) return;
@@ -62,6 +87,7 @@ class WsClient {
 
     _sub = channel.stream.listen(
       (event) {
+        _lastActivityAt = DateTime.now();
         try {
           final map = jsonDecode(event as String) as Map<String, dynamic>;
           final type = map['type'] as String?;
@@ -93,6 +119,7 @@ class WsClient {
   }
 
   void _cleanupSocket() {
+    _isConnected = false;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _sub?.cancel();
