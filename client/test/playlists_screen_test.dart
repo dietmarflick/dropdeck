@@ -72,5 +72,29 @@ void main() {
 
     expect(controller.playerState.currentTrack?.title, 'Second Song');
     expect(controller.playerState.queueIndex, 1);
+
+    // Opening track options shows the unified Track Context Bottom Sheet.
+    await tester.tap(find.byTooltip('Track options').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Play Next'), findsOneWidget);
+    expect(find.text('Add to Queue'), findsOneWidget);
+    expect(find.text('Track Info'), findsOneWidget);
+  });
+
+  testWidgets('PlaylistsScreen removes refresh AppBar button and uses RefreshIndicator',
+      (tester) async {
+    final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: PlaylistsScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.refresh), findsNothing);
+    expect(find.byType(RefreshIndicator), findsOneWidget);
   });
 }

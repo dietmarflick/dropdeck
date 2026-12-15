@@ -113,4 +113,15 @@ void main() {
       expect(formatDurationMs(125000), '2:05');
     });
   });
+
+  group('formatFileSize', () {
+    test('formats byte counts cleanly', () {
+      expect(formatFileSize(0), '0 B');
+      expect(formatFileSize(-10), '0 B');
+      expect(formatFileSize(512), '512 B');
+      expect(formatFileSize(2048), '2 KB');
+      expect(formatFileSize(5 * 1024 * 1024 + 512 * 1024), '5.5 MB');
+      expect(formatFileSize(2 * 1024 * 1024 * 1024), '2.00 GB');
+    });
+  });
 }

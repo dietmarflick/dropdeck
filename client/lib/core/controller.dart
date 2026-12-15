@@ -339,6 +339,17 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> queueRemoteTrack(Track track, {bool playNext = false}) async {
+    if (!connected) {
+      throw StateError('Not connected to DropDeck server.');
+    }
+    remotePlayerState = await api.queueAction(
+      playNext ? 'play_next' : 'add',
+      sha256: track.sha256,
+    );
+    notifyListeners();
+  }
+
   /// Plays a track from the Remote view (always targets the remote server).
   /// When [contextQueue] is provided, replaces the remote queue with those tracks
   /// starting at [track] so Next/Previous jump through the list or album.

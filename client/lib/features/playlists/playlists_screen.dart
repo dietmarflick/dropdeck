@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../../core/background_sync_service.dart';
 import '../../core/controller.dart';
 import '../../core/models.dart';
+import '../../widgets/track_context_sheet.dart';
 import '../player/mini_player.dart';
 
 class PlaylistsScreen extends StatefulWidget {
@@ -16,6 +18,7 @@ class PlaylistsScreen extends StatefulWidget {
 class _PlaylistsScreenState extends State<PlaylistsScreen> {
   List<PlaylistSummary> _playlists = [];
   bool _loading = false;
+  bool _initialLoaded = false;
   bool _wasConnected = false;
 
   @override
@@ -37,13 +40,21 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
 
   Future<void> _load() async {
     await widget.controller.refreshStarredTracks();
-    if (!mounted || !widget.controller.connected) return;
+    if (!mounted || !widget.controller.connected) {
+      if (mounted) setState(() => _initialLoaded = true);
+      return;
+    }
     setState(() => _loading = true);
     try {
       final list = await widget.controller.api.listPlaylists();
       if (mounted) setState(() => _playlists = list);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _initialLoaded = true;
+        });
+      }
     }
   }
 
@@ -106,15 +117,14 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('My Playlists'),
-        actions: [
-          if (c.connected)
-            IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
-        ],
       ),
-      body: _loading
+      body: _loading && !_initialLoaded
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              children: [
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
                 ListTile(
                   leading: CircleAvatar(
                     backgroundColor: Colors.amber.withAlpha(45),
@@ -165,7 +175,8 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                       ),
                       onTap: () => _openPlaylist(pl),
                     ),
-              ],
+                ],
+              ),
             ),
       floatingActionButton: c.connected
           ? FloatingActionButton(
@@ -181,6 +192,68 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
   final DropDeckController controller;
 
   const _StarredPlaylistDetailPage({required this.controller});
+
+  Future<void> _queueStarredTrack(
+    BuildContext context,
+    Track track,
+    LocalTrack? localMatch, {
+    required bool playNext,
+  }) async {
+    try {
+      if (localMatch != null) {
+        await controller.queueLocalTrack(localMatch, playNext: playNext);
+      } else {
+        await controller.queueRemoteTrack(track, playNext: playNext);
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              playNext ? 'Queued "${track.title}" next' : 'Added "${track.title}" to queue',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Queue failed: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openTrackMenu(BuildContext context, Track t, int index) async {
+    final localMatch = controller.playbackTarget == PlaybackTarget.local
+        ? controller.localTracks.where((lt) => lt.filePath == t.sha256).firstOrNull
+        : null;
+    final canQueue = localMatch != null || controller.connected;
+    final canAddPlaylist = controller.connected &&
+        (localMatch != null ? BackgroundSyncService.isSyncable(localMatch) : !t.isCdTrack);
+
+    await showTrackContextSheet(
+      context,
+      controller: controller,
+      localTrack: localMatch,
+      remoteTrack: localMatch == null ? t : null,
+      onPlay: () => controller.playStarredPlaylist(startIndex: index),
+      onPlayNext: canQueue
+          ? () => _queueStarredTrack(context, t, localMatch, playNext: true)
+          : null,
+      onAddToQueue: canQueue
+          ? () => _queueStarredTrack(context, t, localMatch, playNext: false)
+          : null,
+      onAddToPlaylist: canAddPlaylist
+          ? () => showAddToPlaylistDialog(
+                context,
+                controller,
+                localTrack: localMatch,
+                remoteTrack: localMatch == null ? t : null,
+              )
+          : null,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -223,10 +296,20 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
                       ),
                       title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                       subtitle: Text('${t.artist} • ${t.album}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                      trailing: IconButton(
-                        tooltip: 'Unstar song',
-                        icon: const Icon(Icons.star, color: Colors.amber),
-                        onPressed: () => controller.toggleTrackStar(t),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Unstar song',
+                            icon: const Icon(Icons.star, color: Colors.amber),
+                            onPressed: () => controller.toggleTrackStar(t),
+                          ),
+                          IconButton(
+                            tooltip: 'Track options',
+                            icon: const Icon(Icons.more_vert),
+                            onPressed: () => _openTrackMenu(context, t, index),
+                          ),
+                        ],
                       ),
                       onTap: () => controller.playStarredPlaylist(startIndex: index),
                     );
@@ -326,6 +409,46 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     await _persistTrackOrder(tracks, errorPrefix: 'Failed to reorder playlist');
   }
 
+  Future<void> _queueTrack(Track t, {required bool playNext}) async {
+    try {
+      await widget.controller.queueRemoteTrack(t, playNext: playNext);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(playNext ? 'Queued "${t.title}" next' : 'Added "${t.title}" to queue'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Queue failed: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openTrackMenu(Track t, int index) async {
+    await showTrackContextSheet(
+      context,
+      controller: widget.controller,
+      remoteTrack: t,
+      onPlay: () => widget.controller.playRemotePlaylist(
+        _detail.id,
+        startIndex: index,
+      ),
+      onPlayNext: () => _queueTrack(t, playNext: true),
+      onAddToQueue: () => _queueTrack(t, playNext: false),
+      onAddToPlaylist: () => showAddToPlaylistDialog(
+        context,
+        widget.controller,
+        remoteTrack: t,
+      ),
+      onRemoveFromPlaylist: () => _removeTrackAt(index),
+    );
+  }
+
   Key _itemKeyForIndex(int index) {
     final sha = _detail.tracks[index].sha256;
     var occurrence = 0;
@@ -392,9 +515,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            tooltip: 'Remove from playlist',
-                            icon: const Icon(Icons.remove_circle_outline),
-                            onPressed: () => _removeTrackAt(index),
+                            tooltip: 'Track options',
+                            icon: const Icon(Icons.more_vert),
+                            onPressed: () => _openTrackMenu(t, index),
                           ),
                           ReorderableDragStartListener(
                             index: index,

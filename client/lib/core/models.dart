@@ -389,6 +389,17 @@ String formatDurationMs(int ms) {
   return '$minutes:${seconds.toString().padLeft(2, '0')}';
 }
 
+String formatFileSize(int bytes) {
+  if (bytes <= 0) return '0 B';
+  const kb = 1024;
+  const mb = kb * 1024;
+  const gb = mb * 1024;
+  if (bytes >= gb) return '${(bytes / gb).toStringAsFixed(2)} GB';
+  if (bytes >= mb) return '${(bytes / mb).toStringAsFixed(1)} MB';
+  if (bytes >= kb) return '${(bytes / kb).toStringAsFixed(0)} KB';
+  return '$bytes B';
+}
+
 class CdReleaseOption {
   final String id;
   final String title;

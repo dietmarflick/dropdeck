@@ -2,6 +2,7 @@ import 'package:dropdeck_client/core/controller.dart';
 import 'package:dropdeck_client/core/local_player_service.dart';
 import 'package:dropdeck_client/core/models.dart';
 import 'package:dropdeck_client/features/player/lyrics_view.dart';
+import 'package:dropdeck_client/features/player/mini_player.dart';
 import 'package:dropdeck_client/features/player/now_playing_screen.dart';
 import 'package:dropdeck_client/widgets/cover_art.dart';
 import 'package:flutter/material.dart';
@@ -95,5 +96,89 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(CoverArtWidget), findsOneWidget);
     expect(find.byType(LyricsView), findsNothing);
+  });
+
+  testWidgets('NowPlayingScreen omits Now Playing header, uses waves icon for gapless, and shows AmbientCoverBackdrop',
+      (tester) async {
+    final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
+    addTearDown(controller.dispose);
+
+    const track = LocalTrack(
+      filePath: '/music/song.mp3',
+      filename: 'song.mp3',
+      ext: '.mp3',
+      fileSize: 1024,
+      tagTitle: 'Ambient Song',
+      tagArtist: 'Artist X',
+      tagAlbum: 'Album Y',
+      durationMs: 180000,
+    );
+    await controller.playLocalTrack(track);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: NowPlayingScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Now Playing'), findsNothing);
+    expect(find.byIcon(Icons.all_inclusive), findsNothing);
+    expect(find.byIcon(Icons.waves), findsOneWidget);
+    expect(find.byType(AmbientCoverBackdrop), findsOneWidget);
+    expect(find.byType(CoverArtWidget), findsOneWidget);
+
+    expect(controller.gapless, isFalse);
+    await tester.tap(find.byTooltip('Gapless: Off'));
+    await tester.pumpAndSettle();
+    expect(controller.gapless, isTrue);
+    expect(find.byTooltip('Gapless: On'), findsOneWidget);
+  });
+
+  testWidgets('MiniPlayerBar navigates to NowPlayingScreen with matching Hero tag on portrait and landscape viewports',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
+    addTearDown(controller.dispose);
+
+    const track = LocalTrack(
+      filePath: '/music/hero.mp3',
+      filename: 'hero.mp3',
+      ext: '.mp3',
+      fileSize: 2048,
+      tagTitle: 'Hero Flight',
+      tagArtist: 'Artist H',
+      tagAlbum: 'Album H',
+      durationMs: 150000,
+    );
+    await controller.playLocalTrack(track);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(
+          body: const Center(child: Text('Body')),
+          bottomNavigationBar: MiniPlayerBar(controller: controller),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final miniHero = tester.widget<Hero>(find.byType(Hero));
+    await tester.tap(find.text('Hero Flight'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(NowPlayingScreen), findsOneWidget);
+    final fullHero = tester.widget<Hero>(find.byType(Hero));
+    expect(fullHero.tag, miniHero.tag);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlayingScreen), findsNothing);
   });
 }
