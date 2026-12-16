@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dropdeck_client/core/api_client.dart';
 import 'package:dropdeck_client/core/controller.dart';
 import 'package:dropdeck_client/core/local_player_service.dart';
@@ -17,6 +19,11 @@ class _FakeLibraryApiClient extends ApiClient {
 
   _FakeLibraryApiClient({required this.tracks})
       : super(baseUrl: 'http://localhost:8877', token: 'tok', username: 'alice');
+
+  @override
+  Future<String> computeFileSha256(File file) async {
+    throw FileSystemException('No real file in widget test', file.path);
+  }
 
   @override
   Future<List<Track>> listTracks({
@@ -330,7 +337,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Off'), findsOneWidget);
     expect(find.text('My music'), findsOneWidget);
-    await tester.tap(find.text('My music'));
+    await tester.tap(
+      find.ancestor(
+        of: find.text('My music'),
+        matching: find.byType(CheckedPopupMenuItem<LibraryFilter>),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(find.byIcon(Icons.filter_alt), findsOneWidget);
