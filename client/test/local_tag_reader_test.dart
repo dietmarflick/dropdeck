@@ -85,29 +85,102 @@ void main() {
       expect(meta.trackNumber, 0);
     });
 
-    test('parses WAV duration from fmt and data chunks', () {
-      const sampleRate = 44100;
-      const byteRate = sampleRate * 4; // 16-bit stereo
-      const dataSize = byteRate * 2; // 2 seconds
-      final bd = ByteData(44);
-      // RIFF....WAVEfmt 
-      final bytes = bd.buffer.asUint8List();
-      bytes.setRange(0, 4, ascii.encode('RIFF'));
-      bd.setUint32(4, 36 + dataSize, Endian.little);
-      bytes.setRange(8, 12, ascii.encode('WAVE'));
-      bytes.setRange(12, 16, ascii.encode('fmt '));
-      bd.setUint32(16, 16, Endian.little);
-      bd.setUint16(20, 1, Endian.little);
-      bd.setUint16(22, 2, Endian.little);
-      bd.setUint32(24, sampleRate, Endian.little);
-      bd.setUint32(28, byteRate, Endian.little);
-      bd.setUint16(32, 4, Endian.little);
-      bd.setUint16(34, 16, Endian.little);
-      bytes.setRange(36, 40, ascii.encode('data'));
-      bd.setUint32(40, dataSize, Endian.little);
+    test('parses OpusTags Vorbis comments and cover art', () {
+      List<int> uint32LE(int v) =>
+          [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+      List<int> uint32BE(int v) =>
+          [(v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF];
 
-      final meta = LocalTagReader.parseBytes(bytes, ext: '.wav');
-      expect(meta.durationMs, 2000);
+      final fakePng = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02]);
+      final picBlock = BytesBuilder()
+        ..add(uint32BE(3)) // front cover
+        ..add(uint32BE(9))
+        ..add(ascii.encode('image/png'))
+        ..add(uint32BE(0)) // empty description
+        ..add(uint32BE(0))
+        ..add(uint32BE(0))
+        ..add(uint32BE(0))
+        ..add(uint32BE(0))
+        ..add(uint32BE(fakePng.length))
+        ..add(fakePng);
+
+      final comments = [
+        'TITLE=Opus Song',
+        'ARTIST=Opus Artist',
+        'ALBUM=Opus Album',
+        'ALBUMARTIST=Opus Main',
+        'TRACKNUMBER=5/10',
+        'METADATA_BLOCK_PICTURE=${base64Encode(picBlock.toBytes())}',
+      ];
+      final opus = BytesBuilder()
+        ..add(ascii.encode('OggS'))
+        ..add(List.filled(16, 0))
+        ..add(ascii.encode('OpusTags'))
+        ..add(uint32LE(0)) // vendor length
+        ..add(uint32LE(comments.length));
+      for (final c in comments) {
+        final b = utf8.encode(c);
+        opus.add(uint32LE(b.length));
+        opus.add(b);
+      }
+
+      final bytes = opus.toBytes();
+      final meta = LocalTagReader.parseBytes(bytes, ext: '.opus');
+      expect(meta.title, 'Opus Song');
+      expect(meta.artist, 'Opus Artist');
+      expect(meta.album, 'Opus Album');
+      expect(meta.albumArtist, 'Opus Main');
+      expect(meta.trackNumber, 5);
+
+      final cover = LocalTagReader.parseCoverArtBytes(bytes, ext: '.opus');
+      expect(cover, fakePng);
+    });
+
+    test('parses M4A MP4 ilst metadata, mvhd duration, and covr cover art', () {
+      Uint8List box(List<int> type, List<int> payload) {
+        final len = 8 + payload.length;
+        return Uint8List.fromList([
+          (len >> 24) & 0xFF,
+          (len >> 16) & 0xFF,
+          (len >> 8) & 0xFF,
+          len & 0xFF,
+          ...type,
+          ...payload,
+        ]);
+      }
+
+      Uint8List dataBox(List<int> payload) =>
+          box(ascii.encode('data'), [0, 0, 0, 1, 0, 0, 0, 0, ...payload]);
+
+      // mvhd v0: 12 zero bytes + timescale(1000) + duration(185000 ms)
+      final mvhdPayload = ByteData(20)
+        ..setUint32(12, 1000, Endian.big)
+        ..setUint32(16, 185000, Endian.big);
+      final mvhd = box(ascii.encode('mvhd'), mvhdPayload.buffer.asUint8List());
+
+      final fakeJpg = [0xFF, 0xD8, 0xFF, 0xE0];
+      final ilst = box(ascii.encode('ilst'), [
+        ...box([0xA9, 0x6E, 0x61, 0x6D], dataBox(utf8.encode('M4A Song'))),
+        ...box([0xA9, 0x41, 0x52, 0x54], dataBox(utf8.encode('M4A Artist'))),
+        ...box([0xA9, 0x61, 0x6C, 0x62], dataBox(utf8.encode('M4A Album'))),
+        ...box(ascii.encode('aART'), dataBox(utf8.encode('M4A Album Artist'))),
+        ...box(ascii.encode('trkn'), dataBox([0, 0, 0, 3, 0, 12, 0, 0])),
+        ...box(ascii.encode('covr'), dataBox(fakeJpg)),
+      ]);
+      final metaBox = box(ascii.encode('meta'), [0, 0, 0, 0, ...ilst]);
+      final udta = box(ascii.encode('udta'), metaBox);
+      final moov = box(ascii.encode('moov'), [...mvhd, ...udta]);
+
+      final meta = LocalTagReader.parseBytes(moov, ext: '.m4a');
+      expect(meta.title, 'M4A Song');
+      expect(meta.artist, 'M4A Artist');
+      expect(meta.album, 'M4A Album');
+      expect(meta.albumArtist, 'M4A Album Artist');
+      expect(meta.trackNumber, 3);
+      expect(meta.durationMs, 185000);
+
+      final cover = LocalTagReader.parseCoverArtBytes(moov, ext: '.m4a');
+      expect(cover, Uint8List.fromList(fakeJpg));
     });
 
     test('extracts ID3v2.3 APIC cover art from MP3', () {

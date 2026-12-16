@@ -67,13 +67,11 @@ void main() {
     final controller = DropDeckController(
       apiClient: fakeApi,
       localEngine: NoopLocalPlaybackEngine(),
-    )
-      ..settings = const ConnectionSettings(
+    )..settings = const ConnectionSettings(
         baseUrl: 'http://localhost:8877',
         username: 'alice',
         token: 'tok',
-      )
-      ..activePlayerTarget = PlaybackTarget.local;
+      );
     addTearDown(controller.dispose);
 
     await controller.handleAppResumed(awayDuration: const Duration(seconds: 30));
@@ -84,6 +82,16 @@ void main() {
     expect(controller.isLocalActive, isFalse);
     expect(controller.playerState.isPlaying, isTrue);
     expect(controller.playerState.currentTrack?.title, 'One World Radio');
+
+    // Explicit disconnect disables autoConnect so handleAppResumed stays disconnected.
+    await controller.disconnect();
+    expect(controller.connected, isFalse);
+    expect(controller.isLocalActive, isTrue);
+    expect(controller.settings.autoConnect, isFalse);
+
+    await controller.handleAppResumed(awayDuration: const Duration(seconds: 30));
+    expect(fakeApi.getPlayerStateCalls, 1);
+    expect(controller.connected, isFalse);
   });
 
   testWidgets('HomeShell triggers handleAppResumed on lifecycle resume and preserves visited tabs',
@@ -118,8 +126,7 @@ void main() {
         baseUrl: 'http://localhost:8877',
         username: 'alice',
         token: 'tok',
-      )
-      ..activePlayerTarget = PlaybackTarget.local;
+      );
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(DropDeckApp(controller: controller));

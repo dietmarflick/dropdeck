@@ -20,6 +20,7 @@ var (
 type alsaMixer struct {
 	card    string
 	control string
+	mapped  bool
 }
 
 func newALSAMixer(alsaDevice, preferredControl string) *alsaMixer {
@@ -38,28 +39,34 @@ func newALSAMixer(alsaDevice, preferredControl string) *alsaMixer {
 	}
 
 	for _, ctrl := range candidates {
-		args := baseAmixerArgs(card)
-		args = append(args, "sget", ctrl)
-		out, err := exec.Command("amixer", args...).Output()
-		if err == nil && amixerPctRe.Match(out) {
-			return &alsaMixer{card: card, control: ctrl}
+		mappedArgs := append(baseAmixerArgs(card, true), "sget", ctrl)
+		if out, err := exec.Command("amixer", mappedArgs...).Output(); err == nil && amixerPctRe.Match(out) {
+			return &alsaMixer{card: card, control: ctrl, mapped: true}
+		}
+		rawArgs := append(baseAmixerArgs(card, false), "sget", ctrl)
+		if out, err := exec.Command("amixer", rawArgs...).Output(); err == nil && amixerPctRe.Match(out) {
+			return &alsaMixer{card: card, control: ctrl, mapped: false}
 		}
 	}
 	return nil
 }
 
-func baseAmixerArgs(card string) []string {
-	if card != "" {
-		return []string{"-c", card}
+func baseAmixerArgs(card string, mapped bool) []string {
+	var args []string
+	if mapped {
+		args = append(args, "-M")
 	}
-	return nil
+	if card != "" {
+		args = append(args, "-c", card)
+	}
+	return args
 }
 
 func (m *alsaMixer) GetVolume() (float64, bool) {
 	if m == nil {
 		return 0, false
 	}
-	args := append(baseAmixerArgs(m.card), "sget", m.control)
+	args := append(baseAmixerArgs(m.card, m.mapped), "sget", m.control)
 	out, err := exec.Command("amixer", args...).Output()
 	if err != nil {
 		return 0, false
@@ -94,7 +101,7 @@ func (m *alsaMixer) SetVolume(vol float64) bool {
 		vol = 1
 	}
 	pct := int(math.Round(vol * 100))
-	args := append(baseAmixerArgs(m.card), "sset", m.control, fmt.Sprintf("%d%%", pct))
+	args := append(baseAmixerArgs(m.card, m.mapped), "sset", m.control, fmt.Sprintf("%d%%", pct))
 	if vol <= 0.001 {
 		args = append(args, "mute")
 	} else {

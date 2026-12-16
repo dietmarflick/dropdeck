@@ -4,11 +4,10 @@ import 'package:flutter/material.dart';
 
 import 'core/controller.dart';
 import 'features/cd/cd_screen.dart';
-import 'features/library/local_library_screen.dart';
+import 'features/library/library_screen.dart';
 import 'features/player/mini_player.dart';
 import 'features/playlists/playlists_screen.dart';
 import 'features/radio/radio_screen.dart';
-import 'features/remote/remote_library_screen.dart';
 import 'features/settings/settings_screen.dart';
 
 class DropDeckApp extends StatelessWidget {
@@ -56,14 +55,14 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   String _selectedTabKey = 'library';
   final Set<String> _visitedTabs = {'library'};
-  bool _wasShowingCd = false;
+  Set<String> _lastVisibleTabKeys = const {'library', 'settings'};
   DateTime? _backgroundedAt;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _wasShowingCd = widget.controller.showCdTab;
+    _lastVisibleTabKeys = _visibleTabKeys(widget.controller);
     widget.controller.addListener(_handleControllerChanged);
   }
 
@@ -72,7 +71,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_handleControllerChanged);
-      _wasShowingCd = widget.controller.showCdTab;
+      _lastVisibleTabKeys = _visibleTabKeys(widget.controller);
       widget.controller.addListener(_handleControllerChanged);
     }
   }
@@ -101,28 +100,38 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
   }
 
+  Set<String> _visibleTabKeys(DropDeckController c) {
+    return {
+      'library',
+      if (c.showCdTab) 'cd',
+      if (c.connected) 'radio',
+      if (c.connected) 'playlists',
+      'settings',
+    };
+  }
+
   void _handleControllerChanged() {
-    final nowShowingCd = widget.controller.showCdTab;
-    if (nowShowingCd == _wasShowingCd) return;
+    final visible = _visibleTabKeys(widget.controller);
+    if (visible.length == _lastVisibleTabKeys.length &&
+        visible.containsAll(_lastVisibleTabKeys)) {
+      return;
+    }
 
     setState(() {
-      if (!nowShowingCd && _wasShowingCd) {
-        _visitedTabs.remove('cd');
-        if (_selectedTabKey == 'cd') {
-          _selectedTabKey = 'remote';
-          _visitedTabs.add('remote');
-        }
+      final removed = _lastVisibleTabKeys.difference(visible);
+      _visitedTabs.removeAll(removed);
+      if (!visible.contains(_selectedTabKey)) {
+        _selectedTabKey = 'library';
+        _visitedTabs.add('library');
       }
-      _wasShowingCd = nowShowingCd;
+      _lastVisibleTabKeys = visible;
     });
   }
 
   Widget _buildTabPage(String key) {
     switch (key) {
       case 'library':
-        return LocalLibraryScreen(controller: widget.controller);
-      case 'remote':
-        return RemoteLibraryScreen(controller: widget.controller);
+        return LibraryScreen(controller: widget.controller);
       case 'cd':
         return CdScreen(controller: widget.controller);
       case 'radio':
@@ -141,7 +150,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: widget.controller,
       builder: (context, _) {
-        final showCd = widget.controller.showCdTab;
+        final c = widget.controller;
         final tabs = [
           const _ShellTab(
             key: 'library',
@@ -151,15 +160,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               label: 'Library',
             ),
           ),
-          const _ShellTab(
-            key: 'remote',
-            destination: NavigationDestination(
-              icon: Icon(Icons.cloud_outlined),
-              selectedIcon: Icon(Icons.cloud),
-              label: 'Remote',
-            ),
-          ),
-          if (showCd)
+          if (c.showCdTab)
             const _ShellTab(
               key: 'cd',
               destination: NavigationDestination(
@@ -168,22 +169,24 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 label: 'CD',
               ),
             ),
-          const _ShellTab(
-            key: 'radio',
-            destination: NavigationDestination(
-              icon: Icon(Icons.radio_outlined),
-              selectedIcon: Icon(Icons.radio),
-              label: 'Radio',
+          if (c.connected)
+            const _ShellTab(
+              key: 'radio',
+              destination: NavigationDestination(
+                icon: Icon(Icons.radio_outlined),
+                selectedIcon: Icon(Icons.radio),
+                label: 'Radio',
+              ),
             ),
-          ),
-          const _ShellTab(
-            key: 'playlists',
-            destination: NavigationDestination(
-              icon: Icon(Icons.queue_music_outlined),
-              selectedIcon: Icon(Icons.queue_music),
-              label: 'Playlists',
+          if (c.connected)
+            const _ShellTab(
+              key: 'playlists',
+              destination: NavigationDestination(
+                icon: Icon(Icons.queue_music_outlined),
+                selectedIcon: Icon(Icons.queue_music),
+                label: 'Playlists',
+              ),
             ),
-          ),
           const _ShellTab(
             key: 'settings',
             destination: NavigationDestination(

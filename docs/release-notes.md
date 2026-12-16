@@ -1,5 +1,26 @@
 # Release Notes
 
+## v0.7.0
+
+### Highlights
+- **Unified Library & Connection-Driven Playback**:
+  - Combined the separate Local Library and Remote screens into a single unified `LibraryScreen`, removing the Local/Remote `SegmentedButton` switcher and the separate **Remote** bottom navigation tab.
+  - Playback routing is now strictly driven by server connection state: connected always plays on the remote server (pausing local audio automatically); disconnected plays locally and displays only local files.
+  - Reordered Library tabs to **Artists → Albums → Tracks** (tapping an artist filters and jumps to **Tracks**).
+  - Added a funnel filter (`Off` / `My music`) next to the search bar when connected (`Off` shows all local + remote tracks; `My music` shows all local tracks + remote tracks uploaded/claimed by the current user across Artists, Albums, and Tracks).
+  - Added persistent SHA-256 local file hash caching (`SharedPreferences`) and paginated remote track loading (`listAllTracks`) to deduplicate tracks present both locally and remotely across app restarts, with clear cloud status icons on both **Tracks** and expanded **Albums** rows (`Icons.cloud_done` for local+remote, `Icons.cloud_outlined` for remote-only, no icon for local-only, and a spinner during on-demand upload).
+  - Unified supported audio formats across local and remote to `.mp3`, `.flac`, `.ogg`, `.opus`, and `.m4a` (dropping `.wav` locally and adding local `.opus` `OpusTags` and `.m4a` MP4 `ilst` metadata & cover art parsing).
+- **Dynamic Navigation & Settings Connect/Disconnect**:
+  - Bottom navigation now shows **CD** (when disc is present), **Radio**, and **Playlists** only while connected, hiding them when disconnected and falling back cleanly to **Library**.
+  - Added explicit **Disconnect** (and **Save & Reconnect** when edited) controls on `SettingsScreen` with persisted `autoConnect` handling (preserving saved server URL/credentials while staying disconnected across restarts/resumes until reconnected), plus a confirmation prompt to stop remote playback if music is currently playing when disconnecting.
+
+### Fixes & Improvements
+- **Perceptual Volume Slider Scaling**:
+  - Updated Linux ALSA mixer control (`backend/internal/player/alsa_mixer_linux.go`) to probe and use `amixer -M` (`--mapped-volume`) so `0%–100%` follows ALSA's perceptual loudness curve instead of linear raw hardware dB registers (fixing silence below ~80%).
+  - Smoothed the software volume fallback curve (`volumeToGain` exponent `2.5` → `2.0`) in `backend/internal/player/beep_common.go`.
+
+---
+
 ## v0.6.2
 
 ### Fixes & Improvements

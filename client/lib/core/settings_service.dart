@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
@@ -7,7 +9,7 @@ class ConnectionSettings {
   final String username;
   final String password;
   final String token;
-  final PlaybackTarget playbackTarget;
+  final bool autoConnect;
   final bool gaplessPlayback;
   final List<String> customMusicFolders;
   final String radioCountryCode;
@@ -18,7 +20,7 @@ class ConnectionSettings {
     this.username = '',
     this.password = '',
     this.token = '',
-    this.playbackTarget = PlaybackTarget.local,
+    this.autoConnect = true,
     this.gaplessPlayback = false,
     this.customMusicFolders = const [],
     this.radioCountryCode = '',
@@ -32,7 +34,7 @@ class ConnectionSettings {
     String? username,
     String? password,
     String? token,
-    PlaybackTarget? playbackTarget,
+    bool? autoConnect,
     bool? gaplessPlayback,
     List<String>? customMusicFolders,
     String? radioCountryCode,
@@ -43,7 +45,7 @@ class ConnectionSettings {
       username: username ?? this.username,
       password: password ?? this.password,
       token: token ?? this.token,
-      playbackTarget: playbackTarget ?? this.playbackTarget,
+      autoConnect: autoConnect ?? this.autoConnect,
       gaplessPlayback: gaplessPlayback ?? this.gaplessPlayback,
       customMusicFolders: customMusicFolders ?? this.customMusicFolders,
       radioCountryCode: radioCountryCode ?? this.radioCountryCode,
@@ -57,18 +59,17 @@ class SettingsService {
   static const _kUsername = 'dropdeck_username';
   static const _kPassword = 'dropdeck_password';
   static const _kToken = 'dropdeck_token';
-  static const _kPlaybackTarget = 'dropdeck_playback_target';
+  static const _kAutoConnect = 'dropdeck_auto_connect';
   static const _kGaplessPlayback = 'dropdeck_gapless_playback';
   static const _kCustomFolders = 'dropdeck_custom_music_folders';
   static const _kStarredSha256s = 'dropdeck_starred_sha256s';
   static const _kStarredLocalPaths = 'dropdeck_starred_local_paths';
+  static const _kLocalShaCache = 'dropdeck_local_sha_cache';
   static const _kRadioCountryCode = 'dropdeck_radio_country_code';
   static const _kRadioSearchScope = 'dropdeck_radio_search_scope';
 
   Future<ConnectionSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final targetStr = prefs.getString(_kPlaybackTarget);
-    final target = targetStr == 'remote' ? PlaybackTarget.remote : PlaybackTarget.local;
     final scopeStr = prefs.getString(_kRadioSearchScope);
     final scope = scopeStr == 'international' ? 'international' : 'country';
     return ConnectionSettings(
@@ -76,7 +77,7 @@ class SettingsService {
       username: prefs.getString(_kUsername) ?? '',
       password: prefs.getString(_kPassword) ?? '',
       token: prefs.getString(_kToken) ?? '',
-      playbackTarget: target,
+      autoConnect: prefs.getBool(_kAutoConnect) ?? true,
       gaplessPlayback: prefs.getBool(_kGaplessPlayback) ?? false,
       customMusicFolders: prefs.getStringList(_kCustomFolders) ?? const [],
       radioCountryCode: (prefs.getString(_kRadioCountryCode) ?? '').toUpperCase(),
@@ -90,10 +91,7 @@ class SettingsService {
     await prefs.setString(_kUsername, settings.username.trim());
     await prefs.setString(_kPassword, settings.password);
     await prefs.setString(_kToken, settings.token);
-    await prefs.setString(
-      _kPlaybackTarget,
-      settings.playbackTarget == PlaybackTarget.remote ? 'remote' : 'local',
-    );
+    await prefs.setBool(_kAutoConnect, settings.autoConnect);
     await prefs.setBool(_kGaplessPlayback, settings.gaplessPlayback);
     await prefs.setStringList(_kCustomFolders, settings.customMusicFolders);
     await prefs.setString(_kRadioCountryCode, settings.radioCountryCode.trim().toUpperCase());
@@ -116,6 +114,36 @@ class SettingsService {
   Future<void> saveStars(Set<String> sha256s, Set<String> localPaths) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_kStarredSha256s, sha256s.toList()..sort());
-    await prefs.setStringList(_kStarredLocalPaths, localPaths.toList()..sort());
+    await prefs.setStringList(_kStarredLocalPaths, localPaths.toSet().toList()..sort());
+  }
+
+  Future<Map<String, CachedFileHash>> loadLocalShaCache() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kLocalShaCache);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return {};
+      final result = <String, CachedFileHash>{};
+      for (final entry in decoded.entries) {
+        if (entry.value is Map<String, dynamic>) {
+          final parsed = CachedFileHash.fromJson(entry.value as Map<String, dynamic>);
+          if (parsed.sha256.isNotEmpty) {
+            result[entry.key] = parsed;
+          }
+        }
+      }
+      return result;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveLocalShaCache(Map<String, CachedFileHash> cache) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode({
+      for (final entry in cache.entries) entry.key: entry.value.toJson(),
+    });
+    await prefs.setString(_kLocalShaCache, encoded);
   }
 }

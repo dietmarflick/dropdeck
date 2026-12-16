@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 
@@ -22,7 +23,7 @@ class LocalLibraryScanResult {
 /// Discovers local audio files across standard platform music directories and
 /// user-configured custom folders, extracting metadata in a background isolate.
 class LocalLibraryService {
-  static const supportedExtensions = {'.mp3', '.flac', '.wav', '.ogg'};
+  static const supportedExtensions = kSupportedAudioExtensions;
 
   /// Returns default music directories for the current operating system.
   List<String> defaultMusicDirectories() {
@@ -209,5 +210,226 @@ class LocalLibraryService {
       return a.artist.toLowerCase().compareTo(b.artist.toLowerCase());
     });
     return result;
+  }
+
+  /// Merges local and remote tracks into a unified list deduplicated by SHA-256,
+  /// filtering out formats not supported on both local and remote.
+  static List<LibraryTrack> mergeLibraryTracks({
+    required List<LocalTrack> localTracks,
+    required List<Track> remoteTracks,
+    required Map<String, String> localShaByPath,
+    Map<String, Track> syncedRemoteByPath = const {},
+    required bool connected,
+    required LibraryFilter filter,
+    required String currentUsername,
+  }) {
+    final supportedLocal =
+        localTracks.where((t) => isSupportedAudioExt(t.ext)).toList();
+
+    if (!connected) {
+      final list = supportedLocal
+          .map((lt) => LibraryTrack(localTrack: lt))
+          .toList();
+      _sortLibraryTracks(list);
+      return list;
+    }
+
+    final remoteBySha = <String, Track>{};
+    for (final rt in remoteTracks) {
+      if (!isSupportedAudioExt(rt.ext)) continue;
+      final sha = rt.sha256.trim().toLowerCase();
+      if (sha.isNotEmpty) {
+        remoteBySha[sha] = rt;
+      }
+    }
+    for (final rt in syncedRemoteByPath.values) {
+      if (!isSupportedAudioExt(rt.ext)) continue;
+      final sha = rt.sha256.trim().toLowerCase();
+      if (sha.isNotEmpty) {
+        remoteBySha.putIfAbsent(sha, () => rt);
+      }
+    }
+
+    final matchedRemoteShas = <String>{};
+    final merged = <LibraryTrack>[];
+
+    for (final lt in supportedLocal) {
+      Track? matched = syncedRemoteByPath[lt.filePath];
+      if (matched != null && !isSupportedAudioExt(matched.ext)) {
+        matched = null;
+      }
+      if (matched == null) {
+        final sha = localShaByPath[lt.filePath]?.trim().toLowerCase();
+        if (sha != null && sha.isNotEmpty) {
+          matched = remoteBySha[sha];
+        }
+      }
+      if (matched != null) {
+        matchedRemoteShas.add(matched.sha256.trim().toLowerCase());
+        merged.add(LibraryTrack(localTrack: lt, remoteTrack: matched));
+      } else {
+        merged.add(LibraryTrack(localTrack: lt));
+      }
+    }
+
+    final trimmedUser = currentUsername.trim();
+    for (final rt in remoteBySha.values) {
+      final sha = rt.sha256.trim().toLowerCase();
+      if (matchedRemoteShas.contains(sha)) continue;
+      if (filter == LibraryFilter.myMusic) {
+        final isMine = trimmedUser.isNotEmpty &&
+            (rt.uploadedBy == trimmedUser || rt.uploaders.contains(trimmedUser));
+        if (!isMine) continue;
+      }
+      merged.add(LibraryTrack(remoteTrack: rt));
+    }
+
+    _sortLibraryTracks(merged);
+    return merged;
+  }
+
+  static void _sortLibraryTracks(List<LibraryTrack> tracks) {
+    tracks.sort((a, b) {
+      final titleCmp = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      if (titleCmp != 0) return titleCmp;
+      final artistCmp = a.artist.toLowerCase().compareTo(b.artist.toLowerCase());
+      if (artistCmp != 0) return artistCmp;
+      final albumCmp = a.album.toLowerCase().compareTo(b.album.toLowerCase());
+      if (albumCmp != 0) return albumCmp;
+      return a.id.compareTo(b.id);
+    });
+  }
+
+  /// Filters unified library tracks by a search query across title, filename,
+  /// artist, album, albumArtist, and comment.
+  static List<LibraryTrack> filterLibraryTracks(
+    List<LibraryTrack> tracks,
+    String query,
+  ) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return tracks;
+    return tracks.where((t) {
+      return t.title.toLowerCase().contains(q) ||
+          t.filename.toLowerCase().contains(q) ||
+          t.artist.toLowerCase().contains(q) ||
+          t.album.toLowerCase().contains(q) ||
+          t.albumArtist.toLowerCase().contains(q) ||
+          t.comment.toLowerCase().contains(q);
+    }).toList();
+  }
+
+  /// Groups unified tracks into [ArtistSummary] entries sorted alphabetically.
+  static List<ArtistSummary> groupLibraryArtists(List<LibraryTrack> tracks) {
+    final byArtist = <String, List<LibraryTrack>>{};
+    for (final t in tracks) {
+      byArtist.putIfAbsent(t.artist, () => []).add(t);
+    }
+    final result = byArtist.entries.map((entry) {
+      final albums = entry.value.map((t) => t.album).toSet();
+      return ArtistSummary(
+        artist: entry.key,
+        trackCount: entry.value.length,
+        albumCount: albums.length,
+      );
+    }).toList();
+    result.sort((a, b) => a.artist.toLowerCase().compareTo(b.artist.toLowerCase()));
+    return result;
+  }
+
+  /// Groups unified tracks into [LibraryAlbumSummary] entries sorted alphabetically,
+  /// with tracks ordered by trackNumber then title.
+  static List<LibraryAlbumSummary> groupLibraryAlbums(List<LibraryTrack> tracks) {
+    final byAlbum = <String, List<LibraryTrack>>{};
+    for (final t in tracks) {
+      final key =
+          '${t.album.trim().toLowerCase()}\u0000${t.albumArtist.trim().toLowerCase()}';
+      byAlbum.putIfAbsent(key, () => []).add(t);
+    }
+    final result = byAlbum.entries.map((entry) {
+      final list = [...entry.value]..sort((a, b) {
+          if (a.trackNumber != b.trackNumber) {
+            if (a.trackNumber == 0) return 1;
+            if (b.trackNumber == 0) return -1;
+            return a.trackNumber.compareTo(b.trackNumber);
+          }
+          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        });
+      final explicitAlbumArtist = list
+          .map((t) => t.albumArtist)
+          .firstWhere((aa) => aa.isNotEmpty, orElse: () => '');
+      final distinctArtists =
+          list.map((t) => t.artist.trim().toLowerCase()).toSet();
+      final displayArtist = explicitAlbumArtist.isNotEmpty
+          ? explicitAlbumArtist
+          : (distinctArtists.length == 1 ? list.first.artist : 'Various Artists');
+      return LibraryAlbumSummary(
+        album: list.first.album,
+        artist: displayArtist,
+        tracks: list,
+      );
+    }).toList();
+    result.sort((a, b) {
+      final albumCmp = a.album.toLowerCase().compareTo(b.album.toLowerCase());
+      if (albumCmp != 0) return albumCmp;
+      return a.artist.toLowerCase().compareTo(b.artist.toLowerCase());
+    });
+    return result;
+  }
+
+  /// Computes SHA-256 hashes in a background isolate for any local tracks whose
+  /// cached `(size, modifiedMs)` is missing or stale.
+  static Future<Map<String, CachedFileHash>> computeMissingSha256s(
+    List<LocalTrack> tracks,
+    Map<String, CachedFileHash> existingCache,
+  ) {
+    final paths = tracks.map((t) => t.filePath).toList(growable: false);
+    final rawCache = <String, Map<String, Object>>{
+      for (final e in existingCache.entries)
+        e.key: {
+          'size': e.value.size,
+          'modified_ms': e.value.modifiedMs,
+          'sha256': e.value.sha256,
+        },
+    };
+    return Isolate.run(() async {
+      final next = <String, CachedFileHash>{};
+      for (final filePath in paths) {
+        final file = File(filePath);
+        FileStat stat;
+        try {
+          stat = await file.stat();
+        } catch (_) {
+          continue;
+        }
+        if (stat.type != FileSystemEntityType.file) continue;
+        final size = stat.size;
+        final modifiedMs = stat.modified.millisecondsSinceEpoch;
+        final cached = rawCache[filePath];
+        if (cached != null &&
+            cached['size'] == size &&
+            cached['modified_ms'] == modifiedMs) {
+          final cachedSha = (cached['sha256'] as String? ?? '').toLowerCase();
+          if (cachedSha.isNotEmpty) {
+            next[filePath] = CachedFileHash(
+              size: size,
+              modifiedMs: modifiedMs,
+              sha256: cachedSha,
+            );
+            continue;
+          }
+        }
+        try {
+          final digest = await sha256.bind(file.openRead()).first;
+          next[filePath] = CachedFileHash(
+            size: size,
+            modifiedMs: modifiedMs,
+            sha256: digest.toString().toLowerCase(),
+          );
+        } catch (_) {
+          // Skip unreadable files without aborting the batch.
+        }
+      }
+      return next;
+    });
   }
 }

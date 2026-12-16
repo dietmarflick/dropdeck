@@ -125,14 +125,42 @@ class ApiClient {
     return Track.fromJson(data['track'] as Map<String, dynamic>);
   }
 
-  Future<List<Track>> listTracks({String sort = 'uploaded_at', String order = 'desc', String? uploadedBy}) async {
+  Future<List<Track>> listTracks({
+    String sort = 'uploaded_at',
+    String order = 'desc',
+    String? uploadedBy,
+    int? limit,
+    int? offset,
+  }) async {
     final q = <String, String>{'sort': sort, 'order': order};
     if (uploadedBy != null && uploadedBy.isNotEmpty) q['uploaded_by'] = uploadedBy;
+    if (limit != null) q['limit'] = '$limit';
+    if (offset != null) q['offset'] = '$offset';
     final resp = await http.get(_uri('/api/tracks', q), headers: _headers);
     final data = _decode(resp);
     return (data['tracks'] as List<dynamic>? ?? const [])
         .map((e) => Track.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  Future<List<Track>> listAllTracks({
+    String sort = 'title',
+    String order = 'asc',
+  }) async {
+    const pageSize = 500;
+    const maxPages = 200;
+    final all = <Track>[];
+    for (var page = 0; page < maxPages; page++) {
+      final batch = await listTracks(
+        sort: sort,
+        order: order,
+        limit: pageSize,
+        offset: page * pageSize,
+      );
+      all.addAll(batch);
+      if (batch.length < pageSize) break;
+    }
+    return all;
   }
 
   Future<List<ArtistSummary>> listArtists() async {

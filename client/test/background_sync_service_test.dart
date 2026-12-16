@@ -98,7 +98,7 @@ void main() {
       expect(sync.remoteTrackForPath(t2.filePath)?.sha256, 'sha_missing.mp3');
     });
 
-    test('excludes wav files from syncing', () async {
+    test('excludes wav files and includes opus/m4a for syncing', () async {
       final client = _FakeSyncClient();
       final sync = BackgroundSyncService(client);
 
@@ -114,12 +114,26 @@ void main() {
         ext: '.mp3',
         fileSize: 200,
       );
+      const opus = LocalTrack(
+        filePath: '/tmp/song.opus',
+        filename: 'song.opus',
+        ext: '.opus',
+        fileSize: 180,
+      );
+      const m4a = LocalTrack(
+        filePath: '/tmp/song.m4a',
+        filename: 'song.m4a',
+        ext: '.m4a',
+        fileSize: 220,
+      );
 
       expect(BackgroundSyncService.isSyncable(wav), isFalse);
       expect(BackgroundSyncService.isSyncable(mp3), isTrue);
+      expect(BackgroundSyncService.isSyncable(opus), isTrue);
+      expect(BackgroundSyncService.isSyncable(m4a), isTrue);
 
-      sync.setEnabled(true, tracks: const [wav, mp3]);
-      expect(sync.totalCount, 1);
+      sync.setEnabled(true, tracks: const [wav, mp3, opus, m4a]);
+      expect(sync.totalCount, 3);
       expect(sync.itemForPath(wav.filePath), isNull);
 
       await expectLater(sync.ensureSynced(wav), throwsUnsupportedError);

@@ -7,12 +7,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('HomeShell shows CD tab only when connected and disc is present', (tester) async {
+  testWidgets('HomeShell hides Remote tab, shows Radio/Playlists/CD only when connected, and falls back safely', (tester) async {
     final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(DropDeckApp(controller: controller));
+    expect(find.text('Library'), findsOneWidget);
+    expect(find.text('Settings'), findsOneWidget);
+    expect(find.text('Remote'), findsNothing);
     expect(find.text('CD'), findsNothing);
+    expect(find.text('Radio'), findsNothing);
+    expect(find.text('Playlists'), findsNothing);
 
     // Connect and insert CD.
     controller.connected = true;
@@ -31,7 +36,10 @@ void main() {
     controller.notifyListeners();
     await tester.pump();
 
+    expect(find.text('Remote'), findsNothing);
     expect(find.text('CD'), findsOneWidget);
+    expect(find.text('Radio'), findsOneWidget);
+    expect(find.text('Playlists'), findsOneWidget);
 
     // Navigate to CD tab, then eject disc -> falls back safely without RangeError.
     await tester.tap(find.text('CD'));
@@ -45,6 +53,16 @@ void main() {
 
     expect(find.text('CD'), findsNothing);
     expect(find.text('Play CD'), findsNothing);
+    expect(find.text('Radio'), findsOneWidget);
+    expect(find.text('Playlists'), findsOneWidget);
+
+    // Disconnect -> Radio and Playlists hide too.
+    controller.connected = false;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Radio'), findsNothing);
+    expect(find.text('Playlists'), findsNothing);
   });
 
   testWidgets('CdScreen prompts for Artist and Album when metadata is not found and pre-fills tag', (tester) async {

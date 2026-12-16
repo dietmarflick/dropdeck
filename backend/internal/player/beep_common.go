@@ -123,5 +123,5 @@ func volumeToGain(vol float64) (gain float64, silent bool) {
 	if vol >= 1.0 {
 		return 0, false
 	}
-	return math.Log2(vol) * 2.5, false
+	return math.Log2(vol) * 2.0, false
 }
