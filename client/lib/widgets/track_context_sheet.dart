@@ -14,7 +14,7 @@ Future<void> showAddToPlaylistDialog(
   LocalTrack? localTrack,
   Track? remoteTrack,
 }) async {
-  assert((localTrack != null) ^ (remoteTrack != null));
+  assert(localTrack != null || remoteTrack != null);
   if (!controller.connected) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -27,12 +27,16 @@ Future<void> showAddToPlaylistDialog(
   final title = localTrack?.title ?? remoteTrack!.title;
   try {
     String sha256;
-    if (localTrack != null) {
-      if (!BackgroundSyncService.isSyncable(localTrack)) {
+    if (remoteTrack != null) {
+      sha256 = remoteTrack.sha256;
+    } else {
+      if (!BackgroundSyncService.isSyncable(localTrack!)) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('WAV files are local-only and cannot be added to remote playlists.'),
+            SnackBar(
+              content: Text(
+                'Format ${localTrack.ext} is not supported for remote playlists.',
+              ),
             ),
           );
         }
@@ -40,8 +44,6 @@ Future<void> showAddToPlaylistDialog(
       }
       final synced = await controller.backgroundSync.ensureSynced(localTrack);
       sha256 = synced.sha256;
-    } else {
-      sha256 = remoteTrack!.sha256;
     }
 
     final playlists = await controller.api.listPlaylists();
@@ -97,7 +99,7 @@ Future<void> showTrackContextSheet(
   Future<void> Function()? onAddToPlaylist,
   Future<void> Function()? onRemoveFromPlaylist,
 }) async {
-  assert((localTrack != null) ^ (remoteTrack != null));
+  assert(localTrack != null || remoteTrack != null);
   await showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
@@ -149,14 +151,26 @@ class _TrackContextSheetContentState extends State<_TrackContextSheetContent> {
     final c = widget.controller;
     final lt = widget.localTrack;
     final rt = widget.remoteTrack;
-    final starTrack = lt != null ? lt.toTrack() : rt!;
+    final starTrack = rt ?? lt!.toTrack();
 
-    final title = lt?.title ?? rt!.title;
-    final artist = lt?.artist ?? rt!.artist;
-    final album = lt?.album ?? rt!.album;
-    final albumArtist = lt?.albumArtist ?? rt!.albumArtist;
-    final trackNumber = lt?.trackNumber ?? rt!.trackNumber;
-    final durationMs = lt?.durationMs ?? rt!.durationMs;
+    final title = (lt != null && lt.hasMetadata)
+        ? lt.title
+        : (rt?.title ?? lt!.title);
+    final artist = (lt != null && lt.hasMetadata)
+        ? lt.artist
+        : (rt?.artist ?? lt!.artist);
+    final album = (lt != null && lt.hasMetadata)
+        ? lt.album
+        : (rt?.album ?? lt!.album);
+    final albumArtist = (lt != null && lt.albumArtist.isNotEmpty)
+        ? lt.albumArtist
+        : (rt?.albumArtist ?? '');
+    final trackNumber = (lt != null && lt.trackNumber > 0)
+        ? lt.trackNumber
+        : (rt?.trackNumber ?? 0);
+    final durationMs = (rt != null && rt.durationMs > 0)
+        ? rt.durationMs
+        : (lt?.durationMs ?? 0);
     final fileSize = lt?.fileSize ?? rt!.fileSize;
     final ext = (lt?.ext ?? rt!.ext).replaceFirst('.', '').toUpperCase();
 
@@ -367,14 +381,17 @@ class _TrackContextSheetContentState extends State<_TrackContextSheetContent> {
     if (localTrack != null) {
       rows.add(MapEntry('Filename', localTrack.filename));
       rows.add(MapEntry('Folder', p.dirname(localTrack.filePath)));
-      if (controller.playbackTarget == PlaybackTarget.remote) {
+      if (controller.connected) {
         final syncItem = controller.backgroundSync.itemForPath(localTrack.filePath);
         if (syncItem != null) {
           rows.add(MapEntry('Sync Status', _syncStatusLabel(syncItem.status)));
+        } else if (remoteTrack != null) {
+          rows.add(const MapEntry('Sync Status', 'Synced'));
         }
       }
-    } else if (remoteTrack != null) {
-      if (remoteTrack.originalFilename.isNotEmpty) {
+    }
+    if (remoteTrack != null) {
+      if (localTrack == null && remoteTrack.originalFilename.isNotEmpty) {
         rows.add(MapEntry('Filename', remoteTrack.originalFilename));
       }
       if (remoteTrack.uploadedBy.isNotEmpty) {

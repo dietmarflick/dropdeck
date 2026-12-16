@@ -1,10 +1,32 @@
+import 'package:dropdeck_client/core/api_client.dart';
 import 'package:dropdeck_client/core/controller.dart';
 import 'package:dropdeck_client/core/local_player_service.dart';
 import 'package:dropdeck_client/core/models.dart';
+import 'package:dropdeck_client/core/settings_service.dart';
 import 'package:dropdeck_client/features/settings/settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeSettingsApi extends ApiClient {
+  int stopCalls = 0;
+  int logoutCalls = 0;
+
+  _FakeSettingsApi()
+      : super(baseUrl: 'http://localhost:8877', token: 'tok', username: 'alice');
+
+  @override
+  Future<PlayerState> stop() async {
+    stopCalls++;
+    return const PlayerState(status: 'stopped');
+  }
+
+  @override
+  Future<void> logout() async {
+    logoutCalls++;
+    token = null;
+  }
+}
 
 void main() {
   setUp(() {
@@ -35,6 +57,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('Save & Connect'), findsOneWidget);
+    expect(find.text('Disconnect'), findsNothing);
+
     await tester.scrollUntilVisible(
       find.text('Rescan Library'),
       200,
@@ -56,5 +81,89 @@ void main() {
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.text('Default Folders'), findsNothing);
+  });
+
+  testWidgets('SettingsScreen Disconnect prompts to stop remote playback when playing and supports Keep Playing / Stop & Disconnect',
+      (tester) async {
+    final fakeApi = _FakeSettingsApi();
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      localEngine: NoopLocalPlaybackEngine(),
+    )
+      ..connected = true
+      ..settings = const ConnectionSettings(
+        baseUrl: 'http://192.168.1.10:8877',
+        username: 'alice',
+        password: 'pw',
+        token: 'tok',
+      )
+      ..remotePlayerState = const PlayerState(
+        status: 'playing',
+        currentTrack: Track(
+          sha256: 'abc',
+          ext: '.mp3',
+          originalFilename: 'song.mp3',
+          title: 'Playing Song',
+          artist: 'Artist',
+          album: 'Album',
+          trackNumber: 1,
+          durationMs: 120000,
+          fileSize: 1000,
+          uploadedBy: 'alice',
+          uploaders: ['alice'],
+        ),
+      );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(
+          body: SettingsScreen(controller: controller, autoScanLan: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Disconnect'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Disconnect'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Disconnect'));
+    await tester.pumpAndSettle();
+
+    // Prompt appears because music is playing.
+    expect(find.text('Stop remote playback?'), findsOneWidget);
+    await tester.tap(find.text('Keep Playing'));
+    await tester.pumpAndSettle();
+
+    expect(fakeApi.stopCalls, 0);
+    expect(fakeApi.logoutCalls, 1);
+    expect(controller.connected, isFalse);
+    expect(controller.settings.autoConnect, isFalse);
+    expect(controller.settings.baseUrl, 'http://192.168.1.10:8877');
+    expect(controller.settings.username, 'alice');
+
+    // Re-set connected + playing and choose Stop & Disconnect.
+    controller
+      ..connected = true
+      ..remotePlayerState = const PlayerState(status: 'playing');
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Disconnect'));
+    await tester.pumpAndSettle();
+    expect(find.text('Stop remote playback?'), findsOneWidget);
+    await tester.tap(find.text('Stop & Disconnect'));
+    await tester.pumpAndSettle();
+
+    expect(fakeApi.stopCalls, 1);
+    expect(fakeApi.logoutCalls, 2);
+    expect(controller.connected, isFalse);
+    expect(controller.settings.autoConnect, isFalse);
   });
 }

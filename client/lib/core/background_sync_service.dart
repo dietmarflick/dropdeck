@@ -45,8 +45,8 @@ class BackgroundSyncService extends ChangeNotifier {
 
   BackgroundSyncService(this._client);
 
-  /// Returns true if [track] is eligible for remote syncing (WAV files are local-only).
-  static bool isSyncable(LocalTrack track) => track.ext.toLowerCase() != '.wav';
+  /// Returns true if [track] is eligible for remote syncing (supported by both local & remote).
+  static bool isSyncable(LocalTrack track) => isSupportedAudioExt(track.ext);
 
   bool get enabled => _enabled;
   bool get isSyncing => _running && _activePath != null;
@@ -60,6 +60,12 @@ class BackgroundSyncService extends ChangeNotifier {
   LocalSyncItem? itemForPath(String filePath) => _items[filePath];
 
   Track? remoteTrackForPath(String filePath) => _items[filePath]?.remoteTrack;
+
+  Map<String, Track> get syncedRemoteTracksByPath => {
+        for (final entry in _items.entries)
+          if (entry.value.isSynced && entry.value.remoteTrack != null)
+            entry.key: entry.value.remoteTrack!,
+      };
 
   /// Updates the set of known syncable local tracks without bulk-enqueueing them.
   /// Syncing happens on demand via [ensureSynced] or [prefetchTrack].
@@ -116,7 +122,9 @@ class BackgroundSyncService extends ChangeNotifier {
   /// and resolves with the remote [Track] once checked/uploaded.
   Future<Track> ensureSynced(LocalTrack track) {
     if (!isSyncable(track)) {
-      return Future.error(UnsupportedError('WAV files are not synced to the remote server.'));
+      return Future.error(
+        UnsupportedError('Audio format ${track.ext} is not supported for remote sync.'),
+      );
     }
     final existing = _items[track.filePath];
     if (existing != null && existing.isSynced) {

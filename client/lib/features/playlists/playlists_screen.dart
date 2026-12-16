@@ -379,7 +379,7 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
   }
 
   Future<void> _openTrackMenu(BuildContext context, Track t, int index) async {
-    final localMatch = controller.playbackTarget == PlaybackTarget.local
+    final localMatch = !controller.connected
         ? controller.localTracks.where((lt) => lt.filePath == t.sha256).firstOrNull
         : null;
     final canQueue = localMatch != null || controller.connected;

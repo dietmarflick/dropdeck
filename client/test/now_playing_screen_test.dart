@@ -186,7 +186,6 @@ void main() {
       (tester) async {
     final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine())
       ..connected = true
-      ..activePlayerTarget = PlaybackTarget.remote
       ..remotePlayerState = const PlayerState(
         status: 'playing',
         currentTrack: Track(

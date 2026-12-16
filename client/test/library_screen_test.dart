@@ -1,0 +1,383 @@
+import 'package:dropdeck_client/core/api_client.dart';
+import 'package:dropdeck_client/core/controller.dart';
+import 'package:dropdeck_client/core/local_player_service.dart';
+import 'package:dropdeck_client/core/models.dart';
+import 'package:dropdeck_client/core/settings_service.dart';
+import 'package:dropdeck_client/features/library/library_screen.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeLibraryApiClient extends ApiClient {
+  final List<Track> tracks;
+  List<String>? lastReplacedQueue;
+  int? lastReplaceStartIndex;
+  int nextCalls = 0;
+  final List<Map<String, String?>> queueActions = [];
+
+  _FakeLibraryApiClient({required this.tracks})
+      : super(baseUrl: 'http://localhost:8877', token: 'tok', username: 'alice');
+
+  @override
+  Future<List<Track>> listTracks({
+    String sort = 'uploaded_at',
+    String order = 'desc',
+    String? uploadedBy,
+    int? limit,
+    int? offset,
+  }) async {
+    final start = offset ?? 0;
+    if (start >= tracks.length) return const [];
+    final end = limit != null && start + limit < tracks.length
+        ? start + limit
+        : tracks.length;
+    return tracks.sublist(start, end);
+  }
+
+  @override
+  Future<PlayerState> replaceQueue(
+    List<String> trackSha256s, {
+    int startIndex = 0,
+  }) async {
+    lastReplacedQueue = trackSha256s;
+    lastReplaceStartIndex = startIndex;
+    final idx = startIndex.clamp(0, trackSha256s.length - 1);
+    final queue = trackSha256s
+        .map((sha) => tracks.firstWhere((t) => t.sha256 == sha))
+        .toList();
+    return PlayerState(
+      status: 'playing',
+      currentTrack: queue[idx],
+      queueIndex: idx,
+      queue: queue,
+    );
+  }
+
+  @override
+  Future<PlayerState> next() async {
+    nextCalls++;
+    final q = lastReplacedQueue ?? const [];
+    final nextIdx = (lastReplaceStartIndex ?? 0) + 1;
+    if (nextIdx >= q.length) {
+      return const PlayerState(status: 'stopped', queue: []);
+    }
+    lastReplaceStartIndex = nextIdx;
+    final queue = q.map((sha) => tracks.firstWhere((t) => t.sha256 == sha)).toList();
+    return PlayerState(
+      status: 'playing',
+      currentTrack: queue[nextIdx],
+      queueIndex: nextIdx,
+      queue: queue,
+    );
+  }
+
+  @override
+  Future<PlayerState> queueAction(
+    String action, {
+    String? sha256,
+    int? index,
+  }) async {
+    queueActions.add({'action': action, 'sha256': sha256});
+    return PlayerState(
+      status: 'playing',
+      currentTrack: tracks.first,
+      queueIndex: 0,
+      queue: tracks,
+    );
+  }
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets(
+      'Disconnected LibraryScreen hides switcher/filter/cloud icons, uses Artists|Albums|Tracks order, excludes WAV, and jumps from Artist to Tracks',
+      (tester) async {
+    final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
+    addTearDown(controller.dispose);
+
+    const mp3Track = LocalTrack(
+      filePath: '/music/test_album/01_song.mp3',
+      filename: '01_song.mp3',
+      ext: '.mp3',
+      fileSize: 4 * 1024 * 1024,
+      tagTitle: 'Decluttered Song',
+      tagArtist: 'Artist One',
+      tagAlbum: 'Album One',
+      trackNumber: 1,
+      durationMs: 205000,
+    );
+    const opusTrack = LocalTrack(
+      filePath: '/music/test_album/02_opus.opus',
+      filename: '02_opus.opus',
+      ext: '.opus',
+      fileSize: 2 * 1024 * 1024,
+      tagTitle: 'Opus Tune',
+      tagArtist: 'Artist Two',
+      tagAlbum: 'Album Two',
+      trackNumber: 1,
+      durationMs: 180000,
+    );
+    const wavTrack = LocalTrack(
+      filePath: '/music/test_album/03_wave.wav',
+      filename: '03_wave.wav',
+      ext: '.wav',
+      fileSize: 20 * 1024 * 1024,
+      tagTitle: 'Excluded Wave',
+      tagArtist: 'Wave Artist',
+      tagAlbum: 'Wave Album',
+      trackNumber: 1,
+      durationMs: 180000,
+    );
+    controller.localTracks = [mp3Track, opusTrack, wavTrack];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: LibraryScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // No Local/Remote SegmentedButton, no funnel icon, no cloud icons.
+    expect(find.byType(SegmentedButton<PlaybackTarget>), findsNothing);
+    expect(find.byIcon(Icons.filter_alt_outlined), findsNothing);
+    expect(find.byIcon(Icons.filter_alt), findsNothing);
+    expect(find.byIcon(Icons.cloud_done), findsNothing);
+    expect(find.byIcon(Icons.cloud_outlined), findsNothing);
+
+    // Tab order is Artists, Albums, Tracks, opening on Artists.
+    final tabs = tester.widgetList<Tab>(find.byType(Tab)).toList();
+    expect(tabs.map((t) => t.text).toList(), ['Artists', 'Albums', 'Tracks']);
+    expect(find.text('Artist One'), findsOneWidget);
+    expect(find.text('Artist Two'), findsOneWidget);
+    expect(find.text('Wave Artist'), findsNothing);
+
+    // Pull-to-refresh exists across Artists, Albums, and Tracks.
+    expect(find.byType(RefreshIndicator), findsOneWidget);
+    await tester.tap(find.text('Albums'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RefreshIndicator), findsOneWidget);
+
+    // Back to Artists and tap Artist One -> jumps to Tracks filtered to Artist One.
+    await tester.tap(find.text('Artists'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Artist One'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Decluttered Song'), findsOneWidget);
+    expect(find.text('Opus Tune'), findsNothing);
+    expect(find.text('Excluded Wave'), findsNothing);
+
+    // Open unified Track Context Bottom Sheet and star track.
+    await tester.tap(find.byTooltip('Track options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Play'), findsOneWidget);
+    expect(find.text('Play Next'), findsOneWidget);
+    expect(find.text('Add to Queue'), findsOneWidget);
+    expect(find.text('Star'), findsOneWidget);
+    expect(find.text('Track Info'), findsOneWidget);
+
+    await tester.tap(find.text('Track Info'));
+    await tester.pumpAndSettle();
+    expect(find.text('01_song.mp3'), findsOneWidget);
+
+    await tester.tap(find.text('Star'));
+    await tester.pumpAndSettle();
+    expect(controller.starredLocalPaths, contains(mp3Track.filePath));
+  });
+
+  testWidgets(
+      'Connected LibraryScreen deduplicates local+remote, shows cloud icons in Tracks & Albums, and filters with funnel Off / My music',
+      (tester) async {
+    final sharedSha = '1'.padRight(64, '0');
+    final bobSha = '2'.padRight(64, '0');
+    final aliceRemoteSha = '3'.padRight(64, '0');
+
+    const localShared = LocalTrack(
+      filePath: '/music/shared.mp3',
+      filename: 'shared.mp3',
+      ext: '.mp3',
+      fileSize: 1000,
+      tagTitle: 'Shared Song',
+      tagArtist: 'Alice Artist',
+      tagAlbum: 'Shared Album',
+      trackNumber: 1,
+      durationMs: 120000,
+    );
+    const localOnly = LocalTrack(
+      filePath: '/music/local_only.m4a',
+      filename: 'local_only.m4a',
+      ext: '.m4a',
+      fileSize: 1200,
+      tagTitle: 'Device Only Song',
+      tagArtist: 'Local Artist',
+      tagAlbum: 'Local Album',
+      trackNumber: 1,
+      durationMs: 150000,
+    );
+
+    final remoteShared = Track(
+      sha256: sharedSha,
+      ext: '.mp3',
+      originalFilename: 'shared.mp3',
+      title: 'Shared Song',
+      artist: 'Alice Artist',
+      album: 'Shared Album',
+      trackNumber: 1,
+      durationMs: 120000,
+      fileSize: 1000,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+    final remoteOther = Track(
+      sha256: bobSha,
+      ext: '.opus',
+      originalFilename: 'bob.opus',
+      title: 'Bob Remote Song',
+      artist: 'Bob Artist',
+      album: 'Shared Album',
+      trackNumber: 2,
+      durationMs: 140000,
+      fileSize: 1400,
+      uploadedBy: 'bob',
+      uploaders: const ['bob'],
+    );
+    final remoteAliceOnly = Track(
+      sha256: aliceRemoteSha,
+      ext: '.flac',
+      originalFilename: 'alice.flac',
+      title: 'Alice Cloud Song',
+      artist: 'Alice Artist',
+      album: 'Cloud Album',
+      trackNumber: 1,
+      durationMs: 160000,
+      fileSize: 2000,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+    final remoteWav = Track(
+      sha256: '4'.padRight(64, '0'),
+      ext: '.wav',
+      originalFilename: 'ignored.wav',
+      title: 'Remote Wave',
+      artist: 'Wave Artist',
+      album: 'Wave Album',
+      trackNumber: 1,
+      durationMs: 100000,
+      fileSize: 9000,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+
+    final fakeApi = _FakeLibraryApiClient(
+      tracks: [remoteShared, remoteOther, remoteAliceOnly, remoteWav],
+    );
+    final controller2 = DropDeckController(
+      apiClient: fakeApi,
+      localEngine: NoopLocalPlaybackEngine(),
+    )
+      ..connected = true
+      ..settings = const ConnectionSettings(
+        baseUrl: 'http://localhost:8877',
+        username: 'alice',
+        token: 'tok',
+      )
+      ..localTracks = [localShared, localOnly]
+      ..remoteTracks = [remoteShared, remoteOther, remoteAliceOnly, remoteWav]
+      ..setLocalShaForTest(localShared.filePath, sharedSha);
+    addTearDown(controller2.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: LibraryScreen(controller: controller2)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Funnel icon is visible when connected.
+    expect(find.byIcon(Icons.filter_alt_outlined), findsOneWidget);
+
+    // Go to Tracks tab.
+    await tester.tap(find.text('Tracks'));
+    await tester.pumpAndSettle();
+
+    // Shared Song is deduplicated (1 row), Alice Cloud Song, Bob Remote Song, Device Only Song shown, Remote Wave excluded.
+    expect(find.text('Shared Song'), findsOneWidget);
+    expect(find.text('Alice Cloud Song'), findsOneWidget);
+    expect(find.text('Bob Remote Song'), findsOneWidget);
+    expect(find.text('Device Only Song'), findsOneWidget);
+    expect(find.text('Remote Wave'), findsNothing);
+
+    // Cloud icons: 1 cloud_done (Shared Song), 2 cloud_outlined (Alice Cloud Song, Bob Remote Song), 0 for Device Only Song.
+    expect(find.byIcon(Icons.cloud_done), findsOneWidget);
+    expect(find.byIcon(Icons.cloud_outlined), findsNWidgets(2));
+
+    // Check expanded Albums also show cloud icons.
+    await tester.tap(find.text('Albums'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Shared Album'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.cloud_done), findsOneWidget);
+    expect(find.byIcon(Icons.cloud_outlined), findsOneWidget);
+
+    // Filter with funnel -> "My music" hides Bob Remote Song across Albums, Artists, and Tracks,
+    // while keeping Device Only Song and Alice's remote songs.
+    await tester.tap(find.byIcon(Icons.filter_alt_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('Off'), findsOneWidget);
+    expect(find.text('My music'), findsOneWidget);
+    await tester.tap(find.text('My music'));
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.filter_alt), findsOneWidget);
+    expect(find.text('Bob Remote Song'), findsNothing);
+
+    await tester.tap(find.text('Artists'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bob Artist'), findsNothing);
+    expect(find.text('Alice Artist'), findsOneWidget);
+    expect(find.text('Local Artist'), findsOneWidget);
+
+    await tester.tap(find.text('Tracks'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bob Remote Song'), findsNothing);
+    expect(find.text('Shared Song'), findsOneWidget);
+    expect(find.text('Alice Cloud Song'), findsOneWidget);
+    expect(find.text('Device Only Song'), findsOneWidget);
+
+    // Play Alice Cloud Song remotely and verify Track Context Sheet queue actions work.
+    await tester.tap(find.text('Alice Cloud Song'));
+    await tester.pumpAndSettle();
+    expect(controller2.playerState.currentTrack?.sha256, aliceRemoteSha);
+
+    await tester.tap(find.byTooltip('Track options').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Play Next'));
+    await tester.pumpAndSettle();
+    expect(fakeApi.queueActions.last['action'], 'play_next');
+  });
+
+  testWidgets('LibraryScreen empty state keeps RefreshIndicator for pull-to-refresh',
+      (tester) async {
+    final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: LibraryScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Tracks'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(RefreshIndicator), findsOneWidget);
+    expect(find.text('Manage Music Folders'), findsOneWidget);
+  });
+}

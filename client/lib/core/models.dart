@@ -196,7 +196,22 @@ class SearchResult {
   }
 }
 
+const Set<String> kSupportedAudioExtensions = {
+  '.mp3',
+  '.flac',
+  '.ogg',
+  '.opus',
+  '.m4a',
+};
+
+bool isSupportedAudioExt(String ext) =>
+    kSupportedAudioExtensions.contains(ext.trim().toLowerCase());
+
 enum PlaybackTarget { local, remote }
+
+enum LibraryFilter { off, myMusic }
+
+enum TrackPresence { localOnly, remoteOnly, localAndRemote }
 
 enum SyncStatus { pending, hashing, checking, uploading, synced, error }
 
@@ -260,6 +275,116 @@ class LocalTrack {
       uploaders: uploadedBy.isNotEmpty ? [uploadedBy] : const [],
     );
   }
+}
+
+class LibraryTrack {
+  final LocalTrack? localTrack;
+  final Track? remoteTrack;
+
+  const LibraryTrack({
+    this.localTrack,
+    this.remoteTrack,
+  }) : assert(localTrack != null || remoteTrack != null);
+
+  TrackPresence get presence {
+    if (localTrack != null && remoteTrack != null) {
+      return TrackPresence.localAndRemote;
+    }
+    if (localTrack != null) {
+      return TrackPresence.localOnly;
+    }
+    return TrackPresence.remoteOnly;
+  }
+
+  bool get isLocal => localTrack != null;
+  bool get isRemote => remoteTrack != null;
+
+  String get id => remoteTrack?.sha256 ?? localTrack!.filePath;
+
+  String get title => localTrack != null
+      ? (localTrack!.hasMetadata
+          ? localTrack!.title
+          : (remoteTrack?.title ?? localTrack!.title))
+      : remoteTrack!.title;
+
+  String get artist => localTrack != null
+      ? (localTrack!.hasMetadata
+          ? localTrack!.artist
+          : (remoteTrack?.artist ?? localTrack!.artist))
+      : remoteTrack!.artist;
+
+  String get album => localTrack != null
+      ? (localTrack!.hasMetadata
+          ? localTrack!.album
+          : (remoteTrack?.album ?? localTrack!.album))
+      : remoteTrack!.album;
+
+  String get albumArtist {
+    final localAa = localTrack?.albumArtist ?? '';
+    if (localAa.isNotEmpty) return localAa;
+    return remoteTrack?.albumArtist ?? '';
+  }
+
+  int get trackNumber =>
+      (localTrack != null && localTrack!.trackNumber > 0)
+          ? localTrack!.trackNumber
+          : (remoteTrack?.trackNumber ?? 0);
+
+  int get durationMs =>
+      (remoteTrack != null && remoteTrack!.durationMs > 0)
+          ? remoteTrack!.durationMs
+          : (localTrack?.durationMs ?? 0);
+
+  int get fileSize => localTrack?.fileSize ?? remoteTrack!.fileSize;
+  String get ext => localTrack?.ext ?? remoteTrack!.ext;
+  String get filename => localTrack?.filename ?? remoteTrack!.originalFilename;
+  String get comment => remoteTrack?.comment ?? '';
+  String get uploadedBy => remoteTrack?.uploadedBy ?? '';
+  List<String> get uploaders => remoteTrack?.uploaders ?? const [];
+  bool get hasMetadata =>
+      remoteTrack != null || (localTrack?.hasMetadata ?? false);
+
+  Track toDisplayTrack() => remoteTrack ?? localTrack!.toTrack();
+}
+
+class LibraryAlbumSummary {
+  final String album;
+  final String artist;
+  final List<LibraryTrack> tracks;
+
+  const LibraryAlbumSummary({
+    required this.album,
+    required this.artist,
+    required this.tracks,
+  });
+
+  int get trackCount => tracks.length;
+}
+
+class CachedFileHash {
+  final int size;
+  final int modifiedMs;
+  final String sha256;
+
+  const CachedFileHash({
+    required this.size,
+    required this.modifiedMs,
+    required this.sha256,
+  });
+
+  factory CachedFileHash.fromJson(Map<String, dynamic> json) {
+    return CachedFileHash(
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      modifiedMs: (json['modified_ms'] as num?)?.toInt() ?? 0,
+      sha256: (json['sha256'] as String? ?? '').toLowerCase(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'size': size,
+        'modified_ms': modifiedMs,
+        'sha256': sha256,
+      };
 }
 
 class LocalAlbumSummary {

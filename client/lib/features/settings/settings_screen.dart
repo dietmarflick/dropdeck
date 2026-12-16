@@ -139,6 +139,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         username: _userCtrl.text,
         password: _passCtrl.text,
         token: '',
+        autoConnect: true,
       ),
     );
     if (!mounted) return;
@@ -150,6 +151,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
       SnackBar(
         content: Text(ok ? 'Connected to DropDeck server' : 'Connection failed: ${widget.controller.lastError ?? "unknown"}'),
       ),
+    );
+  }
+
+  Future<void> _disconnect() async {
+    final c = widget.controller;
+    var stopPlayback = false;
+    if (c.connected && c.remotePlayerState.isPlaying) {
+      final choice = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Stop remote playback?'),
+          content: const Text(
+            'Music is currently playing on the remote server. Do you want to stop it before disconnecting?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep Playing'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Stop & Disconnect'),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      stopPlayback = choice;
+    }
+
+    setState(() => _saving = true);
+    await c.disconnect(stopRemotePlayback: stopPlayback);
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      _dirty = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Disconnected from DropDeck server')),
     );
   }
 
@@ -268,13 +312,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 20),
-        FilledButton.icon(
-          onPressed: _saving ? null : _connect,
-          icon: _saving
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.link),
-          label: const Text('Save & Connect'),
-        ),
+        if (!c.connected && !c.reconnecting)
+          FilledButton.icon(
+            onPressed: _saving ? null : _connect,
+            icon: _saving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.link),
+            label: const Text('Save & Connect'),
+          )
+        else
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _saving ? null : _disconnect,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.link_off),
+                label: const Text('Disconnect'),
+              ),
+              if (_dirty)
+                FilledButton.icon(
+                  onPressed: _saving ? null : _connect,
+                  icon: const Icon(Icons.link),
+                  label: const Text('Save & Reconnect'),
+                ),
+            ],
+          ),
         const SizedBox(height: 28),
         const Divider(),
         const SizedBox(height: 16),

@@ -23,12 +23,15 @@ class ParsedAudioMetadata {
 }
 
 /// Pure-Dart audio tag reader supporting MP3 (ID3v2.2/2.3/2.4 + ID3v1),
-/// FLAC (STREAMINFO + VORBIS_COMMENT), OGG (Vorbis comments), and WAV (fmt/data + LIST/INFO).
+/// FLAC (STREAMINFO + VORBIS_COMMENT), OGG (Vorbis comments), OPUS (OpusTags),
+/// and M4A/MP4 (moov/udta/meta/ilst).
 /// Returns null title/artist/album when metadata is absent so callers can fall back to filename.
 class LocalTagReader {
   static Future<Uint8List?> readCoverArt(File file) async {
     final ext = p.extension(file.path).toLowerCase();
-    if (ext != '.mp3' && ext != '.flac' && ext != '.ogg') return null;
+    if (ext != '.mp3' && ext != '.flac' && ext != '.ogg' && ext != '.opus' && ext != '.m4a') {
+      return null;
+    }
     try {
       final raf = await file.open();
       try {
@@ -37,7 +40,17 @@ class LocalTagReader {
         // Read up to 2 MiB from the start of the file to cover embedded cover art.
         final headLen = fileLen < 2097152 ? fileLen : 2097152;
         final head = await raf.read(headLen);
-        return parseCoverArtBytes(head, ext: ext);
+        final headCover = parseCoverArtBytes(head, ext: ext);
+        if (headCover != null) return headCover;
+
+        // Non-faststart M4A files may store the moov atom at the end of the file.
+        if (ext == '.m4a' && fileLen > headLen) {
+          final tailLen = fileLen < 2097152 ? fileLen : 2097152;
+          await raf.setPosition(fileLen - tailLen);
+          final tail = await raf.read(tailLen);
+          return parseCoverArtBytes(tail, ext: ext);
+        }
+        return null;
       } finally {
         await raf.close();
       }
@@ -54,6 +67,10 @@ class LocalTagReader {
         return _parseFlacCover(head);
       case '.ogg':
         return _parseOggCover(head);
+      case '.opus':
+        return _parseOpusCover(head);
+      case '.m4a':
+        return _parseM4aCover(head);
       default:
         return null;
     }
@@ -77,7 +94,19 @@ class LocalTagReader {
           tail = await raf.read(128);
         }
 
-        return parseBytes(head, ext: ext, tail: tail);
+        final parsed = parseBytes(head, ext: ext, tail: tail);
+        if (ext == '.m4a' &&
+            fileLen > headLen &&
+            parsed.title == null &&
+            parsed.artist == null &&
+            parsed.album == null &&
+            parsed.durationMs == 0) {
+          final tailLen = fileLen < 262144 ? fileLen : 262144;
+          await raf.setPosition(fileLen - tailLen);
+          final m4aTail = await raf.read(tailLen);
+          return parseBytes(m4aTail, ext: ext);
+        }
+        return parsed;
       } finally {
         await raf.close();
       }
@@ -98,8 +127,10 @@ class LocalTagReader {
         return _parseFlac(head);
       case '.ogg':
         return _parseOgg(head);
-      case '.wav':
-        return _parseWav(head);
+      case '.opus':
+        return _parseOpus(head);
+      case '.m4a':
+        return _parseM4a(head);
       default:
         return const ParsedAudioMetadata();
     }
@@ -275,59 +306,94 @@ class LocalTagReader {
     );
   }
 
-  static ParsedAudioMetadata _parseWav(Uint8List data) {
-    if (data.length < 12 ||
-        latin1.decode(data.sublist(0, 4), allowInvalid: true) != 'RIFF' ||
-        latin1.decode(data.sublist(8, 12), allowInvalid: true) != 'WAVE') {
+  static ParsedAudioMetadata _parseOpus(Uint8List data) {
+    // Locate OpusTags header signature: 'O' 'p' 'u' 's' 'T' 'a' 'g' 's'
+    const sig = [0x4F, 0x70, 0x75, 0x73, 0x54, 0x61, 0x67, 0x73];
+    final idx = _indexOfBytes(data, sig);
+    if (idx < 0 || idx + sig.length >= data.length) {
       return const ParsedAudioMetadata();
+    }
+    final comments = _parseVorbisComments(data.sublist(idx + sig.length));
+    return ParsedAudioMetadata(
+      title: comments['TITLE'],
+      artist: comments['ARTIST'],
+      album: comments['ALBUM'],
+      albumArtist: comments['ALBUMARTIST'] ?? comments['ALBUM ARTIST'],
+      trackNumber: comments['TRACKNUMBER'] != null ? _parseTrackNum(comments['TRACKNUMBER']!) : 0,
+    );
+  }
+
+  static ParsedAudioMetadata _parseM4a(Uint8List data) {
+    final moovRange = _findMp4Atom(data, 0, data.length, const [0x6D, 0x6F, 0x6F, 0x76]);
+    if (moovRange == null) return const ParsedAudioMetadata();
+
+    int durationMs = 0;
+    final mvhdRange = _findMp4Atom(data, moovRange.contentStart, moovRange.end, const [0x6D, 0x76, 0x68, 0x64]);
+    if (mvhdRange != null) {
+      final s = mvhdRange.contentStart;
+      final end = mvhdRange.end;
+      if (s < end) {
+        final version = data[s];
+        if (version == 0 && s + 20 <= end) {
+          final timeScale = _uint32BE(data, s + 12);
+          final dur = _uint32BE(data, s + 16);
+          if (timeScale > 0 && dur > 0) {
+            durationMs = (dur * 1000) ~/ timeScale;
+          }
+        } else if (version == 1 && s + 32 <= end) {
+          final timeScale = _uint32BE(data, s + 20);
+          final hi = _uint32BE(data, s + 24);
+          final lo = _uint32BE(data, s + 28);
+          final dur = (hi << 32) | lo;
+          if (timeScale > 0 && dur > 0) {
+            durationMs = (dur * 1000) ~/ timeScale;
+          }
+        }
+      }
     }
 
     String? title;
     String? artist;
     String? album;
+    String? albumArtist;
     int trackNumber = 0;
-    int byteRate = 0;
-    int dataBytes = 0;
 
-    var offset = 12;
-    while (offset + 8 <= data.length) {
-      final chunkId = latin1.decode(data.sublist(offset, offset + 4), allowInvalid: true);
-      final chunkSize = _uint32LE(data, offset + 4);
-      offset += 8;
-
-      if (chunkId == 'fmt ' && offset + 16 <= data.length) {
-        byteRate = _uint32LE(data, offset + 8);
-      } else if (chunkId == 'data') {
-        dataBytes = chunkSize;
-      } else if (chunkId == 'LIST' && offset + 4 <= data.length) {
-        final listType = latin1.decode(data.sublist(offset, offset + 4), allowInvalid: true);
-        if (listType == 'INFO') {
-          var sub = offset + 4;
-          final listEnd = (offset + chunkSize) < data.length ? (offset + chunkSize) : data.length;
-          while (sub + 8 <= listEnd) {
-            final subId = latin1.decode(data.sublist(sub, sub + 4), allowInvalid: true);
-            final subSize = _uint32LE(data, sub + 4);
-            sub += 8;
-            if (sub + subSize > listEnd) break;
-            final val = _cleanNulls(utf8.decode(data.sublist(sub, sub + subSize), allowMalformed: true));
-            if (subId == 'INAM' && val.isNotEmpty) title ??= val;
-            if (subId == 'IART' && val.isNotEmpty) artist ??= val;
-            if (subId == 'IPRD' && val.isNotEmpty) album ??= val;
-            if (subId == 'ITRK' && trackNumber == 0) trackNumber = _parseTrackNum(val);
-            sub += subSize + (subSize & 1);
+    final ilstRange = _findMp4Ilst(data, moovRange);
+    if (ilstRange != null) {
+      var pos = ilstRange.contentStart;
+      while (pos + 8 <= ilstRange.end) {
+        final atom = _readMp4AtomHeader(data, pos, ilstRange.end);
+        if (atom == null) break;
+        final payload = _extractMp4IlstDataPayload(data, atom.contentStart, atom.end);
+        if (payload != null) {
+          if (_atomTypeEquals(data, pos + 4, const [0xA9, 0x6E, 0x61, 0x6D])) {
+            final v = _cleanNulls(utf8.decode(payload, allowMalformed: true));
+            if (v.isNotEmpty) title ??= v;
+          } else if (_atomTypeEquals(data, pos + 4, const [0xA9, 0x41, 0x52, 0x54])) {
+            final v = _cleanNulls(utf8.decode(payload, allowMalformed: true));
+            if (v.isNotEmpty) artist ??= v;
+          } else if (_atomTypeEquals(data, pos + 4, const [0xA9, 0x61, 0x6C, 0x62])) {
+            final v = _cleanNulls(utf8.decode(payload, allowMalformed: true));
+            if (v.isNotEmpty) album ??= v;
+          } else if (_atomTypeEquals(data, pos + 4, const [0x61, 0x41, 0x52, 0x54])) {
+            final v = _cleanNulls(utf8.decode(payload, allowMalformed: true));
+            if (v.isNotEmpty) albumArtist ??= v;
+          } else if (_atomTypeEquals(data, pos + 4, const [0x74, 0x72, 0x6B, 0x6E])) {
+            if (trackNumber == 0 && payload.length >= 4) {
+              final trk = (payload[2] << 8) | payload[3];
+              if (trk > 0) trackNumber = trk;
+            }
           }
         }
+        pos = atom.end;
       }
-
-      if (offset + chunkSize > data.length) break;
-      offset += chunkSize + (chunkSize & 1);
     }
 
-    final durationMs = (byteRate > 0 && dataBytes > 0) ? (dataBytes * 1000) ~/ byteRate : 0;
     return ParsedAudioMetadata(
       title: title,
       artist: artist,
       album: album,
+      albumArtist: albumArtist,
       trackNumber: trackNumber,
       durationMs: durationMs,
     );
@@ -562,6 +628,109 @@ class LocalTagReader {
     } catch (_) {
       return null;
     }
+  }
+
+  static Uint8List? _parseOpusCover(Uint8List data) {
+    const sig = [0x4F, 0x70, 0x75, 0x73, 0x54, 0x61, 0x67, 0x73];
+    final idx = _indexOfBytes(data, sig);
+    if (idx < 0 || idx + sig.length >= data.length) return null;
+    final comments = _parseVorbisComments(data.sublist(idx + sig.length));
+    final b64 = comments['METADATA_BLOCK_PICTURE'];
+    if (b64 == null || b64.isEmpty) return null;
+    try {
+      return _parseFlacPictureBlock(base64Decode(b64));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Uint8List? _parseM4aCover(Uint8List data) {
+    final moovRange = _findMp4Atom(data, 0, data.length, const [0x6D, 0x6F, 0x6F, 0x76]);
+    if (moovRange == null) return null;
+    final ilstRange = _findMp4Ilst(data, moovRange);
+    if (ilstRange == null) return null;
+    var pos = ilstRange.contentStart;
+    while (pos + 8 <= ilstRange.end) {
+      final atom = _readMp4AtomHeader(data, pos, ilstRange.end);
+      if (atom == null) break;
+      if (_atomTypeEquals(data, pos + 4, const [0x63, 0x6F, 0x76, 0x72])) {
+        final payload = _extractMp4IlstDataPayload(data, atom.contentStart, atom.end);
+        if (payload != null && payload.isNotEmpty) return payload;
+      }
+      pos = atom.end;
+    }
+    return null;
+  }
+
+  static ({int contentStart, int end})? _findMp4Ilst(
+    Uint8List data,
+    ({int contentStart, int end}) moovRange,
+  ) {
+    final udta = _findMp4Atom(data, moovRange.contentStart, moovRange.end, const [0x75, 0x64, 0x74, 0x61]);
+    if (udta == null) return null;
+    final meta = _findMp4Atom(data, udta.contentStart, udta.end, const [0x6D, 0x65, 0x74, 0x61]);
+    if (meta == null || meta.contentStart + 4 > meta.end) return null;
+    // 'meta' is a FullBox with 4 bytes of version + flags before child atoms.
+    return _findMp4Atom(data, meta.contentStart + 4, meta.end, const [0x69, 0x6C, 0x73, 0x74]);
+  }
+
+  static ({int contentStart, int end})? _findMp4Atom(
+    Uint8List data,
+    int start,
+    int end,
+    List<int> targetType,
+  ) {
+    var pos = start;
+    while (pos + 8 <= end) {
+      final atom = _readMp4AtomHeader(data, pos, end);
+      if (atom == null) break;
+      if (_atomTypeEquals(data, pos + 4, targetType)) {
+        return atom;
+      }
+      pos = atom.end;
+    }
+    return null;
+  }
+
+  static ({int contentStart, int end})? _readMp4AtomHeader(
+    Uint8List data,
+    int pos,
+    int limit,
+  ) {
+    if (pos + 8 > limit) return null;
+    final size32 = _uint32BE(data, pos);
+    var headerLen = 8;
+    int size;
+    if (size32 == 0) {
+      size = limit - pos;
+    } else if (size32 == 1) {
+      if (pos + 16 > limit) return null;
+      headerLen = 16;
+      final hi = _uint32BE(data, pos + 8);
+      final lo = _uint32BE(data, pos + 12);
+      size = (hi << 32) | lo;
+    } else {
+      size = size32;
+    }
+    if (size < headerLen) return null;
+    final atomEnd = pos + size <= limit ? pos + size : limit;
+    return (contentStart: pos + headerLen, end: atomEnd);
+  }
+
+  static bool _atomTypeEquals(Uint8List data, int offset, List<int> type) {
+    if (offset + 4 > data.length) return false;
+    return data[offset] == type[0] &&
+        data[offset + 1] == type[1] &&
+        data[offset + 2] == type[2] &&
+        data[offset + 3] == type[3];
+  }
+
+  static Uint8List? _extractMp4IlstDataPayload(Uint8List data, int start, int end) {
+    final dataAtom = _findMp4Atom(data, start, end, const [0x64, 0x61, 0x74, 0x61]);
+    if (dataAtom == null) return null;
+    // 'data' atom begins with 8 bytes (4-byte type/version/flags + 4-byte locale).
+    if (dataAtom.contentStart + 8 > dataAtom.end) return null;
+    return data.sublist(dataAtom.contentStart + 8, dataAtom.end);
   }
 
   static Uint8List? _parseFlacPictureBlock(Uint8List block) {

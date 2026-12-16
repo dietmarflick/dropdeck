@@ -38,15 +38,17 @@ class DropDeckController extends ChangeNotifier {
   bool scanningLocal = false;
   bool localPermissionDenied = false;
 
-  // Playback target for the Library view & currently active player bar
-  PlaybackTarget playbackTarget = PlaybackTarget.local;
-  PlaybackTarget activePlayerTarget = PlaybackTarget.local;
+  // Remote library state
+  List<Track> remoteTracks = const [];
+  bool loadingRemoteLibrary = false;
+  int _remoteLibraryGen = 0;
+
   bool gapless = false;
 
-  // On-demand 1-track-ahead prefetch context for Remote playback of local lists
-  List<LocalTrack> _remoteContextQueue = const [];
+  // On-demand 1-track-ahead prefetch context for Remote playback of mixed/local queues
+  List<LibraryTrack> _remoteContextQueue = const [];
   int _remoteContextIndex = -1;
-  String? _prefetchedNextPath;
+  String? _prefetchedNextId;
   int _remoteContextGen = 0;
 
   static final RegExp _sha256Pattern = RegExp(r'^[0-9a-fA-F]{64}$');
@@ -57,6 +59,9 @@ class DropDeckController extends ChangeNotifier {
   Set<String> starredLocalPaths = {};
   List<Track> remoteStarredTracks = const [];
   final Map<String, String> _localShaCache = {};
+  Map<String, CachedFileHash> _shaCacheEntries = {};
+  bool _indexingHashes = false;
+  bool _pendingHashReindex = false;
   final LinkedHashMap<String, TrackLyrics> _lyricsCache = LinkedHashMap();
   final Future<TrackLyrics> Function(Track track, {bool refresh})? _lyricsFetcher;
 
@@ -90,7 +95,6 @@ class DropDeckController extends ChangeNotifier {
     _stateSub = ws.playerStateStream.listen((st) {
       remotePlayerState = st;
       _onRemotePlayerStateUpdated(st);
-      _syncActiveTargetForRemoteState(st);
       notifyListeners();
     });
     _cdSub = ws.cdStateStream.listen((st) {
@@ -102,55 +106,94 @@ class DropDeckController extends ChangeNotifier {
       reconnecting = !c && ws.shouldReconnect;
       _updateBackgroundSync();
       if (c) {
+        if (localPlayer.state.isPlaying) {
+          unawaited(localPlayer.pause());
+        }
         unawaited(refreshRemotePlayerState());
+        unawaited(refreshRemoteLibrary());
         unawaited(refreshStarredTracks());
         unawaited(refreshRadioFavorites());
         unawaited(refreshCdState());
         unawaited(loadCdSettings());
-      } else if (!reconnecting) {
-        cdState = const CdState();
-        radioFavorites = const [];
-        _radioFavoriteUuids = {};
+      } else {
+        _clearRemoteContextQueue();
+        if (!reconnecting) {
+          _remoteLibraryGen++;
+          remoteTracks = const [];
+          loadingRemoteLibrary = false;
+          cdState = const CdState();
+          radioFavorites = const [];
+          _radioFavoriteUuids = {};
+        }
       }
       notifyListeners();
     });
     _libSub = ws.libraryUpdatedStream.listen((_) {
       libraryRevision++;
+      unawaited(refreshRemoteLibrary());
       notifyListeners();
     });
   }
 
+  /// Active playback target is driven strictly by server connection state.
+  PlaybackTarget get playbackTarget =>
+      connected ? PlaybackTarget.remote : PlaybackTarget.local;
+  PlaybackTarget get activePlayerTarget =>
+      connected ? PlaybackTarget.remote : PlaybackTarget.local;
+  bool get isLocalActive => !connected;
+
   /// Active player state displayed in [MiniPlayerBar] and [NowPlayingScreen].
   PlayerState get playerState =>
-      activePlayerTarget == PlaybackTarget.local ? localPlayer.state : remotePlayerState;
+      connected ? remotePlayerState : localPlayer.state;
 
-  bool get isLocalActive => activePlayerTarget == PlaybackTarget.local;
   bool get hasRemoteConnection => connected || reconnecting;
-  bool get showCdTab => hasRemoteConnection && cdState.driveAvailable && cdState.discPresent;
+  bool get showCdTab =>
+      connected && cdState.driveAvailable && cdState.discPresent;
 
-  void _syncActiveTargetForRemoteState(PlayerState st) {
-    if (localPlayer.state.isPlaying) return;
-    if (st.isPlaying) {
-      activePlayerTarget = PlaybackTarget.remote;
-    } else if (localPlayer.state.currentTrack == null &&
-        localPlayer.state.queue.isEmpty &&
-        st.currentTrack != null) {
-      activePlayerTarget = PlaybackTarget.remote;
+  Map<String, String> get localShaByPath {
+    final map = <String, String>{..._localShaCache};
+    for (final entry in backgroundSync.syncedRemoteTracksByPath.entries) {
+      if (entry.value.sha256.isNotEmpty) {
+        map[entry.key] = entry.value.sha256.toLowerCase();
+      }
     }
+    return map;
+  }
+
+  @visibleForTesting
+  void setLocalShaForTest(String filePath, String sha256) {
+    _localShaCache[filePath] = sha256.toLowerCase();
+  }
+
+  List<LibraryTrack> buildLibraryTracks({
+    LibraryFilter filter = LibraryFilter.off,
+  }) {
+    return LocalLibraryService.mergeLibraryTracks(
+      localTracks: localTracks,
+      remoteTracks: remoteTracks,
+      localShaByPath: localShaByPath,
+      syncedRemoteByPath: backgroundSync.syncedRemoteTracksByPath,
+      connected: connected,
+      filter: filter,
+      currentUsername: settings.username,
+    );
   }
 
   /// Fetches the latest backend playback state and brings the UI in sync immediately
   /// (e.g., on app resume or WebSocket reconnect).
   Future<void> refreshRemotePlayerState() async {
-    if (!settings.isConfigured) return;
+    if (!settings.isConfigured || !settings.autoConnect) return;
     try {
       final st = await api.getPlayerState();
       remotePlayerState = st;
+      final becameConnected = !connected;
       connected = true;
       reconnecting = false;
       lastError = null;
+      if (becameConnected && localPlayer.state.isPlaying) {
+        await localPlayer.pause();
+      }
       _onRemotePlayerStateUpdated(st);
-      _syncActiveTargetForRemoteState(st);
       _updateBackgroundSync();
       notifyListeners();
     } on ApiException catch (e) {
@@ -160,10 +203,30 @@ class DropDeckController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> refreshRemoteLibrary() async {
+    if (!connected) return;
+    final gen = ++_remoteLibraryGen;
+    loadingRemoteLibrary = true;
+    notifyListeners();
+    try {
+      final list = await api.listAllTracks();
+      if (gen == _remoteLibraryGen && connected) {
+        remoteTracks = list;
+      }
+    } catch (_) {
+      // Preserve previously fetched remote tracks on transient fetch errors.
+    } finally {
+      if (gen == _remoteLibraryGen) {
+        loadingRemoteLibrary = false;
+      }
+      notifyListeners();
+    }
+  }
+
   /// Re-establishes WebSocket connectivity and refreshes playback state when the app returns
   /// from background/sleep without discarding already loaded library/playlist/radio UI data.
   Future<void> handleAppResumed({Duration? awayDuration}) async {
-    if (!settings.isConfigured) return;
+    if (!settings.isConfigured || !settings.autoConnect) return;
     if (settings.token.isEmpty) {
       if (!connected) {
         await connectWithSettings(settings);
@@ -174,9 +237,13 @@ class DropDeckController extends ChangeNotifier {
     api.token = settings.token;
     api.username = settings.username;
     ws.ensureConnected(
-      forceReconnect: awayDuration != null && awayDuration > const Duration(seconds: 5),
+      forceReconnect:
+          awayDuration != null && awayDuration > const Duration(seconds: 5),
     );
     await refreshRemotePlayerState();
+    if (connected) {
+      unawaited(refreshRemoteLibrary());
+    }
   }
 
   Future<void> init() async {
@@ -184,15 +251,17 @@ class DropDeckController extends ChangeNotifier {
     final savedStars = await settingsService.loadStars();
     starredSha256s = savedStars.sha256s;
     starredLocalPaths = savedStars.localPaths;
-    playbackTarget = settings.playbackTarget;
-    activePlayerTarget = settings.playbackTarget;
+    _shaCacheEntries = await settingsService.loadLocalShaCache();
+    for (final entry in _shaCacheEntries.entries) {
+      _localShaCache[entry.key] = entry.value.sha256;
+    }
     gapless = settings.gaplessPlayback;
     await localPlayer.setMode(gapless: gapless);
 
     // Start discovering local music right away in the background.
     unawaited(scanLocalLibrary());
 
-    if (!settings.isConfigured) {
+    if (!settings.isConfigured || !settings.autoConnect) {
       notifyListeners();
       return;
     }
@@ -204,14 +273,19 @@ class DropDeckController extends ChangeNotifier {
       lastError = null;
       try {
         remotePlayerState = await api.getPlayerState();
-        _syncActiveTargetForRemoteState(remotePlayerState);
+        if (localPlayer.state.isPlaying) {
+          await localPlayer.pause();
+        }
         ws.connect(settings.baseUrl, settings.token);
         connected = true;
         reconnecting = false;
         if (gapless != remotePlayerState.gapless) {
-          unawaited(api.setMode(gapless: gapless).catchError((_) => remotePlayerState));
+          unawaited(
+            api.setMode(gapless: gapless).catchError((_) => remotePlayerState),
+          );
         }
         _updateBackgroundSync();
+        unawaited(refreshRemoteLibrary());
         unawaited(refreshStarredTracks());
         unawaited(refreshRadioFavorites());
         unawaited(refreshCdState());
@@ -238,12 +312,14 @@ class DropDeckController extends ChangeNotifier {
 
   Future<bool> connectWithSettings(ConnectionSettings next) async {
     final prevBaseUrl = settings.baseUrl;
-    settings = next;
-    await settingsService.save(next);
-    api.baseUrl = next.baseUrl;
+    final effective = next.copyWith(autoConnect: true);
+    settings = effective;
+    await settingsService.save(effective);
+    api.baseUrl = effective.baseUrl;
     lastError = null;
-    if (prevBaseUrl != next.baseUrl) {
+    if (prevBaseUrl != effective.baseUrl) {
       backgroundSync.reset();
+      remoteTracks = const [];
       cdState = const CdState();
       radioFavorites = const [];
       _radioFavoriteUuids = {};
@@ -251,14 +327,20 @@ class DropDeckController extends ChangeNotifier {
     }
 
     try {
-      final token = await api.login(next.username, next.password);
-      settings = next.copyWith(token: token);
+      final token = await api.login(effective.username, effective.password);
+      settings = effective.copyWith(token: token, autoConnect: true);
       await settingsService.save(settings);
-      ws.connect(next.baseUrl, token);
+      if (localPlayer.state.isPlaying) {
+        await localPlayer.pause();
+      }
+      ws.connect(effective.baseUrl, token);
       connected = true;
       reconnecting = false;
       unawaited(refreshRemotePlayerState());
-      unawaited(api.setMode(gapless: gapless).catchError((_) => remotePlayerState));
+      unawaited(refreshRemoteLibrary());
+      unawaited(
+        api.setMode(gapless: gapless).catchError((_) => remotePlayerState),
+      );
       _updateBackgroundSync();
       unawaited(refreshStarredTracks());
       unawaited(refreshRadioFavorites());
@@ -276,6 +358,35 @@ class DropDeckController extends ChangeNotifier {
     }
   }
 
+  Future<void> disconnect({bool stopRemotePlayback = false}) async {
+    _remoteLibraryGen++;
+    if (stopRemotePlayback && connected) {
+      try {
+        await api.stop();
+      } catch (_) {}
+    }
+    try {
+      await api.logout();
+    } catch (_) {}
+
+    ws.disconnect();
+    settings = settings.copyWith(token: '', autoConnect: false);
+    await settingsService.save(settings);
+
+    connected = false;
+    reconnecting = false;
+    lastError = null;
+    remoteTracks = const [];
+    loadingRemoteLibrary = false;
+    remotePlayerState = const PlayerState();
+    cdState = const CdState();
+    radioFavorites = const [];
+    _radioFavoriteUuids = {};
+    _clearRemoteContextQueue();
+    _updateBackgroundSync();
+    notifyListeners();
+  }
+
   Future<void> scanLocalLibrary() async {
     if (scanningLocal) return;
     scanningLocal = true;
@@ -283,15 +394,44 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final res = await localLibrary.scan(customFolders: settings.customMusicFolders);
+      final res =
+          await localLibrary.scan(customFolders: settings.customMusicFolders);
       localPermissionDenied = res.permissionDenied;
       localTracks = res.tracks;
       scannedDirectories = res.scannedDirectories;
       backgroundSync.setTracks(localTracks);
       _updateBackgroundSync();
+      unawaited(_indexLocalTrackHashes());
     } finally {
       scanningLocal = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> _indexLocalTrackHashes() async {
+    if (_indexingHashes) {
+      _pendingHashReindex = true;
+      return;
+    }
+    _indexingHashes = true;
+    try {
+      do {
+        _pendingHashReindex = false;
+        final snapshot = List<LocalTrack>.from(localTracks);
+        final updated = await LocalLibraryService.computeMissingSha256s(
+          snapshot,
+          _shaCacheEntries,
+        );
+        _shaCacheEntries = updated;
+        for (final entry in updated.entries) {
+          _localShaCache[entry.key] = entry.value.sha256;
+        }
+        await settingsService.saveLocalShaCache(updated);
+        notifyListeners();
+      } while (_pendingHashReindex);
+    } catch (_) {
+    } finally {
+      _indexingHashes = false;
     }
   }
 
@@ -306,32 +446,12 @@ class DropDeckController extends ChangeNotifier {
   }
 
   Future<void> removeCustomMusicFolder(String folderPath) async {
-    final nextFolders = settings.customMusicFolders.where((f) => f != folderPath).toList();
+    final nextFolders =
+        settings.customMusicFolders.where((f) => f != folderPath).toList();
     settings = settings.copyWith(customMusicFolders: nextFolders);
     await settingsService.save(settings);
     notifyListeners();
     await scanLocalLibrary();
-  }
-
-  Future<void> setPlaybackTarget(PlaybackTarget target) async {
-    if (playbackTarget == target && activePlayerTarget == target) return;
-    playbackTarget = target;
-    activePlayerTarget = target;
-    settings = settings.copyWith(playbackTarget: target);
-    await settingsService.save(settings);
-
-    if (target == PlaybackTarget.remote) {
-      if (localPlayer.state.isPlaying) {
-        await localPlayer.pause();
-      }
-      if (connected) {
-        unawaited(api.setMode(gapless: gapless).catchError((_) => remotePlayerState));
-      }
-    } else {
-      _clearRemoteContextQueue();
-    }
-    _updateBackgroundSync();
-    notifyListeners();
   }
 
   Future<void> setGapless(bool enabled) async {
@@ -347,73 +467,138 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Plays a local track according to [playbackTarget]:
-  /// - Local: plays immediately on device via [LocalPlayerService] (with optional [contextQueue]).
-  /// - Remote: prioritizes syncing the track to the server and starts remote playback.
-  Future<void> playLocalTrack(LocalTrack track, {List<LocalTrack>? contextQueue}) async {
-    if (playbackTarget == PlaybackTarget.local) {
-      activePlayerTarget = PlaybackTarget.local;
-      if (contextQueue != null && contextQueue.isNotEmpty) {
-        final startIdx = contextQueue.indexWhere((t) => t.filePath == track.filePath);
-        await localPlayer.playQueue(contextQueue, startIndex: startIdx >= 0 ? startIdx : 0);
+  Track? _resolveRemoteTrack(LibraryTrack item) {
+    if (item.remoteTrack != null) return item.remoteTrack;
+    final lt = item.localTrack;
+    if (lt == null) return null;
+    final synced = backgroundSync.remoteTrackForPath(lt.filePath);
+    if (synced != null) return synced;
+    final sha = localShaByPath[lt.filePath]?.toLowerCase();
+    if (sha != null && sha.isNotEmpty) {
+      return remoteTracks.where((r) => r.sha256.toLowerCase() == sha).firstOrNull;
+    }
+    return null;
+  }
+
+  /// Plays a unified [LibraryTrack]:
+  /// - Disconnected: plays locally via [LocalPlayerService].
+  /// - Connected: plays remotely (syncing local-only tracks on demand with 1-track prefetch).
+  Future<void> playLibraryTrack(
+    LibraryTrack track, {
+    List<LibraryTrack>? contextQueue,
+  }) async {
+    if (!connected) {
+      final lt = track.localTrack;
+      if (lt == null) {
+        throw StateError('Not connected to DropDeck server.');
+      }
+      final localQueue = contextQueue
+              ?.where((t) => t.localTrack != null)
+              .map((t) => t.localTrack!)
+              .toList() ??
+          const <LocalTrack>[];
+      if (localQueue.isNotEmpty) {
+        final startIdx =
+            localQueue.indexWhere((t) => t.filePath == lt.filePath);
+        await localPlayer.playQueue(
+          localQueue,
+          startIndex: startIdx >= 0 ? startIdx : 0,
+        );
       } else {
-        await localPlayer.playTrack(track);
+        await localPlayer.playTrack(lt);
       }
       notifyListeners();
       return;
     }
 
-    if (!connected) {
-      throw StateError('Not connected to DropDeck server. Connect in Settings or switch to Local playback.');
-    }
-    if (!BackgroundSyncService.isSyncable(track)) {
-      throw StateError('WAV files are local-only and cannot be synced to the remote server.');
-    }
-
     if (localPlayer.state.isPlaying) {
       await localPlayer.pause();
     }
-    activePlayerTarget = PlaybackTarget.remote;
     _clearRemoteContextQueue();
     notifyListeners();
 
-    final remoteTrack = await backgroundSync.ensureSynced(track);
-    remotePlayerState = await api.replaceQueue([remoteTrack.sha256], startIndex: 0);
+    final resolvedTarget = _resolveRemoteTrack(track) ??
+        await backgroundSync.ensureSynced(track.localTrack!);
 
-    if (contextQueue != null && contextQueue.length > 1) {
-      final syncableQueue = contextQueue.where(BackgroundSyncService.isSyncable).toList();
-      final idx = syncableQueue.indexWhere((t) => t.filePath == track.filePath);
-      if (idx >= 0) {
+    if (contextQueue != null && contextQueue.isNotEmpty) {
+      final syncableQueue = contextQueue
+          .where((item) => item.isRemote || BackgroundSyncService.isSyncable(item.localTrack!))
+          .toList();
+      final targetIdx = syncableQueue.indexWhere((t) => t.id == track.id);
+
+      final resolvedAll = <Track>[];
+      var allRemote = syncableQueue.isNotEmpty;
+      for (final item in syncableQueue) {
+        final rt = item.id == track.id ? resolvedTarget : _resolveRemoteTrack(item);
+        if (rt == null) {
+          allRemote = false;
+          break;
+        }
+        resolvedAll.add(rt);
+      }
+
+      if (allRemote) {
+        remotePlayerState = await api.replaceQueue(
+          resolvedAll.map((t) => t.sha256).toList(),
+          startIndex: targetIdx >= 0 ? targetIdx : 0,
+        );
+        notifyListeners();
+        return;
+      }
+
+      remotePlayerState =
+          await api.replaceQueue([resolvedTarget.sha256], startIndex: 0);
+      if (syncableQueue.length > 1 && targetIdx >= 0) {
         _remoteContextQueue = syncableQueue;
-        _remoteContextIndex = idx;
+        _remoteContextIndex = targetIdx;
         unawaited(_prefetchNextContextTrack());
       }
+      notifyListeners();
+      return;
     }
+
+    remotePlayerState = await api.playTrack(resolvedTarget.sha256);
     notifyListeners();
   }
 
-  Future<void> queueLocalTrack(LocalTrack track, {bool playNext = false}) async {
-    if (playbackTarget == PlaybackTarget.local) {
+  Future<void> queueLibraryTrack(
+    LibraryTrack track, {
+    bool playNext = false,
+  }) async {
+    if (!connected) {
+      final lt = track.localTrack;
+      if (lt == null) {
+        throw StateError('Not connected to DropDeck server.');
+      }
       if (playNext) {
-        await localPlayer.queuePlayNext(track);
+        await localPlayer.queuePlayNext(lt);
       } else {
-        await localPlayer.queueAdd(track);
+        await localPlayer.queueAdd(lt);
       }
       return;
     }
 
-    if (!connected) {
-      throw StateError('Not connected to DropDeck server.');
-    }
-    if (!BackgroundSyncService.isSyncable(track)) {
-      throw StateError('WAV files are local-only and cannot be synced to the remote server.');
-    }
-    final remoteTrack = await backgroundSync.ensureSynced(track);
+    final rt = _resolveRemoteTrack(track) ??
+        await backgroundSync.ensureSynced(track.localTrack!);
     remotePlayerState = await api.queueAction(
       playNext ? 'play_next' : 'add',
-      sha256: remoteTrack.sha256,
+      sha256: rt.sha256,
     );
     notifyListeners();
+  }
+
+  Future<void> playLocalTrack(
+    LocalTrack track, {
+    List<LocalTrack>? contextQueue,
+  }) {
+    return playLibraryTrack(
+      LibraryTrack(localTrack: track),
+      contextQueue: contextQueue?.map((t) => LibraryTrack(localTrack: t)).toList(),
+    );
+  }
+
+  Future<void> queueLocalTrack(LocalTrack track, {bool playNext = false}) {
+    return queueLibraryTrack(LibraryTrack(localTrack: track), playNext: playNext);
   }
 
   Future<void> queueRemoteTrack(Track track, {bool playNext = false}) async {
@@ -427,15 +612,12 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Plays a track from the Remote view (always targets the remote server).
-  /// When [contextQueue] is provided, replaces the remote queue with those tracks
-  /// starting at [track] so Next/Previous jump through the list or album.
+  /// Plays a track on the remote server.
   Future<void> playRemoteTrack(Track track, {List<Track>? contextQueue}) async {
     if (localPlayer.state.isPlaying) {
       await localPlayer.pause();
     }
     _clearRemoteContextQueue();
-    activePlayerTarget = PlaybackTarget.remote;
     if (contextQueue != null && contextQueue.isNotEmpty) {
       final startIdx = contextQueue.indexWhere((t) => t.sha256 == track.sha256);
       remotePlayerState = await api.replaceQueue(
@@ -448,12 +630,15 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> playRemotePlaylist(String playlistId, {bool replaceQueue = true, int startIndex = 0}) async {
+  Future<void> playRemotePlaylist(
+    String playlistId, {
+    bool replaceQueue = true,
+    int startIndex = 0,
+  }) async {
     if (localPlayer.state.isPlaying) {
       await localPlayer.pause();
     }
     _clearRemoteContextQueue();
-    activePlayerTarget = PlaybackTarget.remote;
     remotePlayerState = await api.playPlaylist(
       playlistId,
       replaceQueue: replaceQueue,
@@ -464,7 +649,10 @@ class DropDeckController extends ChangeNotifier {
 
   /// Fetches lyrics for [track] from the backend API (for remote/synced tracks),
   /// a sidecar `.lrc` file (for local tracks), or lrclib.net directly.
-  Future<TrackLyrics> fetchLyricsForTrack(Track track, {bool refresh = false}) async {
+  Future<TrackLyrics> fetchLyricsForTrack(
+    Track track, {
+    bool refresh = false,
+  }) async {
     final cacheKey = track.sha256;
     if (!refresh && _lyricsCache.containsKey(cacheKey)) {
       final cached = _lyricsCache.remove(cacheKey)!;
@@ -490,7 +678,10 @@ class DropDeckController extends ChangeNotifier {
     return result;
   }
 
-  Future<TrackLyrics> _resolveTrackLyrics(Track track, {bool refresh = false}) async {
+  Future<TrackLyrics> _resolveTrackLyrics(
+    Track track, {
+    bool refresh = false,
+  }) async {
     if (!track.isCdTrack && _isRemoteSha(track.sha256) && connected) {
       try {
         return await api.getTrackLyrics(track.sha256, refresh: refresh);
@@ -502,7 +693,7 @@ class DropDeckController extends ChangeNotifier {
     if (!track.isCdTrack) {
       final path = track.sha256;
       if (connected) {
-        final remoteSha = _localShaCache[path] ?? backgroundSync.remoteTrackForPath(path)?.sha256;
+        final remoteSha = localShaByPath[path];
         if (remoteSha != null && remoteSha.isNotEmpty) {
           try {
             return await api.getTrackLyrics(remoteSha, refresh: refresh);
@@ -563,7 +754,8 @@ class DropDeckController extends ChangeNotifier {
 
     try {
       final getUri = Uri.https('lrclib.net', '/api/get', query);
-      final resp = await http.get(getUri, headers: headers).timeout(const Duration(seconds: 8));
+      final resp =
+          await http.get(getUri, headers: headers).timeout(const Duration(seconds: 8));
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
         return _lrcLibMapToLyrics(track.sha256, data);
@@ -573,7 +765,9 @@ class DropDeckController extends ChangeNotifier {
           'track_name': title,
           'artist_name': artist,
         });
-        final sResp = await http.get(searchUri, headers: headers).timeout(const Duration(seconds: 8));
+        final sResp = await http
+            .get(searchUri, headers: headers)
+            .timeout(const Duration(seconds: 8));
         if (sResp.statusCode == 200) {
           final list = jsonDecode(sResp.body) as List<dynamic>;
           for (final item in list) {
@@ -592,7 +786,10 @@ class DropDeckController extends ChangeNotifier {
     }
   }
 
-  static TrackLyrics _lrcLibMapToLyrics(String sha256, Map<String, dynamic> data) {
+  static TrackLyrics _lrcLibMapToLyrics(
+    String sha256,
+    Map<String, dynamic> data,
+  ) {
     final synced = (data['syncedLyrics'] as String? ?? '').trim();
     final plain = (data['plainLyrics'] as String? ?? '').trim();
     final inst = data['instrumental'] as bool? ?? false;
@@ -612,7 +809,7 @@ class DropDeckController extends ChangeNotifier {
     );
   }
 
-  // --- Unified Transport Controls (routed to activePlayerTarget) ---
+  // --- Unified Transport Controls (routed by connection state) ---
 
   Future<void> pause() async {
     if (isLocalActive) {
@@ -647,9 +844,12 @@ class DropDeckController extends ChangeNotifier {
         if (targetIdx != null) {
           _remoteContextGen++;
           _remoteContextIndex = targetIdx;
-          _prefetchedNextPath = null;
-          final remoteTrack = await backgroundSync.ensureSynced(_remoteContextQueue[targetIdx]);
-          remotePlayerState = await api.replaceQueue([remoteTrack.sha256], startIndex: 0);
+          _prefetchedNextId = null;
+          final targetItem = _remoteContextQueue[targetIdx];
+          final remoteTrack = _resolveRemoteTrack(targetItem) ??
+              await backgroundSync.ensureSynced(targetItem.localTrack!);
+          remotePlayerState =
+              await api.replaceQueue([remoteTrack.sha256], startIndex: 0);
           unawaited(_prefetchNextContextTrack());
           notifyListeners();
           return;
@@ -671,9 +871,12 @@ class DropDeckController extends ChangeNotifier {
           _remoteContextIndex > 0) {
         _remoteContextGen++;
         _remoteContextIndex--;
-        _prefetchedNextPath = null;
-        final remoteTrack = await backgroundSync.ensureSynced(_remoteContextQueue[_remoteContextIndex]);
-        remotePlayerState = await api.replaceQueue([remoteTrack.sha256], startIndex: 0);
+        _prefetchedNextId = null;
+        final targetItem = _remoteContextQueue[_remoteContextIndex];
+        final remoteTrack = _resolveRemoteTrack(targetItem) ??
+            await backgroundSync.ensureSynced(targetItem.localTrack!);
+        remotePlayerState =
+            await api.replaceQueue([remoteTrack.sha256], startIndex: 0);
         unawaited(_prefetchNextContextTrack());
         notifyListeners();
         return;
@@ -701,8 +904,7 @@ class DropDeckController extends ChangeNotifier {
     }
   }
 
-  /// Directly adjusts the remote backend playback/mixer volume regardless of
-  /// whether local or remote playback is currently active.
+  /// Directly adjusts the remote backend playback/mixer volume.
   Future<void> setRemoteVolume(double volume) async {
     if (!connected) return;
     remotePlayerState = await api.setVolume(volume.clamp(0.0, 1.0));
@@ -766,12 +968,14 @@ class DropDeckController extends ChangeNotifier {
   String get effectiveRadioCountryCode {
     final override = settings.radioCountryCode.trim().toUpperCase();
     if (override.length == 2) return override;
-    final localeCountry = (PlatformDispatcher.instance.locale.countryCode ?? '').trim().toUpperCase();
+    final localeCountry =
+        (PlatformDispatcher.instance.locale.countryCode ?? '').trim().toUpperCase();
     if (localeCountry.length == 2) return localeCountry;
     return '';
   }
 
-  String get radioSearchScope => settings.radioSearchScope == 'international' ? 'international' : 'country';
+  String get radioSearchScope =>
+      settings.radioSearchScope == 'international' ? 'international' : 'country';
 
   Future<void> setRadioCountryCode(String code) async {
     final normalized = code.trim().toUpperCase();
@@ -814,11 +1018,15 @@ class DropDeckController extends ChangeNotifier {
     return stations;
   }
 
-  Future<List<RadioCountry>> listRadioCountries({bool forceRefresh = false}) async {
+  Future<List<RadioCountry>> listRadioCountries({
+    bool forceRefresh = false,
+  }) async {
     if (!connected) {
       throw StateError('Not connected to DropDeck server.');
     }
-    if (!forceRefresh && _radioCountriesCache != null && _radioCountriesCache!.isNotEmpty) {
+    if (!forceRefresh &&
+        _radioCountriesCache != null &&
+        _radioCountriesCache!.isNotEmpty) {
       return _radioCountriesCache!;
     }
     final list = await api.listRadioCountries();
@@ -853,10 +1061,14 @@ class DropDeckController extends ChangeNotifier {
     final wasFav = _radioFavoriteUuids.contains(uuid);
 
     if (wasFav) {
-      radioFavorites = radioFavorites.where((s) => s.stationUuid != uuid).toList();
+      radioFavorites =
+          radioFavorites.where((s) => s.stationUuid != uuid).toList();
       _radioFavoriteUuids = {..._radioFavoriteUuids}..remove(uuid);
     } else {
-      radioFavorites = [station, ...radioFavorites.where((s) => s.stationUuid != uuid)];
+      radioFavorites = [
+        station,
+        ...radioFavorites.where((s) => s.stationUuid != uuid),
+      ];
       _radioFavoriteUuids = {..._radioFavoriteUuids, uuid};
     }
     notifyListeners();
@@ -879,9 +1091,10 @@ class DropDeckController extends ChangeNotifier {
     if (uuid == null || uuid.isEmpty) return;
 
     if (isRadioStationFavorite(uuid)) {
-      final existing = radioFavorites.where((s) => s.stationUuid == uuid).firstOrNull ??
-          _knownRadioStations[uuid] ??
-          RadioStation(stationUuid: uuid, name: track.title, streamUrl: '');
+      final existing =
+          radioFavorites.where((s) => s.stationUuid == uuid).firstOrNull ??
+              _knownRadioStations[uuid] ??
+              RadioStation(stationUuid: uuid, name: track.title, streamUrl: '');
       await toggleRadioFavorite(existing);
       return;
     }
@@ -891,7 +1104,9 @@ class DropDeckController extends ChangeNotifier {
       await toggleRadioFavorite(known);
       return;
     }
-    throw StateError('Station stream details unavailable to favourite. Favourite it from Radio search.');
+    throw StateError(
+      'Station stream details unavailable to favourite. Favourite it from Radio search.',
+    );
   }
 
   Future<void> playRadioStation(
@@ -911,14 +1126,17 @@ class DropDeckController extends ChangeNotifier {
         _knownRadioStations[qs.stationUuid] = qs;
       }
     }
-    activePlayerTarget = PlaybackTarget.remote;
-    remotePlayerState = await api.playRadioStation(station, queueStations: queueStations);
+    remotePlayerState =
+        await api.playRadioStation(station, queueStations: queueStations);
     notifyListeners();
   }
 
   Future<void> playRadioFavoriteAt(int index) async {
     if (index < 0 || index >= radioFavorites.length) return;
-    await playRadioStation(radioFavorites[index], queueStations: radioFavorites);
+    await playRadioStation(
+      radioFavorites[index],
+      queueStations: radioFavorites,
+    );
   }
 
   // --- Audio CD Controls ---
@@ -954,7 +1172,6 @@ class DropDeckController extends ChangeNotifier {
       await localPlayer.pause();
     }
     _clearRemoteContextQueue();
-    activePlayerTarget = PlaybackTarget.remote;
     remotePlayerState = await api.playCdTrack(trackNumber);
     notifyListeners();
   }
@@ -1002,23 +1219,24 @@ class DropDeckController extends ChangeNotifier {
     _remoteContextGen++;
     _remoteContextQueue = const [];
     _remoteContextIndex = -1;
-    _prefetchedNextPath = null;
+    _prefetchedNextId = null;
   }
 
   void _onRemotePlayerStateUpdated(PlayerState st) {
-    if (activePlayerTarget != PlaybackTarget.remote || _remoteContextQueue.isEmpty) {
+    if (!connected || _remoteContextQueue.isEmpty) {
       return;
     }
-    final currentSha = st.currentTrack?.sha256;
+    final currentSha = st.currentTrack?.sha256.toLowerCase();
     if (currentSha == null || currentSha.isEmpty) return;
 
     final nextIdx = _remoteContextIndex + 1;
     if (nextIdx >= 0 && nextIdx < _remoteContextQueue.length) {
-      final nextTrack = _remoteContextQueue[nextIdx];
-      final syncedNext = backgroundSync.remoteTrackForPath(nextTrack.filePath);
-      if (syncedNext != null && syncedNext.sha256 == currentSha) {
+      final nextItem = _remoteContextQueue[nextIdx];
+      final resolvedNext = _resolveRemoteTrack(nextItem);
+      if (resolvedNext != null &&
+          resolvedNext.sha256.toLowerCase() == currentSha) {
         _remoteContextIndex = nextIdx;
-        _prefetchedNextPath = null;
+        _prefetchedNextId = null;
         unawaited(_prefetchNextContextTrack());
       }
     }
@@ -1030,21 +1248,28 @@ class DropDeckController extends ChangeNotifier {
     if (!connected || nextIdx < 0 || nextIdx >= _remoteContextQueue.length) {
       return;
     }
-    final nextTrack = _remoteContextQueue[nextIdx];
-    if (_prefetchedNextPath == nextTrack.filePath) return;
-    _prefetchedNextPath = nextTrack.filePath;
+    final nextItem = _remoteContextQueue[nextIdx];
+    if (_prefetchedNextId == nextItem.id) return;
+    _prefetchedNextId = nextItem.id;
 
-    final remoteTrack = await backgroundSync.prefetchTrack(nextTrack);
+    final remoteTrack = _resolveRemoteTrack(nextItem) ??
+        (nextItem.localTrack != null
+            ? await backgroundSync.prefetchTrack(nextItem.localTrack!)
+            : null);
     if (remoteTrack == null) return;
-    // Ensure context hasn't changed while uploading
-    if (gen != _remoteContextGen || _remoteContextIndex + 1 != nextIdx || !connected) return;
+    if (gen != _remoteContextGen ||
+        _remoteContextIndex + 1 != nextIdx ||
+        !connected) {
+      return;
+    }
     final nextQueueIdx = remotePlayerState.queueIndex + 1;
     final alreadyQueuedNext = nextQueueIdx >= 0 &&
         nextQueueIdx < remotePlayerState.queue.length &&
         remotePlayerState.queue[nextQueueIdx].sha256 == remoteTrack.sha256;
     if (!alreadyQueuedNext) {
       try {
-        remotePlayerState = await api.queueAction('add', sha256: remoteTrack.sha256);
+        remotePlayerState =
+            await api.queueAction('add', sha256: remoteTrack.sha256);
         notifyListeners();
       } catch (_) {}
     }
@@ -1055,9 +1280,9 @@ class DropDeckController extends ChangeNotifier {
   bool isTrackStarred(Track track) {
     if (!_isRemoteSha(track.sha256)) {
       if (starredLocalPaths.contains(track.sha256)) return true;
-      final cachedSha = _localShaCache[track.sha256] ??
-          backgroundSync.remoteTrackForPath(track.sha256)?.sha256;
-      return cachedSha != null && starredSha256s.contains(cachedSha.toLowerCase());
+      final cachedSha = localShaByPath[track.sha256];
+      return cachedSha != null &&
+          starredSha256s.contains(cachedSha.toLowerCase());
     }
     return starredSha256s.contains(track.sha256.toLowerCase());
   }
@@ -1074,7 +1299,7 @@ class DropDeckController extends ChangeNotifier {
       } else {
         starredLocalPaths = starredLocalPaths.where((p) => p != path).toSet();
       }
-      sha = _localShaCache[path] ?? backgroundSync.remoteTrackForPath(path)?.sha256;
+      sha = localShaByPath[path];
       if (sha == null && connected) {
         try {
           sha = await api.computeFileSha256(File(path));
@@ -1085,13 +1310,13 @@ class DropDeckController extends ChangeNotifier {
       sha = track.sha256.toLowerCase();
       // Also update any matching local path if synced or hashed
       for (final lt in localTracks) {
-        final localSha = _localShaCache[lt.filePath] ??
-            backgroundSync.remoteTrackForPath(lt.filePath)?.sha256.toLowerCase();
+        final localSha = localShaByPath[lt.filePath]?.toLowerCase();
         if (localSha != null && localSha == sha) {
           if (nextStarred) {
             starredLocalPaths = {...starredLocalPaths, lt.filePath};
           } else {
-            starredLocalPaths = starredLocalPaths.where((p) => p != lt.filePath).toSet();
+            starredLocalPaths =
+                starredLocalPaths.where((p) => p != lt.filePath).toSet();
           }
         }
       }
@@ -1132,16 +1357,17 @@ class DropDeckController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Dynamic list of starred tracks for the active playback mode.
+  /// Dynamic list of starred tracks for the active mode.
   List<Track> get starredPlaylistTracks {
-    if (playbackTarget == PlaybackTarget.local) {
+    if (!connected) {
       final result = <Track>[];
       final seenPaths = <String>{};
       for (final lt in localTracks) {
-        final cachedSha = _localShaCache[lt.filePath] ??
-            backgroundSync.remoteTrackForPath(lt.filePath)?.sha256;
+        if (!isSupportedAudioExt(lt.ext)) continue;
+        final cachedSha = localShaByPath[lt.filePath];
         final isStarred = starredLocalPaths.contains(lt.filePath) ||
-            (cachedSha != null && starredSha256s.contains(cachedSha.toLowerCase()));
+            (cachedSha != null &&
+                starredSha256s.contains(cachedSha.toLowerCase()));
         if (isStarred && seenPaths.add(lt.filePath)) {
           result.add(lt.toTrack());
         }
@@ -1149,7 +1375,7 @@ class DropDeckController extends ChangeNotifier {
       return result;
     }
     return remoteStarredTracks
-        .where((t) => t.ext.toLowerCase() != '.wav')
+        .where((t) => isSupportedAudioExt(t.ext))
         .toList();
   }
 
@@ -1158,27 +1384,26 @@ class DropDeckController extends ChangeNotifier {
     if (tracks.isEmpty) return;
     final idx = startIndex.clamp(0, tracks.length - 1);
 
-    if (playbackTarget == PlaybackTarget.local) {
+    if (!connected) {
       final localQueue = <LocalTrack>[];
       for (final t in tracks) {
-        final match = localTracks.where((lt) => lt.filePath == t.sha256).firstOrNull;
+        final match =
+            localTracks.where((lt) => lt.filePath == t.sha256).firstOrNull;
         if (match != null) localQueue.add(match);
       }
       if (localQueue.isEmpty) return;
-      activePlayerTarget = PlaybackTarget.local;
-      await localPlayer.playQueue(localQueue, startIndex: idx.clamp(0, localQueue.length - 1));
+      await localPlayer.playQueue(
+        localQueue,
+        startIndex: idx.clamp(0, localQueue.length - 1),
+      );
       notifyListeners();
       return;
     }
 
-    if (!connected) {
-      throw StateError('Not connected to DropDeck server.');
-    }
     if (localPlayer.state.isPlaying) {
       await localPlayer.pause();
     }
     _clearRemoteContextQueue();
-    activePlayerTarget = PlaybackTarget.remote;
     remotePlayerState = await api.replaceQueue(
       tracks.map((t) => t.sha256).toList(),
       startIndex: idx,
@@ -1187,8 +1412,7 @@ class DropDeckController extends ChangeNotifier {
   }
 
   void _updateBackgroundSync() {
-    final shouldSync = playbackTarget == PlaybackTarget.remote && connected;
-    backgroundSync.setEnabled(shouldSync, tracks: localTracks);
+    backgroundSync.setEnabled(connected, tracks: localTracks);
   }
 
   @override
