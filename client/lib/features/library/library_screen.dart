@@ -503,7 +503,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                         ),
                       ),
                       const SizedBox(width: 4),
-                      if (c.connected)
+                      if (kIsWeb && c.connected)
                         IconButton(
                           tooltip: 'Upload tracks',
                           icon: _uploading

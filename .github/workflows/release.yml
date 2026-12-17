@@ -374,5 +374,9 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: |
+            dist/dropdeck-linux-arm64
+            dist/dropdeck-linux-amd64
+            dist/dropdeck.apk
+            dist/SHA256SUMS.txt
           generate_release_notes: true
