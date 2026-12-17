@@ -9,6 +9,19 @@ import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/local_tag_reader.dart';
 
+String _resolveCoverUrl(ApiClient api, String sha) {
+  if (sha.startsWith('cd:')) {
+    final rest = sha.substring(3);
+    final sep = rest.indexOf(':');
+    if (sep > 0) {
+      return api.cdCoverUrl(rest.substring(0, sep));
+    }
+  } else if (sha.startsWith('radio:')) {
+    return api.radioFaviconUrl(sha.substring(6));
+  }
+  return api.coverUrl(sha);
+}
+
 class _CoverCache {
   static const int _maxEntries = 120;
   static final LinkedHashMap<String, Uint8List?> _cache = LinkedHashMap();
@@ -47,13 +60,13 @@ class CoverArtWidget extends StatefulWidget {
   const CoverArtWidget.local({
     super.key,
     required String filePath,
+    this.api,
+    this.remoteSha256,
     this.size = 44,
     this.borderRadius = 8,
     this.fallbackIcon = Icons.music_note,
     this.expand = false,
   })  : localFilePath = filePath,
-        api = null,
-        remoteSha256 = null,
         networkUrl = null;
 
   const CoverArtWidget.remote({
@@ -137,8 +150,10 @@ class _CoverArtWidgetState extends State<CoverArtWidget> {
           height: imgDim,
           fit: BoxFit.cover,
           gaplessPlayback: true,
-          errorBuilder: (_, __, ___) => _placeholder(context),
+          errorBuilder: (_, __, ___) => _buildRemoteFallbackOrPlaceholder(context, imgDim),
         );
+      } else if (_loadedLocal) {
+        child = _buildRemoteFallbackOrPlaceholder(context, imgDim);
       } else {
         child = _placeholder(context);
       }
@@ -153,30 +168,8 @@ class _CoverArtWidgetState extends State<CoverArtWidget> {
         fit: BoxFit.cover,
         errorBuilder: (_, __, ___) => _placeholder(context),
       );
-    } else if (widget.api != null &&
-        widget.remoteSha256 != null &&
-        widget.remoteSha256!.isNotEmpty) {
-      final sha = widget.remoteSha256!;
-      var resolvedUrl = widget.api!.coverUrl(sha);
-      if (sha.startsWith('cd:')) {
-        final rest = sha.substring(3);
-        final sep = rest.indexOf(':');
-        if (sep > 0) {
-          resolvedUrl = widget.api!.cdCoverUrl(rest.substring(0, sep));
-        }
-      } else if (sha.startsWith('radio:')) {
-        resolvedUrl = widget.api!.radioFaviconUrl(sha.substring(6));
-      }
-      child = Image.network(
-        resolvedUrl,
-        headers: widget.api!.authHeaders,
-        width: imgDim,
-        height: imgDim,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _placeholder(context),
-      );
     } else {
-      child = _placeholder(context);
+      child = _buildRemoteFallbackOrPlaceholder(context, imgDim);
     }
 
     return ClipRRect(
@@ -189,6 +182,23 @@ class _CoverArtWidgetState extends State<CoverArtWidget> {
               child: child,
             ),
     );
+  }
+
+  Widget _buildRemoteFallbackOrPlaceholder(BuildContext context, double imgDim) {
+    if (widget.api != null &&
+        widget.remoteSha256 != null &&
+        widget.remoteSha256!.isNotEmpty) {
+      final resolvedUrl = _resolveCoverUrl(widget.api!, widget.remoteSha256!);
+      return Image.network(
+        resolvedUrl,
+        headers: widget.api!.authHeaders,
+        width: imgDim,
+        height: imgDim,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _placeholder(context),
+      );
+    }
+    return _placeholder(context);
   }
 
   Widget _placeholder(BuildContext context) {
@@ -236,9 +246,9 @@ class AmbientCoverBackdrop extends StatefulWidget {
   const AmbientCoverBackdrop.local({
     super.key,
     required String filePath,
-  })  : localFilePath = filePath,
-        api = null,
-        remoteSha256 = null;
+    this.api,
+    this.remoteSha256,
+  }) : localFilePath = filePath;
 
   const AmbientCoverBackdrop.remote({
     super.key,
@@ -302,7 +312,8 @@ class _AmbientCoverBackdropState extends State<AmbientCoverBackdrop> {
     Widget? artLayer;
     String artKey = 'empty';
 
-    if (widget.localFilePath != null &&
+    final hasLocalFile = widget.localFilePath != null;
+    if (hasLocalFile &&
         _loadedLocal &&
         _localBytes != null &&
         _localBytes!.isNotEmpty) {
@@ -315,20 +326,12 @@ class _AmbientCoverBackdropState extends State<AmbientCoverBackdrop> {
         gaplessPlayback: true,
         errorBuilder: (_, __, ___) => const SizedBox.shrink(),
       );
-    } else if (widget.api != null &&
+    } else if ((!hasLocalFile || _loadedLocal) &&
+        widget.api != null &&
         widget.remoteSha256 != null &&
         widget.remoteSha256!.isNotEmpty) {
       final sha = widget.remoteSha256!;
-      var resolvedUrl = widget.api!.coverUrl(sha);
-      if (sha.startsWith('cd:')) {
-        final rest = sha.substring(3);
-        final sep = rest.indexOf(':');
-        if (sep > 0) {
-          resolvedUrl = widget.api!.cdCoverUrl(rest.substring(0, sep));
-        }
-      } else if (sha.startsWith('radio:')) {
-        resolvedUrl = widget.api!.radioFaviconUrl(sha.substring(6));
-      }
+      final resolvedUrl = _resolveCoverUrl(widget.api!, sha);
       artKey = 'remote:$sha';
       artLayer = Image.network(
         resolvedUrl,

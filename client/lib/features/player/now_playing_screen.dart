@@ -205,10 +205,17 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ? 'Local'
             : (track?.isCdTrack == true ? 'CD' : (isRadio ? 'Radio' : 'Remote'));
 
+        final localRemoteSha = (track != null && widget.controller.isLocalActive && widget.controller.connected)
+            ? widget.controller.localShaByPath[track.sha256]
+            : null;
         final backdrop = track == null
             ? const AmbientCoverBackdrop.empty()
             : (widget.controller.isLocalActive
-                ? AmbientCoverBackdrop.local(filePath: track.sha256)
+                ? AmbientCoverBackdrop.local(
+                    filePath: track.sha256,
+                    api: widget.controller.connected ? widget.controller.api : null,
+                    remoteSha256: localRemoteSha,
+                  )
                 : AmbientCoverBackdrop.remote(
                     api: widget.controller.api,
                     sha256: track.sha256,
@@ -347,6 +354,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                                   child: widget.controller.isLocalActive
                                                       ? CoverArtWidget.local(
                                                           filePath: track.sha256,
+                                                          api: widget.controller.connected
+                                                              ? widget.controller.api
+                                                              : null,
+                                                          remoteSha256: localRemoteSha,
                                                           size: artSize,
                                                           borderRadius: 24,
                                                           fallbackIcon: Icons.album,
