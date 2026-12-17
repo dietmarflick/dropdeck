@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.10.1
+
+### Fixes & Improvements
+- **Web-Only Upload Icon**:
+  - Restricted the Library screen upload button in `client/lib/features/library/library_screen.dart` to `kIsWeb && c.connected` so it is hidden in native mobile/desktop apps.
+- **Release Artifact Filtering**:
+  - Updated `.github/workflows/release.yml` to explicitly publish only `dropdeck-linux-arm64`, `dropdeck-linux-amd64`, `dropdeck.apk`, and `SHA256SUMS.txt` on GitHub Releases, excluding intermediate `dropdeck-web-dist` `.html`/`.js`/`.json` files.
+
+---
+
 ## v0.10.0
 
 ### Highlights
