@@ -26,18 +26,18 @@ class _FakeDownloadClient implements DownloadBackendClient {
   }
 
   @override
-  Future<bool> fileExists(File file) => file.exists();
+  Future<bool> fileExists(String filePath) => File(filePath).exists();
 
   @override
-  Future<String> computeFileSha256(File file) async {
-    final bytes = await file.readAsBytes();
+  Future<String> computeFileSha256(String filePath) async {
+    final bytes = await File(filePath).readAsBytes();
     return sha256.convert(bytes).toString().toLowerCase();
   }
 
   @override
   Future<String> downloadTrack(
     String sha256Hex,
-    File destinationFile, {
+    String destinationPath, {
     void Function(double progress)? onProgress,
     bool Function()? isCancelled,
   }) async {
@@ -54,6 +54,7 @@ class _FakeDownloadClient implements DownloadBackendClient {
     }
 
     onProgress?.call(0.5);
+    final destinationFile = File(destinationPath);
     await destinationFile.parent.create(recursive: true);
     final payload = payloadsBySha[sha256Hex.toLowerCase()] ??
         utf8.encode('audio-data-$sha256Hex');

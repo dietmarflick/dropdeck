@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -11,7 +10,6 @@ import 'api_client.dart';
 import 'background_sync_service.dart';
 import 'controller_stub.dart' if (dart.library.io) 'controller_io.dart';
 import 'download_service.dart';
-import 'io_types_stub.dart' if (dart.library.io) 'io_types_io.dart';
 import 'local_library_service.dart';
 import 'local_player_service.dart';
 import 'local_tag_reader.dart';
@@ -1394,7 +1392,7 @@ class DropDeckController extends ChangeNotifier {
       sha = localShaByPath[path];
       if (sha == null && connected) {
         try {
-          sha = await api.computeFileSha256(File(path));
+          sha = await api.computeFileSha256(path);
           _localShaCache[path] = sha.toLowerCase();
         } catch (_) {}
       }
@@ -1579,24 +1577,23 @@ class DropDeckController extends ChangeNotifier {
 
     try {
       await downloadService.verifyDirectoryWritable(targetDir);
-    } on FileSystemException catch (e) {
-      if (isAndroidPlatform && settings.downloadFolder.trim().isNotEmpty) {
+    } catch (e) {
+      if (isFileSystemError(e)) {
+        if (isAndroidPlatform && settings.downloadFolder.trim().isNotEmpty) {
+          return (
+            queued: 0,
+            alreadyLocal: 0,
+            error:
+                'Selected download folder is not writable on Android. Reset to the default DropDeck folder in Settings.',
+          );
+        }
+        final detail = describeFileSystemError(e, isAndroid: isAndroidPlatform);
         return (
           queued: 0,
           alreadyLocal: 0,
-          error:
-              'Selected download folder is not writable on Android. Reset to the default DropDeck folder in Settings.',
+          error: 'Download folder is not writable: $detail',
         );
       }
-      final detail = (e.osError?.message.isNotEmpty ?? false)
-          ? e.osError!.message
-          : e.message;
-      return (
-        queued: 0,
-        alreadyLocal: 0,
-        error: 'Download folder is not writable: $detail',
-      );
-    } catch (e) {
       return (
         queued: 0,
         alreadyLocal: 0,
@@ -1744,7 +1741,7 @@ class DropDeckController extends ChangeNotifier {
   Future<({int deleted, List<String> failedPaths, String? failureReason})>
       deleteLocalTracks(
     List<LocalTrack> tracks, {
-    Future<void> Function(File file)? deleteFile,
+    Future<void> Function(String filePath)? deleteFile,
     Future<bool> Function()? ensureLegacyWritePermission,
     bool? isAndroidOverride,
   }) async {
@@ -1769,20 +1766,24 @@ class DropDeckController extends ChangeNotifier {
     var checkedLegacyPermission = false;
     String? failureReason;
 
-    Future<void> performDelete(File file) async {
+    Future<void> performDelete(String filePath) async {
       if (deleteFile != null) {
-        await deleteFile(file);
+        await deleteFile(filePath);
       } else {
-        await deleteFileIfExists(file);
+        await deleteFileIfExists(filePath);
       }
     }
 
     for (final lt in uniqueTracks) {
-      final file = File(lt.filePath);
       try {
-        await performDelete(file);
+        await performDelete(lt.filePath);
         deletedPaths.add(lt.filePath);
-      } on FileSystemException catch (e) {
+      } catch (e) {
+        if (!isFileSystemError(e)) {
+          failedPaths.add(lt.filePath);
+          failureReason ??= e.toString();
+          continue;
+        }
         var retriedSuccess = false;
         if (!checkedLegacyPermission &&
             (isAndroid || ensureLegacyWritePermission != null)) {
@@ -1791,13 +1792,13 @@ class DropDeckController extends ChangeNotifier {
               localLibrary.ensureLegacyWritePermission)();
           if (granted) {
             try {
-              await performDelete(file);
+              await performDelete(lt.filePath);
               deletedPaths.add(lt.filePath);
               retriedSuccess = true;
-            } on FileSystemException catch (retryErr) {
-              failureReason ??= _describeDeleteError(retryErr, isAndroid: isAndroid);
             } catch (retryErr) {
-              failureReason ??= retryErr.toString();
+              failureReason ??= isFileSystemError(retryErr)
+                  ? _describeDeleteError(retryErr, isAndroid: isAndroid)
+                  : retryErr.toString();
             }
           }
         }
@@ -1805,9 +1806,6 @@ class DropDeckController extends ChangeNotifier {
           failedPaths.add(lt.filePath);
           failureReason ??= _describeDeleteError(e, isAndroid: isAndroid);
         }
-      } catch (e) {
-        failedPaths.add(lt.filePath);
-        failureReason ??= e.toString();
       }
     }
 
@@ -1835,7 +1833,7 @@ class DropDeckController extends ChangeNotifier {
   }
 
   static String _describeDeleteError(
-    FileSystemException e, {
+    Object e, {
     required bool isAndroid,
   }) =>
       describeFileSystemError(e, isAndroid: isAndroid);
@@ -1849,7 +1847,7 @@ class DropDeckController extends ChangeNotifier {
       })> deleteLibraryTracks(
     List<LibraryTrack> tracks,
     DeleteScope scope, {
-    Future<void> Function(File file)? deleteFile,
+    Future<void> Function(String filePath)? deleteFile,
     Future<bool> Function()? ensureLegacyWritePermission,
     bool? isAndroidOverride,
   }) async {

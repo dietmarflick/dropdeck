@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:dropdeck_client/core/api_client.dart';
 import 'package:dropdeck_client/core/background_sync_service.dart';
 import 'package:dropdeck_client/core/models.dart';
@@ -14,7 +12,7 @@ class _FakeSyncClient implements SyncBackendClient {
   _FakeSyncClient({this.existingShas = const {}});
 
   @override
-  Future<String> computeFileSha256(File file) async => 'sha_${p.basename(file.path)}';
+  Future<String> computeFileSha256(String filePath) async => 'sha_${p.basename(filePath)}';
 
   @override
   Future<CheckTrackResult> checkTrack(String sha256Hex, String filename) async {
@@ -41,8 +39,8 @@ class _FakeSyncClient implements SyncBackendClient {
   }
 
   @override
-  Future<Track> uploadFile(File file, {void Function(double progress)? onProgress}) async {
-    final name = p.basename(file.path);
+  Future<Track> uploadFile(String filePath, {void Function(double progress)? onProgress}) async {
+    final name = p.basename(filePath);
     uploadedFiles.add(name);
     onProgress?.call(0.5);
     onProgress?.call(1.0);

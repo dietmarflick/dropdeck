@@ -4,14 +4,13 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 
 import 'api_client.dart';
-import 'io_types_stub.dart' if (dart.library.io) 'io_types_io.dart';
 import 'models.dart';
 
 /// Minimal API contract used by [BackgroundSyncService] for testability.
 abstract class SyncBackendClient {
-  Future<String> computeFileSha256(File file);
+  Future<String> computeFileSha256(String filePath);
   Future<CheckTrackResult> checkTrack(String sha256Hex, String filename);
-  Future<Track> uploadFile(File file, {void Function(double progress)? onProgress});
+  Future<Track> uploadFile(String filePath, {void Function(double progress)? onProgress});
 }
 
 class ApiSyncBackendClient implements SyncBackendClient {
@@ -19,15 +18,16 @@ class ApiSyncBackendClient implements SyncBackendClient {
   ApiSyncBackendClient(this.api);
 
   @override
-  Future<String> computeFileSha256(File file) => api.computeFileSha256(file);
+  Future<String> computeFileSha256(String filePath) =>
+      api.computeFileSha256(filePath);
 
   @override
   Future<CheckTrackResult> checkTrack(String sha256Hex, String filename) =>
       api.checkTrack(sha256Hex, filename);
 
   @override
-  Future<Track> uploadFile(File file, {void Function(double progress)? onProgress}) =>
-      api.uploadFile(file, onProgress: onProgress);
+  Future<Track> uploadFile(String filePath, {void Function(double progress)? onProgress}) =>
+      api.uploadFile(filePath, onProgress: onProgress);
 }
 
 /// Transparently hashes, deduplicates, and uploads missing local music files
@@ -232,10 +232,9 @@ class BackgroundSyncService extends ChangeNotifier {
 
   Future<void> _syncOne(LocalSyncItem item) async {
     final path = item.localTrack.filePath;
-    final file = File(path);
     try {
       _updateItem(path, item.copyWith(status: SyncStatus.hashing, progress: 0.05));
-      final sha = await _client.computeFileSha256(file);
+      final sha = await _client.computeFileSha256(path);
 
       _updateItem(
         path,
@@ -252,7 +251,7 @@ class BackgroundSyncService extends ChangeNotifier {
           (_items[path] ?? item).copyWith(status: SyncStatus.uploading, sha256: sha, progress: 0.2),
         );
         remote = await _client.uploadFile(
-          file,
+          path,
           onProgress: (p) {
             final curr = _items[path];
             if (curr != null) {

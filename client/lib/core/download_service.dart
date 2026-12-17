@@ -7,21 +7,20 @@ import 'package:path/path.dart' as p;
 import 'api_client.dart';
 import 'download_service_stub.dart'
     if (dart.library.io) 'download_service_io.dart';
-import 'io_types_stub.dart' if (dart.library.io) 'io_types_io.dart';
 import 'models.dart';
 
 /// Minimal API contract used by [DownloadService] for testability.
 abstract class DownloadBackendClient {
   Future<String> downloadTrack(
     String sha256,
-    File destinationFile, {
+    String destinationPath, {
     void Function(double progress)? onProgress,
     bool Function()? isCancelled,
   });
 
-  Future<String> computeFileSha256(File file);
+  Future<String> computeFileSha256(String filePath);
 
-  Future<bool> fileExists(File file);
+  Future<bool> fileExists(String filePath);
 
   Future<void> verifyDirectoryWritable(String targetDir);
 }
@@ -33,22 +32,23 @@ class ApiDownloadBackendClient implements DownloadBackendClient {
   @override
   Future<String> downloadTrack(
     String sha256,
-    File destinationFile, {
+    String destinationPath, {
     void Function(double progress)? onProgress,
     bool Function()? isCancelled,
   }) =>
       api.downloadTrack(
         sha256,
-        destinationFile,
+        destinationPath,
         onProgress: onProgress,
         isCancelled: isCancelled,
       );
 
   @override
-  Future<String> computeFileSha256(File file) => api.computeFileSha256(file);
+  Future<String> computeFileSha256(String filePath) =>
+      api.computeFileSha256(filePath);
 
   @override
-  Future<bool> fileExists(File file) => fileExistsImpl(file);
+  Future<bool> fileExists(String filePath) => fileExistsImpl(filePath);
 
   @override
   Future<void> verifyDirectoryWritable(String targetDir) =>
@@ -282,7 +282,7 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
-  Future<({File file, bool alreadyMatchesSha})> _resolveTargetFile(
+  Future<({String filePath, bool alreadyMatchesSha})> _resolveTargetFile(
     String targetDir,
     Track track,
     String expectedSha,
@@ -297,15 +297,14 @@ class DownloadService extends ChangeNotifier {
       final candidatePath = attempt == 1
           ? basePath
           : p.normalize(p.join(dir, '$stem ($attempt)$ext'));
-      final candidate = File(candidatePath);
-      if (!await _client.fileExists(candidate)) {
-        return (file: candidate, alreadyMatchesSha: false);
+      if (!await _client.fileExists(candidatePath)) {
+        return (filePath: candidatePath, alreadyMatchesSha: false);
       }
       try {
         final existingSha =
-            (await _client.computeFileSha256(candidate)).trim().toLowerCase();
+            (await _client.computeFileSha256(candidatePath)).trim().toLowerCase();
         if (existingSha == expectedSha) {
-          return (file: candidate, alreadyMatchesSha: true);
+          return (filePath: candidatePath, alreadyMatchesSha: true);
         }
       } catch (_) {}
       attempt++;
@@ -330,7 +329,7 @@ class DownloadService extends ChangeNotifier {
       } else {
         verifiedSha = await _client.downloadTrack(
           sha,
-          target.file,
+          target.filePath,
           isCancelled: () => _cancelledShas.contains(sha),
           onProgress: (progress) {
             final curr = _items[sha];
@@ -343,13 +342,13 @@ class DownloadService extends ChangeNotifier {
       }
 
       if (onCompleted != null) {
-        await onCompleted(item.track, target.file.path, verifiedSha);
+        await onCompleted(item.track, target.filePath, verifiedSha);
       }
 
       _items[sha] = (_items[sha] ?? item).copyWith(
         status: DownloadStatus.completed,
         progress: 1.0,
-        savedPath: target.file.path,
+        savedPath: target.filePath,
         error: null,
       );
       notifyListeners();
