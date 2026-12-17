@@ -18,19 +18,20 @@ class _DigestSink implements Sink<Digest> {
   void close() {}
 }
 
-Future<String> computeFileSha256Impl(File file) async {
-  final digest = await sha256.bind(file.openRead()).first;
+Future<String> computeFileSha256Impl(String filePath) async {
+  final digest = await sha256.bind(File(filePath).openRead()).first;
   return digest.toString();
 }
 
 Future<Map<String, dynamic>> uploadFileImpl(
-  File file, {
+  String filePath, {
   required Uri uri,
   required Map<String, String> authHeaders,
   required String filename,
   required Map<String, dynamic> Function(int statusCode, String body) decodeBody,
   void Function(double progress)? onProgress,
 }) async {
+  final file = File(filePath);
   final totalBytes = await file.length();
   final req = http.StreamedRequest('POST', uri);
   req.headers.addAll(authHeaders);
@@ -57,7 +58,7 @@ Future<Map<String, dynamic>> uploadFileImpl(
 
 Future<String> downloadTrackImpl(
   String sha256Hex,
-  File destinationFile, {
+  String destinationPath, {
   required Uri uri,
   required Map<String, String> authHeaders,
   void Function(double progress)? onProgress,
@@ -65,7 +66,8 @@ Future<String> downloadTrackImpl(
 }) async {
   final expectedSha = sha256Hex.trim().toLowerCase();
   final client = http.Client();
-  final partFile = File('${destinationFile.path}.part');
+  final destinationFile = File(destinationPath);
+  final partFile = File('$destinationPath.part');
   IOSink? sink;
   var sinkClosed = false;
 

@@ -15,16 +15,20 @@ Future<String?> readTextFileIfExists(String path) async {
   return (size: stat.size, modifiedMs: stat.modified.millisecondsSinceEpoch);
 }
 
-Future<void> deleteFileIfExists(File file) async {
+Future<void> deleteFileIfExists(String filePath) async {
+  final file = File(filePath);
   if (await file.exists()) {
     await file.delete();
   }
 }
 
+bool isFileSystemError(Object e) => e is FileSystemException;
+
 String describeFileSystemError(
-  FileSystemException e, {
+  Object e, {
   required bool isAndroid,
 }) {
+  if (e is! FileSystemException) return e.toString();
   final osMsg = e.osError?.message ?? '';
   final isAccessDenied = e is PathAccessException ||
       e.osError?.errorCode == 13 ||

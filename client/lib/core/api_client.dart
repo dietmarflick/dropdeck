@@ -6,7 +6,6 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'api_client_stub.dart' if (dart.library.io) 'api_client_io.dart';
-import 'io_types_stub.dart' if (dart.library.io) 'io_types_io.dart';
 import 'models.dart';
 
 class ApiException implements Exception {
@@ -126,14 +125,18 @@ class ApiClient {
     return Track.fromJson(data['track'] as Map<String, dynamic>);
   }
 
-  Future<String> computeFileSha256(File file) => computeFileSha256Impl(file);
+  Future<String> computeFileSha256(String filePath) =>
+      computeFileSha256Impl(filePath);
 
-  Future<Track> uploadFile(File file, {void Function(double progress)? onProgress}) async {
+  Future<Track> uploadFile(
+    String filePath, {
+    void Function(double progress)? onProgress,
+  }) async {
     final data = await uploadFileImpl(
-      file,
+      filePath,
       uri: _uri('/api/tracks/upload'),
       authHeaders: authHeaders,
-      filename: p.basename(file.path),
+      filename: p.basename(filePath),
       decodeBody: _decodeRaw,
       onProgress: onProgress,
     );
@@ -141,17 +144,17 @@ class ApiClient {
   }
 
   /// Streams a stored track 1:1 from `/api/tracks/{sha256}/download` into a temporary
-  /// `.part` file, verifies SHA-256 incrementally, and atomically renames to [destinationFile].
+  /// `.part` file, verifies SHA-256 incrementally, and atomically renames to [destinationPath].
   Future<String> downloadTrack(
     String sha256Hex,
-    File destinationFile, {
+    String destinationPath, {
     void Function(double progress)? onProgress,
     bool Function()? isCancelled,
   }) {
     final expectedSha = sha256Hex.trim().toLowerCase();
     return downloadTrackImpl(
       expectedSha,
-      destinationFile,
+      destinationPath,
       uri: _uri('/api/tracks/$expectedSha/download'),
       authHeaders: authHeaders,
       onProgress: onProgress,

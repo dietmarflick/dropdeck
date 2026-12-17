@@ -1,13 +1,9 @@
-import 'dart:typed_data';
-
-import 'io_types_stub.dart';
-
-Future<String> computeFileSha256Impl(File file) async {
+Future<String> computeFileSha256Impl(String filePath) async {
   throw UnsupportedError('computeFileSha256 is not supported on Web');
 }
 
 Future<Map<String, dynamic>> uploadFileImpl(
-  File file, {
+  String filePath, {
   required Uri uri,
   required Map<String, String> authHeaders,
   required String filename,
@@ -19,7 +15,7 @@ Future<Map<String, dynamic>> uploadFileImpl(
 
 Future<String> downloadTrackImpl(
   String sha256Hex,
-  File destinationFile, {
+  String destinationPath, {
   required Uri uri,
   required Map<String, String> authHeaders,
   void Function(double progress)? onProgress,

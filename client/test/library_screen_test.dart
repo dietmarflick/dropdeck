@@ -24,8 +24,8 @@ class _FakeLibraryApiClient extends ApiClient {
       : super(baseUrl: 'http://localhost:8877', token: 'tok', username: 'alice');
 
   @override
-  Future<String> computeFileSha256(File file) async {
-    throw FileSystemException('No real file in widget test', file.path);
+  Future<String> computeFileSha256(String filePath) async {
+    throw FileSystemException('No real file in widget test', filePath);
   }
 
   @override
@@ -131,15 +131,15 @@ class _FakeWidgetDownloadClient implements DownloadBackendClient {
   Future<void> verifyDirectoryWritable(String targetDir) async {}
 
   @override
-  Future<bool> fileExists(File file) async => false;
+  Future<bool> fileExists(String filePath) async => false;
 
   @override
-  Future<String> computeFileSha256(File file) async => '';
+  Future<String> computeFileSha256(String filePath) async => '';
 
   @override
   Future<String> downloadTrack(
     String sha256,
-    File destinationFile, {
+    String destinationPath, {
     void Function(double progress)? onProgress,
     bool Function()? isCancelled,
   }) async {

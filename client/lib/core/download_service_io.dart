@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-Future<bool> fileExistsImpl(File file) => file.exists();
+Future<bool> fileExistsImpl(String filePath) => File(filePath).exists();
 
 Future<void> verifyDirectoryWritableImpl(String targetDir) async {
   final dir = Directory(targetDir);
