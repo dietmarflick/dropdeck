@@ -136,6 +136,115 @@ void main() {
       expect(cover, fakePng);
     });
 
+    test('parses multi-page Ogg OpusTags metadata and large cover art', () {
+      List<int> uint32LE(int v) =>
+          [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+      List<int> uint32BE(int v) =>
+          [(v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF];
+
+      Uint8List buildOggPage(
+        List<int> payload, {
+        required List<int> segments,
+        required int serial,
+        required int seqNo,
+        int headerType = 0,
+      }) {
+        final header = BytesBuilder()
+          ..add(ascii.encode('OggS'))
+          ..addByte(0) // version
+          ..addByte(headerType)
+          ..add(List.filled(8, 0)) // granule
+          ..add(uint32LE(serial))
+          ..add(uint32LE(seqNo))
+          ..add(List.filled(4, 0)) // CRC (unchecked by LocalTagReader)
+          ..addByte(segments.length)
+          ..add(segments)
+          ..add(payload);
+        return header.toBytes();
+      }
+
+      // 80 KiB image so Base64-encoded METADATA_BLOCK_PICTURE spans multiple Ogg pages.
+      final largeImg = Uint8List.fromList(
+        List<int>.generate(80000, (i) => (i * 31 + 7) & 0xFF),
+      );
+      final picBlock = BytesBuilder()
+        ..add(uint32BE(3)) // front cover
+        ..add(uint32BE(10))
+        ..add(ascii.encode('image/jpeg'))
+        ..add(uint32BE(0))
+        ..add(uint32BE(0))
+        ..add(uint32BE(0))
+        ..add(uint32BE(0))
+        ..add(uint32BE(0))
+        ..add(uint32BE(largeImg.length))
+        ..add(largeImg);
+
+      final comments = [
+        'TITLE=CD Track',
+        'ARTIST=CD Artist',
+        'ALBUM=CD Album',
+        'TRACKNUMBER=1',
+        'METADATA_BLOCK_PICTURE=${base64Encode(picBlock.toBytes())}',
+      ];
+      final commentPkt = BytesBuilder()
+        ..add(ascii.encode('OpusTags'))
+        ..add(uint32LE(0))
+        ..add(uint32LE(comments.length));
+      for (final c in comments) {
+        final b = utf8.encode(c);
+        commentPkt.add(uint32LE(b.length));
+        commentPkt.add(b);
+      }
+      final pktBytes = commentPkt.toBytes();
+
+      // Segment pktBytes into RFC 3533 Ogg pages (max 255 segments of 255 bytes per page).
+      final segs = <int>[];
+      var rem = pktBytes.length;
+      while (rem >= 255) {
+        segs.add(255);
+        rem -= 255;
+      }
+      segs.add(rem);
+
+      const serial = 0x12345678;
+      final stream = BytesBuilder()
+        ..add(buildOggPage(
+          ascii.encode('OpusHead\x01\x02\x00\x00\x80\xBB\x00\x00\x00\x00\x00'),
+          segments: [19],
+          serial: serial,
+          seqNo: 0,
+          headerType: 0x02,
+        ));
+
+      var pktOff = 0;
+      var segOff = 0;
+      var seq = 1;
+      while (segOff < segs.length) {
+        final endSeg = (segOff + 255) < segs.length ? (segOff + 255) : segs.length;
+        final pageSegs = segs.sublist(segOff, endSeg);
+        final chunkLen = pageSegs.fold<int>(0, (a, b) => a + b);
+        stream.add(buildOggPage(
+          pktBytes.sublist(pktOff, pktOff + chunkLen),
+          segments: pageSegs,
+          serial: serial,
+          seqNo: seq++,
+          headerType: segOff > 0 ? 0x01 : 0x00,
+        ));
+        pktOff += chunkLen;
+        segOff = endSeg;
+      }
+
+      final bytes = stream.toBytes();
+      final meta = LocalTagReader.parseBytes(bytes, ext: '.opus');
+      expect(meta.title, 'CD Track');
+      expect(meta.artist, 'CD Artist');
+      expect(meta.album, 'CD Album');
+      expect(meta.trackNumber, 1);
+
+      final cover = LocalTagReader.parseCoverArtBytes(bytes, ext: '.opus');
+      expect(cover, largeImg);
+    });
+
     test('parses M4A MP4 ilst metadata, mvhd duration, and covr cover art', () {
       Uint8List box(List<int> type, List<int> payload) {
         final len = 8 + payload.length;

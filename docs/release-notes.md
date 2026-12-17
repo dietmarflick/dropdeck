@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.9.1
+
+### Fixes & Improvements
+- **Opus & Ogg Multi-Page Cover Art Parsing**:
+  - Fixed `LocalTagReader` (`client/lib/core/local_tag_reader.dart`) failing to read embedded `METADATA_BLOCK_PICTURE` cover art (and multi-page comments) from downloaded CD-import `.opus` and `.ogg` files when the `OpusTags` / Vorbis comment packet spans multiple `OggS` pages.
+  - Added RFC 3533 Ogg page reassembly (`_extractOggCommentPayload` / `_reassembleOggPacketAfterSig`) to strip `OggS` page headers across continuation pages before decoding Vorbis comments and Base64 picture blocks, with regression tests in `client/test/local_tag_reader_test.dart`.
+- **Remote Cover Art Fallback for Local Tracks**:
+  - Added optional remote cover art fallback (`api` + `remoteSha256`) to `CoverArtWidget.local` and `AmbientCoverBackdrop.local` in `client/lib/widgets/cover_art.dart` (wired across `LibraryScreen`, `TrackContextSheet`, `NowPlayingScreen`, and `MiniPlayer`) so connected clients fall back to server artwork whenever a local file has no embedded cover art.
+
+---
+
 ## v0.9.0
 
 ### Highlights

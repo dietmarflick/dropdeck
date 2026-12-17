@@ -292,11 +292,11 @@ class LocalTagReader {
   static ParsedAudioMetadata _parseOgg(Uint8List data) {
     // Locate Vorbis comment header signature: 0x03 'v' 'o' 'r' 'b' 'i' 's'
     const sig = [0x03, 0x76, 0x6F, 0x72, 0x62, 0x69, 0x73];
-    final idx = _indexOfBytes(data, sig);
-    if (idx < 0 || idx + sig.length >= data.length) {
+    final payload = _extractOggCommentPayload(data, sig);
+    if (payload == null) {
       return const ParsedAudioMetadata();
     }
-    final comments = _parseVorbisComments(data.sublist(idx + sig.length));
+    final comments = _parseVorbisComments(payload);
     return ParsedAudioMetadata(
       title: comments['TITLE'],
       artist: comments['ARTIST'],
@@ -309,11 +309,11 @@ class LocalTagReader {
   static ParsedAudioMetadata _parseOpus(Uint8List data) {
     // Locate OpusTags header signature: 'O' 'p' 'u' 's' 'T' 'a' 'g' 's'
     const sig = [0x4F, 0x70, 0x75, 0x73, 0x54, 0x61, 0x67, 0x73];
-    final idx = _indexOfBytes(data, sig);
-    if (idx < 0 || idx + sig.length >= data.length) {
+    final payload = _extractOggCommentPayload(data, sig);
+    if (payload == null) {
       return const ParsedAudioMetadata();
     }
-    final comments = _parseVorbisComments(data.sublist(idx + sig.length));
+    final comments = _parseVorbisComments(payload);
     return ParsedAudioMetadata(
       title: comments['TITLE'],
       artist: comments['ARTIST'],
@@ -618,9 +618,9 @@ class LocalTagReader {
 
   static Uint8List? _parseOggCover(Uint8List data) {
     const sig = [0x03, 0x76, 0x6F, 0x72, 0x62, 0x69, 0x73];
-    final idx = _indexOfBytes(data, sig);
-    if (idx < 0 || idx + sig.length >= data.length) return null;
-    final comments = _parseVorbisComments(data.sublist(idx + sig.length));
+    final payload = _extractOggCommentPayload(data, sig);
+    if (payload == null) return null;
+    final comments = _parseVorbisComments(payload);
     final b64 = comments['METADATA_BLOCK_PICTURE'];
     if (b64 == null || b64.isEmpty) return null;
     try {
@@ -632,9 +632,9 @@ class LocalTagReader {
 
   static Uint8List? _parseOpusCover(Uint8List data) {
     const sig = [0x4F, 0x70, 0x75, 0x73, 0x54, 0x61, 0x67, 0x73];
-    final idx = _indexOfBytes(data, sig);
-    if (idx < 0 || idx + sig.length >= data.length) return null;
-    final comments = _parseVorbisComments(data.sublist(idx + sig.length));
+    final payload = _extractOggCommentPayload(data, sig);
+    if (payload == null) return null;
+    final comments = _parseVorbisComments(payload);
     final b64 = comments['METADATA_BLOCK_PICTURE'];
     if (b64 == null || b64.isEmpty) return null;
     try {
@@ -642,6 +642,92 @@ class LocalTagReader {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Reassembles the Ogg comment header packet containing [sig] across any
+  /// continuation OggS pages, returning the Vorbis-comment payload after [sig].
+  /// Falls back to a raw byte search for synthetic non-paged test buffers.
+  static Uint8List? _extractOggCommentPayload(Uint8List data, List<int> sig) {
+    final paged = _reassembleOggPacketAfterSig(data, sig);
+    if (paged != null) return paged;
+
+    final idx = _indexOfBytes(data, sig);
+    if (idx < 0 || idx + sig.length >= data.length) return null;
+    return data.sublist(idx + sig.length);
+  }
+
+  static Uint8List? _reassembleOggPacketAfterSig(Uint8List data, List<int> sig) {
+    if (data.length < 27 ||
+        data[0] != 0x4F ||
+        data[1] != 0x67 ||
+        data[2] != 0x67 ||
+        data[3] != 0x53 ||
+        data[4] != 0) {
+      return null;
+    }
+
+    var pos = 0;
+    var collecting = false;
+    var targetSerial = 0;
+    final builder = BytesBuilder(copy: false);
+
+    while (pos + 27 <= data.length) {
+      if (data[pos] != 0x4F ||
+          data[pos + 1] != 0x67 ||
+          data[pos + 2] != 0x67 ||
+          data[pos + 3] != 0x53 ||
+          data[pos + 4] != 0) {
+        break;
+      }
+
+      final numSegments = data[pos + 26];
+      final headerEnd = pos + 27 + numSegments;
+      if (headerEnd > data.length) break;
+
+      var payloadLen = 0;
+      for (var i = 0; i < numSegments; i++) {
+        payloadLen += data[pos + 27 + i];
+      }
+      final pageEnd = headerEnd + payloadLen;
+      final availableEnd = pageEnd <= data.length ? pageEnd : data.length;
+      final pagePayload = data.sublist(headerEnd, availableEnd);
+      final serial = _uint32LE(data, pos + 14);
+
+      if (!collecting) {
+        final sigIdx = _indexOfBytes(pagePayload, sig);
+        if (sigIdx >= 0 && sigIdx + sig.length <= pagePayload.length) {
+          collecting = true;
+          targetSerial = serial;
+          builder.add(pagePayload.sublist(sigIdx + sig.length));
+          if (numSegments > 0 && data[headerEnd - 1] < 255) {
+            return builder.toBytes();
+          }
+        }
+      } else if (serial == targetSerial) {
+        var packetBytesOnPage = 0;
+        var packetEnded = false;
+        for (var i = 0; i < numSegments; i++) {
+          final segLen = data[pos + 27 + i];
+          packetBytesOnPage += segLen;
+          if (segLen < 255) {
+            packetEnded = true;
+            break;
+          }
+        }
+        final take = packetBytesOnPage <= pagePayload.length
+            ? packetBytesOnPage
+            : pagePayload.length;
+        builder.add(pagePayload.sublist(0, take));
+        if (packetEnded) {
+          return builder.toBytes();
+        }
+      }
+
+      if (pageEnd > data.length) break;
+      pos = pageEnd;
+    }
+
+    return collecting ? builder.toBytes() : null;
   }
 
   static Uint8List? _parseM4aCover(Uint8List data) {

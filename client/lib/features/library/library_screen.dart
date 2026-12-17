@@ -784,6 +784,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (track.localTrack != null) {
       return CoverArtWidget.local(
         filePath: track.localTrack!.filePath,
+        api: c.connected ? c.api : null,
+        remoteSha256: track.remoteTrack?.sha256,
         fallbackIcon: fallbackIcon,
       );
     }

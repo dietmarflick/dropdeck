@@ -203,6 +203,8 @@ class _TrackContextSheetContentState extends State<_TrackContextSheetContent> {
                       if (lt != null)
                         CoverArtWidget.local(
                           filePath: lt.filePath,
+                          api: c.connected ? c.api : null,
+                          remoteSha256: rt?.sha256,
                           size: 52,
                           borderRadius: 10,
                         )

@@ -51,6 +51,10 @@ class MiniPlayerBar extends StatelessWidget {
                         child: controller.isLocalActive
                             ? CoverArtWidget.local(
                                 filePath: track.sha256,
+                                api: controller.connected ? controller.api : null,
+                                remoteSha256: controller.connected
+                                    ? controller.localShaByPath[track.sha256]
+                                    : null,
                                 size: 48,
                                 borderRadius: 8,
                                 expand: true,
