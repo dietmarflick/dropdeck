@@ -220,3 +220,38 @@ func (s *radioSpyBackend) Play(filePath string, volume float64, onFinished func(
 	}
 	return s.NoopBackend.Play(filePath, volume, onFinished)
 }
+
+func TestRemoveTracksBySHA256(t *testing.T) {
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string { return "/tmp/" + tr.SHA256 + tr.Ext })
+	defer pm.Close()
+
+	tracks := []db.Track{
+		{SHA256: "aaa", Ext: ".wav", Title: "A", DurationMs: 1000},
+		{SHA256: "bbb", Ext: ".wav", Title: "B", DurationMs: 2000},
+		{SHA256: "ccc", Ext: ".wav", Title: "C", DurationMs: 3000},
+	}
+	if err := pm.ReplaceQueueAndPlayAt(tracks, 1); err != nil {
+		t.Fatalf("ReplaceQueueAndPlayAt: %v", err)
+	}
+
+	// Removing track before current shifts queueIndex from 1 to 0 without stopping.
+	pm.RemoveTracksBySHA256([]string{"aaa"})
+	st := pm.State()
+	if len(st.Queue) != 2 || st.QueueIndex != 0 || st.CurrentTrack == nil || st.CurrentTrack.SHA256 != "bbb" {
+		t.Fatalf("unexpected state after removing earlier track: %+v", st)
+	}
+
+	// Removing currently playing track advances to next track in queue.
+	pm.RemoveTracksBySHA256([]string{"bbb"})
+	st = pm.State()
+	if len(st.Queue) != 1 || st.QueueIndex != 0 || st.CurrentTrack == nil || st.CurrentTrack.SHA256 != "ccc" {
+		t.Fatalf("unexpected state after removing current track: %+v", st)
+	}
+
+	// Removing last remaining track stops playback cleanly.
+	pm.RemoveTracksBySHA256([]string{"ccc"})
+	st = pm.State()
+	if len(st.Queue) != 0 || st.QueueIndex != -1 || st.Status != player.StatusStopped {
+		t.Fatalf("unexpected state after emptying queue: %+v", st)
+	}
+}

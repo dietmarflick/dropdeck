@@ -101,6 +101,30 @@ class BackgroundSyncService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Resets sync state for tracks whose server copy was deleted so they revert
+  /// to local-only until explicitly synced again.
+  void markDeletedBySha256(Iterable<String> sha256s) {
+    final target = sha256s
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    if (target.isEmpty) return;
+
+    var changed = false;
+    for (final entry in _items.entries.toList()) {
+      final item = entry.value;
+      final itemSha = (item.remoteTrack?.sha256 ?? item.sha256 ?? '').toLowerCase();
+      if (itemSha.isNotEmpty && target.contains(itemSha)) {
+        _items[entry.key] = LocalSyncItem(localTrack: item.localTrack);
+        _queue.remove(entry.key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
   /// Clears cached remote sync state (e.g. when switching servers).
   void reset() {
     _queue.clear();

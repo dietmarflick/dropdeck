@@ -17,6 +17,48 @@ import 'models.dart';
 import 'settings_service.dart';
 import 'ws_client.dart';
 
+const String minRequiredServerVersion = '0.8.0';
+
+/// Returns true if [serverVersion] satisfies [minVersion] (semver major.minor.patch).
+bool isServerVersionCompatible(
+  String? serverVersion, {
+  String minVersion = minRequiredServerVersion,
+}) {
+  final parsedServer = _parseSemver(serverVersion);
+  final parsedMin = _parseSemver(minVersion);
+  if (parsedServer == null || parsedMin == null) return false;
+  for (var i = 0; i < 3; i++) {
+    if (parsedServer[i] > parsedMin[i]) return true;
+    if (parsedServer[i] < parsedMin[i]) return false;
+  }
+  return true;
+}
+
+List<int>? _parseSemver(String? raw) {
+  if (raw == null) return null;
+  var clean = raw.trim();
+  if (clean.isEmpty) return null;
+  if (clean.startsWith('v') || clean.startsWith('V')) {
+    clean = clean.substring(1);
+  }
+  final dashIdx = clean.indexOf('-');
+  if (dashIdx >= 0) clean = clean.substring(0, dashIdx);
+  final plusIdx = clean.indexOf('+');
+  if (plusIdx >= 0) clean = clean.substring(0, plusIdx);
+
+  final parts = clean.split('.');
+  if (parts.isEmpty || parts.length > 3) return null;
+  final nums = <int>[0, 0, 0];
+  for (var i = 0; i < parts.length; i++) {
+    final parsed = int.tryParse(parts[i]);
+    if (parsed == null || parsed < 0) return null;
+    nums[i] = parsed;
+  }
+  return nums;
+}
+
+enum DeleteScope { local, remote, both }
+
 class DropDeckController extends ChangeNotifier {
   final SettingsService settingsService = SettingsService();
   final ApiClient api;
@@ -272,6 +314,7 @@ class DropDeckController extends ChangeNotifier {
       api.username = settings.username;
       lastError = null;
       try {
+        await _ensureCompatibleServerVersion();
         remotePlayerState = await api.getPlayerState();
         if (localPlayer.state.isPlaying) {
           await localPlayer.pause();
@@ -327,6 +370,7 @@ class DropDeckController extends ChangeNotifier {
     }
 
     try {
+      await _ensureCompatibleServerVersion();
       final token = await api.login(effective.username, effective.password);
       settings = effective.copyWith(token: token, autoConnect: true);
       await settingsService.save(settings);
@@ -355,6 +399,17 @@ class DropDeckController extends ChangeNotifier {
       _updateBackgroundSync();
       notifyListeners();
       return false;
+    }
+  }
+
+  Future<void> _ensureCompatibleServerVersion() async {
+    final health = await api.health();
+    final version = (health['version'] as String?)?.trim() ?? '';
+    if (!isServerVersionCompatible(version)) {
+      final msg = version.isEmpty
+          ? 'Server is outdated (missing version). Please update your DropDeck server to v$minRequiredServerVersion or newer.'
+          : 'Server version v$version is outdated. Please update your DropDeck server to v$minRequiredServerVersion or newer.';
+      throw ApiException(426, msg);
     }
   }
 
@@ -1409,6 +1464,173 @@ class DropDeckController extends ChangeNotifier {
       startIndex: idx,
     );
     notifyListeners();
+  }
+
+  /// Queues all syncable local-only tracks in [tracks] for immediate background sync.
+  /// Returns the number of tracks queued.
+  int syncLibraryTracks(List<LibraryTrack> tracks) {
+    if (!connected) return 0;
+    final toSync = <LocalTrack>[];
+    final seenPaths = <String>{};
+    for (final t in tracks) {
+      final lt = t.localTrack;
+      if (lt == null || t.remoteTrack != null) continue;
+      if (!BackgroundSyncService.isSyncable(lt)) continue;
+      if (backgroundSync.remoteTrackForPath(lt.filePath) != null) continue;
+      if (seenPaths.add(lt.filePath)) {
+        toSync.add(lt);
+      }
+    }
+    if (toSync.isNotEmpty) {
+      backgroundSync.prioritizeTracks(toSync);
+    }
+    return toSync.length;
+  }
+
+  Future<int> deleteRemoteTracks(List<String> sha256s) async {
+    if (!connected) return 0;
+    final shas = sha256s
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList();
+    if (shas.isEmpty) return 0;
+
+    List<String> deleted;
+    if (shas.length == 1) {
+      await api.deleteTrack(shas.first);
+      deleted = shas;
+    } else {
+      deleted = await api.deleteTracks(shas);
+      if (deleted.isEmpty) {
+        deleted = shas;
+      }
+    }
+    _applyRemoteDeleted(deleted);
+    unawaited(refreshRemoteLibrary());
+    unawaited(refreshStarredTracks());
+    return deleted.length;
+  }
+
+  Future<int> deleteRemoteAlbum(LibraryAlbumSummary album) async {
+    if (!connected) return 0;
+    final remoteShas = album.tracks
+        .map((t) => t.remoteTrack?.sha256)
+        .whereType<String>()
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList();
+    if (remoteShas.isEmpty) return 0;
+
+    final albumArtist = album.tracks
+            .map((t) => t.remoteTrack?.albumArtist.trim() ?? '')
+            .firstWhere((a) => a.isNotEmpty, orElse: () => '');
+
+    final deleted = albumArtist.isNotEmpty
+        ? await api.deleteAlbum(album.album, albumArtist: albumArtist)
+        : await api.deleteTracks(remoteShas);
+
+    _applyRemoteDeleted(deleted.isNotEmpty ? deleted : remoteShas);
+    unawaited(refreshRemoteLibrary());
+    unawaited(refreshStarredTracks());
+    return deleted.isNotEmpty ? deleted.length : remoteShas.length;
+  }
+
+  void _applyRemoteDeleted(List<String> sha256s) {
+    final removedSet = sha256s
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    if (removedSet.isEmpty) return;
+
+    remoteTracks = remoteTracks
+        .where((t) => !removedSet.contains(t.sha256.toLowerCase()))
+        .toList();
+    remoteStarredTracks = remoteStarredTracks
+        .where((t) => !removedSet.contains(t.sha256.toLowerCase()))
+        .toList();
+    starredSha256s = starredSha256s.difference(removedSet);
+    backgroundSync.markDeletedBySha256(removedSet);
+    libraryRevision++;
+    notifyListeners();
+  }
+
+  Future<({int deleted, List<String> failedPaths})> deleteLocalTracks(
+    List<LocalTrack> tracks, {
+    Future<void> Function(File file)? deleteFile,
+  }) async {
+    final deletedPaths = <String>{};
+    final failedPaths = <String>[];
+    final seen = <String>{};
+
+    for (final lt in tracks) {
+      if (!seen.add(lt.filePath)) continue;
+      try {
+        final file = File(lt.filePath);
+        if (deleteFile != null) {
+          await deleteFile(file);
+        } else if (await file.exists()) {
+          await file.delete();
+        }
+        deletedPaths.add(lt.filePath);
+      } catch (_) {
+        failedPaths.add(lt.filePath);
+      }
+    }
+
+    if (deletedPaths.isNotEmpty) {
+      await localPlayer.removeFilePaths(deletedPaths);
+      localTracks = localTracks
+          .where((t) => !deletedPaths.contains(t.filePath))
+          .toList();
+      for (final path in deletedPaths) {
+        _localShaCache.remove(path);
+        _shaCacheEntries.remove(path);
+        starredLocalPaths.remove(path);
+      }
+      backgroundSync.setTracks(localTracks);
+      libraryRevision++;
+      notifyListeners();
+    }
+
+    return (deleted: deletedPaths.length, failedPaths: failedPaths);
+  }
+
+  Future<({int localDeleted, int remoteDeleted, List<String> failedLocalPaths})>
+      deleteLibraryTracks(
+    List<LibraryTrack> tracks,
+    DeleteScope scope, {
+    Future<void> Function(File file)? deleteFile,
+  }) async {
+    var remoteDeleted = 0;
+    var localDeleted = 0;
+    var failedLocalPaths = <String>[];
+
+    if (scope == DeleteScope.remote || scope == DeleteScope.both) {
+      final shas = tracks
+          .map((t) => t.remoteTrack?.sha256)
+          .whereType<String>()
+          .toList();
+      if (shas.isNotEmpty && connected) {
+        remoteDeleted = await deleteRemoteTracks(shas);
+      }
+    }
+
+    if (scope == DeleteScope.local || scope == DeleteScope.both) {
+      final locals = tracks.map((t) => t.localTrack).whereType<LocalTrack>().toList();
+      if (locals.isNotEmpty) {
+        final res = await deleteLocalTracks(locals, deleteFile: deleteFile);
+        localDeleted = res.deleted;
+        failedLocalPaths = res.failedPaths;
+      }
+    }
+
+    return (
+      localDeleted: localDeleted,
+      remoteDeleted: remoteDeleted,
+      failedLocalPaths: failedLocalPaths,
+    );
   }
 
   void _updateBackgroundSync() {

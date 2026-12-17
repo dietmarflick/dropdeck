@@ -356,6 +356,15 @@ class LocalPlayerService extends ChangeNotifier {
     }
   }
 
+  Future<void> removeFilePaths(Set<String> filePaths) async {
+    if (filePaths.isEmpty || _localQueue.isEmpty) return;
+    for (var i = _localQueue.length - 1; i >= 0; i--) {
+      if (filePaths.contains(_localQueue[i].filePath)) {
+        await queueRemove(i);
+      }
+    }
+  }
+
   Future<void> queueClear() async {
     await _engine.stop();
     _localQueue.clear();

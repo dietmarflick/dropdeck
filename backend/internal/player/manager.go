@@ -581,6 +581,81 @@ func (m *Manager) QueueRemove(index int) error {
 	return nil
 }
 
+// RemoveTracksBySHA256 removes any queued tracks matching shas, adjusting queueIndex
+// and stopping or advancing playback if the currently playing track was removed.
+func (m *Manager) RemoveTracksBySHA256(shas []string) {
+	if len(shas) == 0 {
+		return
+	}
+	target := make(map[string]struct{}, len(shas))
+	for _, raw := range shas {
+		sha := strings.ToLower(strings.TrimSpace(raw))
+		if sha != "" {
+			target[sha] = struct{}{}
+		}
+	}
+	if len(target) == 0 {
+		return
+	}
+
+	m.mu.Lock()
+	if len(m.queue) == 0 {
+		m.mu.Unlock()
+		return
+	}
+
+	filtered := make([]db.Track, 0, len(m.queue))
+	removedBeforeCurrent := 0
+	currentRemoved := false
+	changed := false
+
+	for i, t := range m.queue {
+		if _, match := target[strings.ToLower(t.SHA256)]; match {
+			changed = true
+			if i < m.queueIndex {
+				removedBeforeCurrent++
+			} else if i == m.queueIndex {
+				currentRemoved = true
+			}
+			continue
+		}
+		filtered = append(filtered, t)
+	}
+
+	if !changed {
+		m.mu.Unlock()
+		return
+	}
+
+	m.queue = filtered
+	if len(m.queue) == 0 {
+		m.playGen++
+		_ = m.backend.Stop()
+		m.status = StatusStopped
+		m.queueIndex = -1
+		m.durationMs = 0
+	} else if currentRemoved {
+		m.queueIndex -= removedBeforeCurrent
+		if m.queueIndex >= len(m.queue) {
+			m.queueIndex = 0
+		}
+		if m.status == StatusPlaying {
+			_ = m.startAtLocked(m.queueIndex)
+		} else {
+			m.playGen++
+			_ = m.backend.Stop()
+			m.status = StatusStopped
+			m.durationMs = m.queue[m.queueIndex].DurationMs
+		}
+	} else if m.queueIndex >= 0 {
+		m.queueIndex -= removedBeforeCurrent
+	}
+
+	m.syncPreparedNextLocked()
+	m.mu.Unlock()
+	m.notify()
+}
+
 func (m *Manager) QueueClear() error {
 	m.mu.Lock()
 	m.playGen++
