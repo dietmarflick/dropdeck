@@ -1356,3 +1356,68 @@ func TestDeleteTracksAndAlbumsEndpoints(t *testing.T) {
 		t.Fatalf("expected player queue pruned to [4444], got %+v", st.Queue)
 	}
 }
+
+func TestDownloadTrack(t *testing.T) {
+	handler, cleanup := newTestServer(t)
+	defer cleanup()
+
+	aliceTok := loginUser(t, handler, "alice", "")
+	wavBytes := makeMinimalWAV()
+	sum := sha256.Sum256(wavBytes)
+	sumHex := hex.EncodeToString(sum[:])
+
+	upReq := httptest.NewRequest(http.MethodPost, "/api/tracks/upload", bytes.NewReader(wavBytes))
+	upReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	upReq.Header.Set("X-Filename", "Chill_Beat.wav")
+	upRec := httptest.NewRecorder()
+	handler.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+
+	// Unauthenticated download -> 401
+	unauthReq := httptest.NewRequest(http.MethodGet, "/api/tracks/"+sumHex+"/download", nil)
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth, got %d", unauthRec.Code)
+	}
+
+	// Unknown sha -> 404
+	missReq := httptest.NewRequest(http.MethodGet, "/api/tracks/"+strings.Repeat("0", 64)+"/download", nil)
+	missReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	missRec := httptest.NewRecorder()
+	handler.ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown sha, got %d", missRec.Code)
+	}
+
+	// Valid download -> 200 with exact bytes, headers & sha256
+	dlReq := httptest.NewRequest(http.MethodGet, "/api/tracks/"+sumHex+"/download", nil)
+	dlReq.Header.Set("Authorization", "Bearer "+aliceTok)
+	dlRec := httptest.NewRecorder()
+	handler.ServeHTTP(dlRec, dlReq)
+	if dlRec.Code != http.StatusOK {
+		t.Fatalf("download failed: %d %s", dlRec.Code, dlRec.Body.String())
+	}
+	if !bytes.Equal(dlRec.Body.Bytes(), wavBytes) {
+		t.Fatalf("downloaded bytes differ from uploaded bytes: got %d, want %d", dlRec.Body.Len(), len(wavBytes))
+	}
+	gotSum := sha256.Sum256(dlRec.Body.Bytes())
+	if hex.EncodeToString(gotSum[:]) != sumHex {
+		t.Fatalf("downloaded sha mismatch")
+	}
+	if gotLen := dlRec.Header().Get("Content-Length"); gotLen != fmt.Sprintf("%d", len(wavBytes)) {
+		t.Fatalf("expected Content-Length %d, got %q", len(wavBytes), gotLen)
+	}
+	disp := dlRec.Header().Get("Content-Disposition")
+	if !strings.Contains(disp, "attachment") || !strings.Contains(disp, "Chill_Beat.wav") {
+		t.Fatalf("unexpected Content-Disposition: %q", disp)
+	}
+	if ct := dlRec.Header().Get("Content-Type"); ct != "audio/wav" {
+		t.Fatalf("expected Content-Type audio/wav, got %q", ct)
+	}
+	if gotSha := dlRec.Header().Get("X-Track-SHA256"); gotSha != sumHex {
+		t.Fatalf("expected X-Track-SHA256 %q, got %q", sumHex, gotSha)
+	}
+}

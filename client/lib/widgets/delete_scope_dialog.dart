@@ -140,6 +140,7 @@ Future<bool> confirmAndDeleteTracks(
     int remoteDeleted = 0;
     int localDeleted = 0;
     List<String> failedLocalPaths = const [];
+    String? localFailureReason;
 
     if (album != null &&
         (scope == DeleteScope.remote || scope == DeleteScope.both)) {
@@ -151,6 +152,7 @@ Future<bool> confirmAndDeleteTracks(
           final res = await controller.deleteLocalTracks(locals);
           localDeleted = res.deleted;
           failedLocalPaths = res.failedPaths;
+          localFailureReason = res.failureReason;
         }
       }
     } else {
@@ -158,6 +160,7 @@ Future<bool> confirmAndDeleteTracks(
       localDeleted = res.localDeleted;
       remoteDeleted = res.remoteDeleted;
       failedLocalPaths = res.failedLocalPaths;
+      localFailureReason = res.localFailureReason;
     }
 
     if (context.mounted) {
@@ -169,7 +172,9 @@ Future<bool> confirmAndDeleteTracks(
           ? 'No tracks deleted'
           : 'Deleted ${parts.join(' and ')}';
       final suffix = failedLocalPaths.isNotEmpty
-          ? ' (${failedLocalPaths.length} local file(s) could not be deleted)'
+          ? (localFailureReason != null && localFailureReason.isNotEmpty
+              ? ': $localFailureReason'
+              : ' (${failedLocalPaths.length} local file(s) could not be deleted)')
           : '';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('$summary$suffix')),

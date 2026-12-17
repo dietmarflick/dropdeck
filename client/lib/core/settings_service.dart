@@ -12,6 +12,7 @@ class ConnectionSettings {
   final bool autoConnect;
   final bool gaplessPlayback;
   final List<String> customMusicFolders;
+  final String downloadFolder;
   final String radioCountryCode;
   final String radioSearchScope;
 
@@ -23,6 +24,7 @@ class ConnectionSettings {
     this.autoConnect = true,
     this.gaplessPlayback = false,
     this.customMusicFolders = const [],
+    this.downloadFolder = '',
     this.radioCountryCode = '',
     this.radioSearchScope = 'country',
   });
@@ -37,6 +39,7 @@ class ConnectionSettings {
     bool? autoConnect,
     bool? gaplessPlayback,
     List<String>? customMusicFolders,
+    String? downloadFolder,
     String? radioCountryCode,
     String? radioSearchScope,
   }) {
@@ -48,6 +51,7 @@ class ConnectionSettings {
       autoConnect: autoConnect ?? this.autoConnect,
       gaplessPlayback: gaplessPlayback ?? this.gaplessPlayback,
       customMusicFolders: customMusicFolders ?? this.customMusicFolders,
+      downloadFolder: downloadFolder ?? this.downloadFolder,
       radioCountryCode: radioCountryCode ?? this.radioCountryCode,
       radioSearchScope: radioSearchScope ?? this.radioSearchScope,
     );
@@ -62,6 +66,7 @@ class SettingsService {
   static const _kAutoConnect = 'dropdeck_auto_connect';
   static const _kGaplessPlayback = 'dropdeck_gapless_playback';
   static const _kCustomFolders = 'dropdeck_custom_music_folders';
+  static const _kDownloadFolder = 'dropdeck_download_folder';
   static const _kStarredSha256s = 'dropdeck_starred_sha256s';
   static const _kStarredLocalPaths = 'dropdeck_starred_local_paths';
   static const _kLocalShaCache = 'dropdeck_local_sha_cache';
@@ -80,6 +85,7 @@ class SettingsService {
       autoConnect: prefs.getBool(_kAutoConnect) ?? true,
       gaplessPlayback: prefs.getBool(_kGaplessPlayback) ?? false,
       customMusicFolders: prefs.getStringList(_kCustomFolders) ?? const [],
+      downloadFolder: prefs.getString(_kDownloadFolder) ?? '',
       radioCountryCode: (prefs.getString(_kRadioCountryCode) ?? '').toUpperCase(),
       radioSearchScope: scope,
     );
@@ -94,6 +100,7 @@ class SettingsService {
     await prefs.setBool(_kAutoConnect, settings.autoConnect);
     await prefs.setBool(_kGaplessPlayback, settings.gaplessPlayback);
     await prefs.setStringList(_kCustomFolders, settings.customMusicFolders);
+    await prefs.setString(_kDownloadFolder, settings.downloadFolder.trim());
     await prefs.setString(_kRadioCountryCode, settings.radioCountryCode.trim().toUpperCase());
     await prefs.setString(
       _kRadioSearchScope,

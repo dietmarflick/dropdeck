@@ -156,6 +156,38 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     );
   }
 
+  Future<void> _downloadPlaylist(PlaylistSummary summary) async {
+    final c = widget.controller;
+    if (!c.connected) return;
+    try {
+      final detail = await c.api.getPlaylist(summary.id);
+      if (!mounted) return;
+      final res = await c.downloadTracks(detail.tracks);
+      if (!mounted) return;
+      final String msg;
+      if (res.error != null && res.error!.isNotEmpty) {
+        msg = res.error!;
+      } else if (res.queued == 0 && res.alreadyLocal > 0) {
+        msg = 'All tracks in "${summary.name}" are already on this device.';
+      } else if (res.queued == 0) {
+        msg = 'Playlist "${summary.name}" has no downloadable tracks.';
+      } else {
+        final noun = res.queued == 1 ? 'track' : 'tracks';
+        final skipped = res.alreadyLocal > 0
+            ? ' (${res.alreadyLocal} already on device)'
+            : '';
+        msg = 'Downloading ${res.queued} $noun from "${summary.name}"$skipped';
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download failed: $e')),
+        );
+      }
+    }
+  }
+
   Future<void> _playFavoriteRadio(int index) async {
     try {
       await widget.controller.playRadioFavoriteAt(index);
@@ -313,6 +345,11 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 IconButton(
+                                  tooltip: 'Download playlist',
+                                  icon: const Icon(Icons.download_outlined),
+                                  onPressed: () => _downloadPlaylist(pl),
+                                ),
+                                IconButton(
                                   icon: const Icon(Icons.play_arrow),
                                   onPressed: () => c.playRemotePlaylist(pl.id),
                                 ),
@@ -409,6 +446,29 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
     );
   }
 
+  Future<void> _downloadStarred(
+    BuildContext context,
+    List<Track> tracks,
+  ) async {
+    final res = await controller.downloadTracks(tracks);
+    if (!context.mounted) return;
+    final String msg;
+    if (res.error != null && res.error!.isNotEmpty) {
+      msg = res.error!;
+    } else if (res.queued == 0 && res.alreadyLocal > 0) {
+      msg = 'All starred tracks are already on this device.';
+    } else if (res.queued == 0) {
+      msg = 'No starred tracks to download.';
+    } else {
+      final noun = res.queued == 1 ? 'track' : 'tracks';
+      final skipped = res.alreadyLocal > 0
+          ? ' (${res.alreadyLocal} already on device)'
+          : '';
+      msg = 'Downloading ${res.queued} starred $noun$skipped';
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -417,10 +477,24 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
         final tracks = controller.starredPlaylistTracks;
         final hasPlayer = controller.playerState.currentTrack != null ||
             controller.playerState.queue.isNotEmpty;
+        final canDownload = controller.connected &&
+            tracks.any(
+              (t) =>
+                  !t.isCdTrack &&
+                  !t.isRadioTrack &&
+                  !controller.isTrackDownloaded(t.sha256),
+            );
         return Scaffold(
           appBar: AppBar(
             title: const Text('Starred'),
             actions: [
+              if (controller.connected)
+                IconButton(
+                  tooltip: 'Download starred',
+                  icon: const Icon(Icons.download_outlined),
+                  onPressed:
+                      canDownload ? () => _downloadStarred(context, tracks) : null,
+                ),
               FilledButton.icon(
                 onPressed: tracks.isEmpty ? null : () => controller.playStarredPlaylist(),
                 icon: const Icon(Icons.play_arrow),
@@ -583,10 +657,31 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     }
   }
 
+  Future<void> _downloadPlaylist() async {
+    final res = await widget.controller.downloadTracks(_detail.tracks);
+    if (!mounted) return;
+    final String msg;
+    if (res.error != null && res.error!.isNotEmpty) {
+      msg = res.error!;
+    } else if (res.queued == 0 && res.alreadyLocal > 0) {
+      msg = 'All tracks in "${_detail.name}" are already on this device.';
+    } else if (res.queued == 0) {
+      msg = 'No tracks to download.';
+    } else {
+      final noun = res.queued == 1 ? 'track' : 'tracks';
+      final skipped = res.alreadyLocal > 0
+          ? ' (${res.alreadyLocal} already on device)'
+          : '';
+      msg = 'Downloading ${res.queued} $noun$skipped';
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   Future<void> _openTrackMenu(Track t, int index) async {
     await showTrackContextSheet(
       context,
       controller: widget.controller,
+      localTrack: widget.controller.localTrackForSha(t.sha256),
       remoteTrack: t,
       onPlay: () => widget.controller.playRemotePlaylist(
         _detail.id,
@@ -621,10 +716,25 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       builder: (context, _) {
         final current = widget.controller.playerState.currentTrack;
         final hasPlayer = current != null || widget.controller.playerState.queue.isNotEmpty;
+        final dl = widget.controller.downloadService;
+        final activeDl = dl.activeItem;
+        final canDownload = widget.controller.connected &&
+            _detail.tracks.any(
+              (t) =>
+                  !t.isCdTrack &&
+                  !t.isRadioTrack &&
+                  !widget.controller.isTrackDownloaded(t.sha256),
+            );
         return Scaffold(
           appBar: AppBar(
             title: Text(_detail.name),
             actions: [
+              if (widget.controller.connected)
+                IconButton(
+                  tooltip: 'Download playlist',
+                  icon: const Icon(Icons.download_outlined),
+                  onPressed: canDownload ? _downloadPlaylist : null,
+                ),
               FilledButton.icon(
                 onPressed: _detail.tracks.isEmpty
                     ? null
@@ -635,56 +745,97 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
               const SizedBox(width: 12),
             ],
           ),
-          body: _detail.tracks.isEmpty
-              ? const Center(child: Text('This playlist is empty. Add tracks from the Library tab.'))
-              : ReorderableListView.builder(
-                  buildDefaultDragHandles: false,
-                  itemCount: _detail.tracks.length,
-                  onReorder: _reorderTracks,
-                  itemBuilder: (context, index) {
-                    final t = _detail.tracks[index];
-                    final isCurrent = !widget.controller.isLocalActive &&
-                        current != null &&
-                        current.sha256 == t.sha256;
-                    return ListTile(
-                      key: _itemKeyForIndex(index),
-                      leading: IconButton(
-                        tooltip: 'Play from here',
-                        icon: Icon(
-                          isCurrent ? Icons.play_circle_filled : Icons.play_arrow,
-                          color: isCurrent ? Theme.of(context).colorScheme.primary : null,
-                        ),
-                        onPressed: () => widget.controller.playRemotePlaylist(
-                          _detail.id,
-                          startIndex: index,
+          body: Column(
+            children: [
+              if (dl.isDownloading && activeDl != null) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 8, 4),
+                  child: Row(
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Downloading: ${activeDl.track.title}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      title: Text(t.title),
-                      subtitle: Text('${t.artist} • ${t.album}'),
-                      onTap: () => widget.controller.playRemotePlaylist(
-                        _detail.id,
-                        startIndex: index,
+                      IconButton(
+                        tooltip: 'Cancel downloads',
+                        icon: const Icon(Icons.close, size: 16),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: dl.cancelAll,
                       ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Track options',
-                            icon: const Icon(Icons.more_vert),
-                            onPressed: () => _openTrackMenu(t, index),
-                          ),
-                          ReorderableDragStartListener(
-                            index: index,
-                            child: const Padding(
-                              padding: EdgeInsets.all(8),
-                              child: Icon(Icons.drag_handle),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
+                    ],
+                  ),
                 ),
+                LinearProgressIndicator(
+                  value: activeDl.progress > 0
+                      ? activeDl.progress.clamp(0.0, 1.0)
+                      : null,
+                  minHeight: 2,
+                ),
+              ],
+              Expanded(
+                child: _detail.tracks.isEmpty
+                    ? const Center(child: Text('This playlist is empty. Add tracks from the Library tab.'))
+                    : ReorderableListView.builder(
+                        buildDefaultDragHandles: false,
+                        itemCount: _detail.tracks.length,
+                        onReorder: _reorderTracks,
+                        itemBuilder: (context, index) {
+                          final t = _detail.tracks[index];
+                          final isCurrent = !widget.controller.isLocalActive &&
+                              current != null &&
+                              current.sha256 == t.sha256;
+                          return ListTile(
+                            key: _itemKeyForIndex(index),
+                            leading: IconButton(
+                              tooltip: 'Play from here',
+                              icon: Icon(
+                                isCurrent ? Icons.play_circle_filled : Icons.play_arrow,
+                                color: isCurrent ? Theme.of(context).colorScheme.primary : null,
+                              ),
+                              onPressed: () => widget.controller.playRemotePlaylist(
+                                _detail.id,
+                                startIndex: index,
+                              ),
+                            ),
+                            title: Text(t.title),
+                            subtitle: Text('${t.artist} • ${t.album}'),
+                            onTap: () => widget.controller.playRemotePlaylist(
+                              _detail.id,
+                              startIndex: index,
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Track options',
+                                  icon: const Icon(Icons.more_vert),
+                                  onPressed: () => _openTrackMenu(t, index),
+                                ),
+                                ReorderableDragStartListener(
+                                  index: index,
+                                  child: const Padding(
+                                    padding: EdgeInsets.all(8),
+                                    child: Icon(Icons.drag_handle),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
           bottomNavigationBar: hasPlayer
               ? SafeArea(
                   top: false,

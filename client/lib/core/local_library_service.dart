@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'local_tag_reader.dart';
@@ -25,6 +26,8 @@ class LocalLibraryScanResult {
 class LocalLibraryService {
   static const supportedExtensions = kSupportedAudioExtensions;
 
+  String _cachedDefaultDownloadDir = '';
+
   /// Returns default music directories for the current operating system.
   List<String> defaultMusicDirectories() {
     final dirs = <String>[];
@@ -45,6 +48,52 @@ class LocalLibraryService {
     return dirs;
   }
 
+  /// Synchronous best-effort default download folder (returns cached Android path
+  /// after [resolveDefaultDownloadDirectory] has completed, or desktop `<Music>/DropDeck`).
+  String defaultDownloadDirectorySync() {
+    if (_cachedDefaultDownloadDir.isNotEmpty) {
+      return _cachedDefaultDownloadDir;
+    }
+    if (Platform.isLinux || Platform.isMacOS) {
+      final home = Platform.environment['HOME'];
+      if (home != null && home.isNotEmpty) {
+        return p.join(home, 'Music', 'DropDeck');
+      }
+    } else if (Platform.isWindows) {
+      final profile = Platform.environment['USERPROFILE'];
+      if (profile != null && profile.isNotEmpty) {
+        return p.join(profile, 'Music', 'DropDeck');
+      }
+    }
+    return '';
+  }
+
+  /// Resolves the Play-Store-compliant default download directory:
+  /// - Android: app-specific external Music directory (`.../files/Music/DropDeck`),
+  ///   falling back to `<ApplicationDocuments>/Music/DropDeck`.
+  /// - Desktop: `<Music>/DropDeck`.
+  Future<String> resolveDefaultDownloadDirectory() async {
+    if (_cachedDefaultDownloadDir.isNotEmpty) {
+      return _cachedDefaultDownloadDir;
+    }
+    if (Platform.isAndroid) {
+      try {
+        final dirs = await getExternalStorageDirectories(type: StorageDirectory.music);
+        if (dirs != null && dirs.isNotEmpty) {
+          _cachedDefaultDownloadDir = p.normalize(p.join(dirs.first.path, 'DropDeck'));
+          return _cachedDefaultDownloadDir;
+        }
+        final docDir = await getApplicationDocumentsDirectory();
+        _cachedDefaultDownloadDir = p.normalize(p.join(docDir.path, 'Music', 'DropDeck'));
+        return _cachedDefaultDownloadDir;
+      } catch (_) {
+        return '';
+      }
+    }
+    _cachedDefaultDownloadDir = defaultDownloadDirectorySync();
+    return _cachedDefaultDownloadDir;
+  }
+
   /// Requests audio/storage permission on Android. Returns true on desktop or when granted.
   Future<bool> ensureAudioPermission() async {
     if (!Platform.isAndroid) return true;
@@ -55,6 +104,18 @@ class LocalLibraryService {
       return storageStatus.isGranted;
     } catch (_) {
       // Fall back gracefully in headless/test environments without platform channels.
+      return true;
+    }
+  }
+
+  /// Requests legacy storage write permission (used for Android <=10).
+  /// Never requests `MANAGE_EXTERNAL_STORAGE` so the app stays Play Store compliant.
+  Future<bool> ensureLegacyWritePermission() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final status = await Permission.storage.request();
+      return status.isGranted;
+    } catch (_) {
       return true;
     }
   }
@@ -87,7 +148,14 @@ class LocalLibraryService {
       }
     }
 
-    final tracks = await Isolate.run(() => _scanDirectoriesSync(uniqueDirs));
+    // Avoid redundantly walking subdirectories already covered by an ancestor directory.
+    final scanDirs = uniqueDirs
+        .where(
+          (d) => !uniqueDirs.any((other) => other != d && p.isWithin(other, d)),
+        )
+        .toList();
+
+    final tracks = await Isolate.run(() => _scanDirectoriesSync(scanDirs));
     return LocalLibraryScanResult(
       tracks: tracks,
       scannedDirectories: uniqueDirs,
@@ -226,10 +294,17 @@ class LocalLibraryService {
     final supportedLocal =
         localTracks.where((t) => isSupportedAudioExt(t.ext)).toList();
 
+    final seenLocalShas = <String>{};
+
     if (!connected) {
-      final list = supportedLocal
-          .map((lt) => LibraryTrack(localTrack: lt))
-          .toList();
+      final list = <LibraryTrack>[];
+      for (final lt in supportedLocal) {
+        final sha = localShaByPath[lt.filePath]?.trim().toLowerCase();
+        if (sha != null && sha.isNotEmpty && !seenLocalShas.add(sha)) {
+          continue;
+        }
+        list.add(LibraryTrack(localTrack: lt));
+      }
       _sortLibraryTracks(list);
       return list;
     }
@@ -254,18 +329,25 @@ class LocalLibraryService {
     final merged = <LibraryTrack>[];
 
     for (final lt in supportedLocal) {
+      final knownSha = localShaByPath[lt.filePath]?.trim().toLowerCase();
+      if (knownSha != null && knownSha.isNotEmpty && !seenLocalShas.add(knownSha)) {
+        continue;
+      }
       Track? matched = syncedRemoteByPath[lt.filePath];
       if (matched != null && !isSupportedAudioExt(matched.ext)) {
         matched = null;
       }
-      if (matched == null) {
-        final sha = localShaByPath[lt.filePath]?.trim().toLowerCase();
-        if (sha != null && sha.isNotEmpty) {
-          matched = remoteBySha[sha];
-        }
+      if (matched == null && knownSha != null && knownSha.isNotEmpty) {
+        matched = remoteBySha[knownSha];
       }
       if (matched != null) {
-        matchedRemoteShas.add(matched.sha256.trim().toLowerCase());
+        final remoteSha = matched.sha256.trim().toLowerCase();
+        if (remoteSha.isNotEmpty) {
+          seenLocalShas.add(remoteSha);
+          if (!matchedRemoteShas.add(remoteSha)) {
+            continue;
+          }
+        }
         merged.add(LibraryTrack(localTrack: lt, remoteTrack: matched));
       } else {
         merged.add(LibraryTrack(localTrack: lt));

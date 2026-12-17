@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -21,7 +24,7 @@ import (
 )
 
 // ServerVersion is the semantic version reported by /api/health.
-const ServerVersion = "0.8.0"
+const ServerVersion = "0.9.0"
 
 // Server wires all REST and WebSocket handlers.
 type Server struct {
@@ -90,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("GET /api/tracks", s.handleListTracks)
 	protected.HandleFunc("DELETE /api/tracks/{sha256}", s.handleDeleteTrack)
 	protected.HandleFunc("POST /api/tracks/delete", s.handleDeleteTracks)
+	protected.HandleFunc("GET /api/tracks/{sha256}/download", s.handleDownloadTrack)
 	protected.HandleFunc("GET /api/tracks/{sha256}/cover", s.handleGetTrackCover)
 	protected.HandleFunc("GET /api/tracks/{sha256}/lyrics", s.handleGetTrackLyrics)
 	protected.HandleFunc("GET /api/artists", s.handleListArtists)
@@ -316,6 +320,87 @@ func (s *Server) handleListTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": tracks})
+}
+
+func (s *Server) handleDownloadTrack(w http.ResponseWriter, r *http.Request) {
+	sha := strings.ToLower(strings.TrimSpace(r.PathValue("sha256")))
+	if sha == "" {
+		writeError(w, http.StatusBadRequest, "sha256 is required")
+		return
+	}
+	track, err := s.store.GetTrack(r.Context(), sha)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "track not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	filePath := s.library.TrackFilePath(track.SHA256, track.Ext)
+	f, err := os.Open(filePath)
+	if errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusNotFound, "track file not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer f.Close()
+
+	stat, err := f.Stat()
+	if err != nil || stat.IsDir() {
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeError(w, http.StatusNotFound, "track file not found")
+		return
+	}
+
+	filename := filepath.Base(strings.TrimSpace(track.OriginalFilename))
+	if filename == "" || filename == "." || filename == ".." {
+		title := strings.TrimSpace(track.Title)
+		if title != "" {
+			filename = title + track.Ext
+		} else {
+			filename = track.SHA256 + track.Ext
+		}
+	}
+	if track.Ext != "" && !strings.HasSuffix(strings.ToLower(filename), strings.ToLower(track.Ext)) {
+		filename += track.Ext
+	}
+
+	w.Header().Set("Content-Type", audioContentType(track.Ext))
+	if disp := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); disp != "" {
+		w.Header().Set("Content-Disposition", disp)
+	} else {
+		w.Header().Set("Content-Disposition", `attachment; filename="`+track.SHA256+track.Ext+`"`)
+	}
+	w.Header().Set("X-Track-SHA256", track.SHA256)
+
+	http.ServeContent(w, r, filename, stat.ModTime(), f)
+}
+
+func audioContentType(ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".mp3":
+		return "audio/mpeg"
+	case ".flac":
+		return "audio/flac"
+	case ".ogg":
+		return "audio/ogg"
+	case ".opus":
+		return "audio/opus"
+	case ".m4a":
+		return "audio/mp4"
+	case ".wav":
+		return "audio/wav"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 func (s *Server) handleGetTrackCover(w http.ResponseWriter, r *http.Request) {

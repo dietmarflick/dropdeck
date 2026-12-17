@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dropdeck_client/core/api_client.dart';
 import 'package:dropdeck_client/core/controller.dart';
+import 'package:dropdeck_client/core/download_service.dart';
 import 'package:dropdeck_client/core/local_player_service.dart';
 import 'package:dropdeck_client/core/models.dart';
 import 'package:dropdeck_client/core/settings_service.dart';
@@ -123,13 +124,38 @@ class _FakeLibraryApiClient extends ApiClient {
   Future<List<Track>> listStarredTracks() async => const [];
 }
 
+class _FakeWidgetDownloadClient implements DownloadBackendClient {
+  final List<String> downloadedShas = [];
+
+  @override
+  Future<void> verifyDirectoryWritable(String targetDir) async {}
+
+  @override
+  Future<bool> fileExists(File file) async => false;
+
+  @override
+  Future<String> computeFileSha256(File file) async => '';
+
+  @override
+  Future<String> downloadTrack(
+    String sha256,
+    File destinationFile, {
+    void Function(double progress)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    onProgress?.call(1.0);
+    downloadedShas.add(sha256.toLowerCase());
+    return sha256.toLowerCase();
+  }
+}
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
   });
 
   testWidgets(
-      'Disconnected LibraryScreen hides switcher/filter/cloud icons, uses Artists|Albums|Tracks order, excludes WAV, and jumps from Artist to Tracks',
+      'Disconnected LibraryScreen hides switcher/filter/cloud icons, uses Artists|Albums|Tracks order, excludes WAV, and jumps from Artist to Albums',
       (tester) async {
     final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
     addTearDown(controller.dispose);
@@ -197,10 +223,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(RefreshIndicator), findsOneWidget);
 
-    // Back to Artists and tap Artist One -> jumps to Tracks filtered to Artist One.
+    // Back to Artists and tap Artist One -> jumps to Albums filtered to Artist One.
     await tester.tap(find.text('Artists'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Artist One'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Album One'), findsOneWidget);
+    expect(find.text('Album Two'), findsNothing);
+
+    await tester.tap(find.text('Album One'));
     await tester.pumpAndSettle();
 
     expect(find.text('Decluttered Song'), findsOneWidget);
@@ -553,5 +585,215 @@ void main() {
 
     expect(fakeApi.deletedAlbums, ['Album Alpha']);
     expect(controller.remoteTracks, isEmpty);
+  });
+
+  testWidgets('Remote tracks support Download actions from track sheet, album menu, artist menu, and multi-select',
+      (tester) async {
+    final sha1 = 'a'.padRight(64, '1');
+    final sha2 = 'b'.padRight(64, '2');
+    final sha3 = 'c'.padRight(64, '3');
+    final sha4 = 'd'.padRight(64, '4');
+
+    final t1 = Track(
+      sha256: sha1,
+      ext: '.mp3',
+      originalFilename: 'one.mp3',
+      title: 'Remote One',
+      artist: 'Cloud Artist',
+      album: 'Cloud Album',
+      trackNumber: 1,
+      durationMs: 120000,
+      fileSize: 1024,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+    final t2 = Track(
+      sha256: sha2,
+      ext: '.mp3',
+      originalFilename: 'two.mp3',
+      title: 'Remote Two',
+      artist: 'Cloud Artist',
+      album: 'Cloud Album',
+      trackNumber: 2,
+      durationMs: 120000,
+      fileSize: 1024,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+    final t3 = Track(
+      sha256: sha3,
+      ext: '.mp3',
+      originalFilename: 'three.mp3',
+      title: 'Remote Three',
+      artist: 'Other Artist',
+      album: 'Other Album',
+      trackNumber: 1,
+      durationMs: 120000,
+      fileSize: 1024,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+    final t4 = Track(
+      sha256: sha4,
+      ext: '.mp3',
+      originalFilename: 'four.mp3',
+      title: 'Remote Four',
+      artist: 'Zed Artist',
+      album: 'Zed Album',
+      trackNumber: 1,
+      durationMs: 120000,
+      fileSize: 1024,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+
+    final fakeApi = _FakeLibraryApiClient(tracks: [t1, t2, t3, t4]);
+    final fakeDl = _FakeWidgetDownloadClient();
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      downloadClient: fakeDl,
+      localEngine: NoopLocalPlaybackEngine(),
+    )
+      ..connected = true
+      ..settings = const ConnectionSettings(
+        baseUrl: 'http://localhost:8877',
+        username: 'alice',
+        token: 'tok',
+        downloadFolder: '/downloads',
+      )
+      ..remoteTracks = [t1, t2, t3, t4];
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: LibraryScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Artist menu -> Download all tracks for Other Artist (t3, index 1).
+    await tester.tap(find.byTooltip('Artist options').at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('Download all tracks'), findsOneWidget);
+    await tester.tap(find.text('Download all tracks'));
+    await tester.pumpAndSettle();
+    expect(fakeDl.downloadedShas, contains(sha3));
+    expect(controller.isTrackDownloaded(sha3), isTrue);
+
+    // 2. Track context sheet -> Download to device for Remote Four (t4, index 0 alphabetically).
+    await tester.tap(find.text('Tracks'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Track options').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Download to device'), findsOneWidget);
+    await tester.tap(find.text('Download to device'));
+    await tester.pumpAndSettle();
+    expect(fakeDl.downloadedShas, contains(sha4));
+    expect(controller.isTrackDownloaded(sha4), isTrue);
+
+    // 3. Multi-select -> Download selected (1) for Remote One (t1).
+    await tester.tap(find.byTooltip('Select tracks'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remote One'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Download selected (1)'));
+    await tester.pumpAndSettle();
+    expect(fakeDl.downloadedShas, contains(sha1));
+    expect(controller.isTrackDownloaded(sha1), isTrue);
+
+    // 4. Album menu -> Download album downloads remaining Remote Two (t2) and skips already-local t1.
+    await tester.tap(find.text('Albums'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Album options').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Download album'), findsOneWidget);
+    await tester.tap(find.text('Download album'));
+    await tester.pumpAndSettle();
+    expect(fakeDl.downloadedShas, [sha3, sha4, sha1, sha2]);
+    expect(controller.isTrackDownloaded(sha2), isTrue);
+  });
+
+  group('DropDeckController.deleteLocalTracks', () {
+    test('releases active playback handle before deleting file', () async {
+      final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
+      addTearDown(controller.dispose);
+
+      const track = LocalTrack(
+        filePath: '/music/playing.mp3',
+        filename: 'playing.mp3',
+        ext: '.mp3',
+        fileSize: 1024,
+        tagTitle: 'Playing Track',
+      );
+      controller.localTracks = [track];
+      await controller.playLocalTrack(track);
+      expect(controller.localPlayer.state.currentTrack?.sha256, track.filePath);
+
+      var playerWasClearedAtDeleteTime = false;
+      final res = await controller.deleteLocalTracks(
+        [track],
+        deleteFile: (file) async {
+          playerWasClearedAtDeleteTime =
+              controller.localPlayer.state.currentTrack == null &&
+                  controller.localPlayer.state.queue.isEmpty;
+        },
+      );
+
+      expect(playerWasClearedAtDeleteTime, isTrue);
+      expect(res.deleted, 1);
+      expect(res.failedPaths, isEmpty);
+      expect(controller.localTracks, isEmpty);
+    });
+
+    test('retries deletion after legacy permission grant and surfaces Android 11+ message on denial', () async {
+      final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
+      addTearDown(controller.dispose);
+
+      const track = LocalTrack(
+        filePath: '/storage/emulated/0/Music/external.mp3',
+        filename: 'external.mp3',
+        ext: '.mp3',
+        fileSize: 1024,
+      );
+      controller.localTracks = [track];
+
+      // Case A: Fails first, then succeeds after permission grant.
+      var attempts = 0;
+      final retryRes = await controller.deleteLocalTracks(
+        [track],
+        isAndroidOverride: true,
+        ensureLegacyWritePermission: () async => true,
+        deleteFile: (_) async {
+          attempts++;
+          if (attempts == 1) {
+            throw const PathAccessException(
+              '/storage/emulated/0/Music/external.mp3',
+              OSError('Permission denied', 13),
+            );
+          }
+        },
+      );
+      expect(attempts, 2);
+      expect(retryRes.deleted, 1);
+      expect(retryRes.failedPaths, isEmpty);
+
+      // Case B: Fails with PathAccessException on Android 11+ even after permission check.
+      controller.localTracks = [track];
+      final failRes = await controller.deleteLocalTracks(
+        [track],
+        isAndroidOverride: true,
+        ensureLegacyWritePermission: () async => false,
+        deleteFile: (_) async {
+          throw const PathAccessException(
+            '/storage/emulated/0/Music/external.mp3',
+            OSError('Permission denied', 13),
+          );
+        },
+      );
+      expect(failRes.deleted, 0);
+      expect(failRes.failedPaths, [track.filePath]);
+      expect(failRes.failureReason, contains('Android restricts deleting files created by other apps'));
+    });
   });
 }

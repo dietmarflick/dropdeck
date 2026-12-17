@@ -70,7 +70,18 @@ void main() {
     expect(find.text('Local Music Library'), findsOneWidget);
     expect(find.text('1 local tracks'), findsOneWidget);
     expect(find.text('Local Music Folders'), findsOneWidget);
+    expect(find.text('Download Folder'), findsOneWidget);
     expect(find.text('Rescan Library'), findsOneWidget);
+
+    controller.settings = controller.settings.copyWith(
+      downloadFolder: '/custom/dropdeck_downloads',
+    );
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+
+    expect(find.text('/custom/dropdeck_downloads'), findsOneWidget);
+    expect(find.byTooltip('Reset download folder'), findsOneWidget);
 
     await tester.tap(find.text('Local Music Folders'));
     await tester.pumpAndSettle();

@@ -297,6 +297,47 @@ class _TrackContextSheetContentState extends State<_TrackContextSheetContent> {
                       await widget.onAddToPlaylist!();
                     },
                   ),
+                if (c.connected &&
+                    rt != null &&
+                    !rt.isCdTrack &&
+                    !rt.isRadioTrack &&
+                    lt == null &&
+                    !c.isTrackDownloaded(rt.sha256)) ...[
+                  if (c.downloadService.itemForSha(rt.sha256)?.isActive == true)
+                    ListTile(
+                      leading: const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      title: const Text('Downloading…'),
+                      trailing: TextButton(
+                        onPressed: () => c.downloadService.cancelTrack(rt.sha256),
+                        child: const Text('Cancel'),
+                      ),
+                    )
+                  else
+                    ListTile(
+                      leading: const Icon(Icons.download_rounded),
+                      title: const Text('Download to device'),
+                      onTap: () async {
+                        final hostContext = Navigator.of(context).context;
+                        Navigator.pop(context);
+                        final res = await c.downloadTracks([rt]);
+                        if (hostContext.mounted) {
+                          final msg = res.error ??
+                              (res.queued > 0
+                                  ? 'Downloading "$title"'
+                                  : (res.alreadyLocal > 0
+                                      ? '"$title" is already on this device'
+                                      : 'Could not queue download'));
+                          ScaffoldMessenger.of(hostContext).showSnackBar(
+                            SnackBar(content: Text(msg)),
+                          );
+                        }
+                      },
+                    ),
+                ],
                 if (widget.onRemoveFromPlaylist != null)
                   ListTile(
                     leading: Icon(

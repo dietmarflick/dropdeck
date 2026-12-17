@@ -16,6 +16,25 @@ class ApiException implements Exception {
   String toString() => 'ApiException($statusCode): $message';
 }
 
+class DownloadCancelledException implements Exception {
+  const DownloadCancelledException();
+
+  @override
+  String toString() => 'Download cancelled';
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+
+  @override
+  void add(Digest data) {
+    value = data;
+  }
+
+  @override
+  void close() {}
+}
+
 class CheckTrackResult {
   final bool exists;
   final Track? track;
@@ -39,6 +58,7 @@ class ApiClient {
       };
 
   String coverUrl(String sha256) => _uri('/api/tracks/$sha256/cover').toString();
+  String downloadUrl(String sha256) => _uri('/api/tracks/$sha256/download').toString();
   String cdCoverUrl(String discId) => _uri('/api/cd/cover', {'disc_id': discId}).toString();
   String radioFaviconUrl(String stationUuid) => _uri('/api/radio/stations/$stationUuid/favicon').toString();
 
@@ -123,6 +143,101 @@ class ApiClient {
     final resp = await http.Response.fromStream(streamedResp);
     final data = _decode(resp);
     return Track.fromJson(data['track'] as Map<String, dynamic>);
+  }
+
+  /// Streams a stored track 1:1 from `/api/tracks/{sha256}/download` into a temporary
+  /// `.part` file, verifies SHA-256 incrementally, and atomically renames to [destinationFile].
+  Future<String> downloadTrack(
+    String sha256Hex,
+    File destinationFile, {
+    void Function(double progress)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    final expectedSha = sha256Hex.trim().toLowerCase();
+    final client = http.Client();
+    final partFile = File('${destinationFile.path}.part');
+    IOSink? sink;
+    var sinkClosed = false;
+
+    try {
+      if (isCancelled?.call() == true) {
+        throw const DownloadCancelledException();
+      }
+      final req = http.Request('GET', _uri('/api/tracks/$expectedSha/download'));
+      req.headers.addAll(authHeaders);
+
+      final streamedResp = await client.send(req);
+      if (streamedResp.statusCode >= 400) {
+        final bodyText = await streamedResp.stream.bytesToString();
+        var msg = bodyText;
+        if (bodyText.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(bodyText);
+            if (decoded is Map<String, dynamic> && decoded['error'] != null) {
+              msg = decoded['error'].toString();
+            }
+          } catch (_) {}
+        }
+        throw ApiException(streamedResp.statusCode, msg);
+      }
+
+      await destinationFile.parent.create(recursive: true);
+      sink = partFile.openWrite();
+
+      final digestSink = _DigestSink();
+      final hashSink = sha256.startChunkedConversion(digestSink);
+      final totalBytes = streamedResp.contentLength ?? 0;
+      var receivedBytes = 0;
+
+      await for (final chunk in streamedResp.stream) {
+        if (isCancelled?.call() == true) {
+          hashSink.close();
+          throw const DownloadCancelledException();
+        }
+        sink.add(chunk);
+        hashSink.add(chunk);
+        receivedBytes += chunk.length;
+        if (totalBytes > 0 && onProgress != null) {
+          onProgress((receivedBytes / totalBytes).clamp(0.0, 1.0));
+        }
+      }
+
+      hashSink.close();
+      await sink.flush();
+      await sink.close();
+      sinkClosed = true;
+
+      if (isCancelled?.call() == true) {
+        throw const DownloadCancelledException();
+      }
+
+      final actualSha = digestSink.value?.toString().toLowerCase() ?? '';
+      if (actualSha.isEmpty || actualSha != expectedSha) {
+        throw StateError(
+          'Downloaded file SHA-256 mismatch (expected $expectedSha, got $actualSha)',
+        );
+      }
+
+      if (await destinationFile.exists()) {
+        await destinationFile.delete();
+      }
+      await partFile.rename(destinationFile.path);
+      return actualSha;
+    } catch (_) {
+      if (sink != null && !sinkClosed) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      try {
+        if (await partFile.exists()) {
+          await partFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    } finally {
+      client.close();
+    }
   }
 
   Future<List<Track>> listTracks({
