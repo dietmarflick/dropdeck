@@ -326,7 +326,12 @@ void main() {
     // Open detail page: all tracks are now downloaded so Download button is disabled.
     await tester.tap(find.text('Road Trip'));
     await tester.pumpAndSettle();
-    final detailDlBtn = tester.widget<IconButton>(find.byTooltip('Download playlist'));
+    final detailDlBtn = tester.widget<IconButton>(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.widgetWithIcon(IconButton, Icons.download_outlined),
+      ),
+    );
     expect(detailDlBtn.onPressed, isNull);
   });
 }
