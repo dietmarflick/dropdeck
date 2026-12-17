@@ -873,6 +873,55 @@ func (s *Store) WipeStaleTracks(ctx context.Context, olderThan time.Time) ([]Tra
 	)
 }
 
+// DeleteTracksBySHA256 deletes tracks matching the given SHA-256 hashes and returns the deleted track stubs.
+func (s *Store) DeleteTracksBySHA256(ctx context.Context, sha256s []string) ([]Track, error) {
+	seen := make(map[string]struct{}, len(sha256s))
+	args := make([]any, 0, len(sha256s))
+	placeholders := make([]string, 0, len(sha256s))
+	for _, raw := range sha256s {
+		sha := strings.ToLower(strings.TrimSpace(raw))
+		if sha == "" {
+			continue
+		}
+		if _, ok := seen[sha]; ok {
+			continue
+		}
+		seen[sha] = struct{}{}
+		args = append(args, sha)
+		placeholders = append(placeholders, "?")
+	}
+	if len(args) == 0 {
+		return nil, nil
+	}
+	return s.deleteTracksWhere(
+		ctx,
+		`sha256 IN (`+strings.Join(placeholders, ",")+`)`,
+		args,
+	)
+}
+
+// DeleteAlbumTracks deletes all tracks belonging to album (and optionally albumArtist)
+// and returns the deleted track stubs.
+func (s *Store) DeleteAlbumTracks(ctx context.Context, album, albumArtist string) ([]Track, error) {
+	normAlbum := strings.ToLower(strings.TrimSpace(album))
+	if normAlbum == "" {
+		return nil, nil
+	}
+	normArtist := strings.ToLower(strings.TrimSpace(albumArtist))
+	if normArtist == "" {
+		return s.deleteTracksWhere(
+			ctx,
+			`LOWER(TRIM(album)) = ?`,
+			[]any{normAlbum},
+		)
+	}
+	return s.deleteTracksWhere(
+		ctx,
+		`LOWER(TRIM(album)) = ? AND LOWER(TRIM(album_artist)) = ?`,
+		[]any{normAlbum, normArtist},
+	)
+}
+
 func (s *Store) deleteTracksWhere(ctx context.Context, where string, args []any) ([]Track, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

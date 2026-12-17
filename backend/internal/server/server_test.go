@@ -1216,3 +1216,143 @@ func TestRadioEndpointsSearchFavoritesPlayAndFavicon(t *testing.T) {
 		t.Fatalf("DELETE favorite failed: %d %s", delRec.Code, delRec.Body.String())
 	}
 }
+
+func TestDeleteTracksAndAlbumsEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	defer pm.Close()
+	hub := ws.NewHub(pm)
+	defer hub.Close()
+	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, "noop")
+	handler := srv.Handler()
+
+	ctx := context.Background()
+	tok, _, err := authSvc.LoginOrRegister(ctx, "alice", "secret")
+	if err != nil {
+		t.Fatalf("register alice: %v", err)
+	}
+
+	// Create 4 tracks across 2 albums.
+	insertTrack := func(sha, album, albumArtist, title string) db.Track {
+		t.Helper()
+		path := libSvc.TrackFilePath(sha, ".wav")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, makeMinimalWAV(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := store.InsertTrack(ctx, db.Track{
+			SHA256:           sha,
+			Ext:              ".wav",
+			OriginalFilename: title + ".wav",
+			Title:            title,
+			Artist:           "Artist",
+			Album:            album,
+			AlbumArtist:      albumArtist,
+			DurationMs:       1000,
+			FileSize:         44,
+			UploadedBy:       "alice",
+		})
+		if err != nil {
+			t.Fatalf("InsertTrack %s: %v", sha, err)
+		}
+		return tr
+	}
+
+	t1 := insertTrack("1111", "Album One", "Artist A", "Track 1")
+	t2 := insertTrack("2222", "Album One", "Artist A", "Track 2")
+	t3 := insertTrack("3333", "Album Two", "Artist B", "Track 3")
+	t4 := insertTrack("4444", "Album Two", "Artist B", "Track 4")
+
+	pl, err := plSvc.Create(ctx, "alice", "Mix", []string{t1.SHA256, t2.SHA256, t3.SHA256, t4.SHA256})
+	if err != nil {
+		t.Fatalf("create playlist: %v", err)
+	}
+	if err := pm.ReplaceQueueAndPlayAt([]db.Track{t1, t2, t3, t4}, 0); err != nil {
+		t.Fatalf("ReplaceQueueAndPlayAt: %v", err)
+	}
+
+	// 1. Delete single track via DELETE /api/tracks/{sha256}
+	healthReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	healthRec := httptest.NewRecorder()
+	handler.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/health failed: %d", healthRec.Code)
+	}
+	var healthBody map[string]any
+	if err := json.Unmarshal(healthRec.Body.Bytes(), &healthBody); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if healthBody["version"] != server.ServerVersion {
+		t.Fatalf("expected health version %q, got %v", server.ServerVersion, healthBody["version"])
+	}
+
+	req1 := httptest.NewRequest(http.MethodDelete, "/api/tracks/1111", nil)
+	req1.Header.Set("Authorization", "Bearer "+tok)
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/tracks/1111 failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+	if _, err := os.Stat(libSvc.TrackFilePath("1111", ".wav")); !os.IsNotExist(err) {
+		t.Fatalf("expected 1111 file removed")
+	}
+
+	// Deleting again returns 404.
+	req404 := httptest.NewRequest(http.MethodDelete, "/api/tracks/1111", nil)
+	req404.Header.Set("Authorization", "Bearer "+tok)
+	rec404 := httptest.NewRecorder()
+	handler.ServeHTTP(rec404, req404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for already deleted track, got %d", rec404.Code)
+	}
+
+	// 2. Delete album via POST /api/albums/delete (removes remaining t2 from Album One).
+	albumBody := bytes.NewBufferString(`{"album":"Album One","album_artist":"Artist A"}`)
+	reqAlb := httptest.NewRequest(http.MethodPost, "/api/albums/delete", albumBody)
+	reqAlb.Header.Set("Authorization", "Bearer "+tok)
+	reqAlb.Header.Set("Content-Type", "application/json")
+	recAlb := httptest.NewRecorder()
+	handler.ServeHTTP(recAlb, reqAlb)
+	if recAlb.Code != http.StatusOK {
+		t.Fatalf("POST /api/albums/delete failed: %d %s", recAlb.Code, recAlb.Body.String())
+	}
+	if _, err := os.Stat(libSvc.TrackFilePath("2222", ".wav")); !os.IsNotExist(err) {
+		t.Fatalf("expected 2222 file removed with album")
+	}
+
+	// 3. Batch delete via POST /api/tracks/delete (removes t3, keeps t4).
+	batchBody := bytes.NewBufferString(`{"sha256s":["3333"]}`)
+	reqBatch := httptest.NewRequest(http.MethodPost, "/api/tracks/delete", batchBody)
+	reqBatch.Header.Set("Authorization", "Bearer "+tok)
+	reqBatch.Header.Set("Content-Type", "application/json")
+	recBatch := httptest.NewRecorder()
+	handler.ServeHTTP(recBatch, reqBatch)
+	if recBatch.Code != http.StatusOK {
+		t.Fatalf("POST /api/tracks/delete failed: %d %s", recBatch.Code, recBatch.Body.String())
+	}
+
+	// Playlist should be pruned down to [4444], and player queue should only have 4444.
+	plAfter, err := plSvc.Get(ctx, "alice", pl.ID)
+	if err != nil || len(plAfter.TrackSHA256s) != 1 || plAfter.TrackSHA256s[0] != "4444" {
+		t.Fatalf("expected playlist pruned to [4444], got %+v (err=%v)", plAfter, err)
+	}
+	if st := pm.State(); len(st.Queue) != 1 || st.Queue[0].SHA256 != "4444" {
+		t.Fatalf("expected player queue pruned to [4444], got %+v", st.Queue)
+	}
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,9 @@ import (
 	"github.com/dropdeck/backend/internal/radio"
 	"github.com/dropdeck/backend/internal/ws"
 )
+
+// ServerVersion is the semantic version reported by /api/health.
+const ServerVersion = "0.8.0"
 
 // Server wires all REST and WebSocket handlers.
 type Server struct {
@@ -84,10 +88,13 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/tracks/check", s.handleCheckTrack)
 	protected.HandleFunc("POST /api/tracks/upload", s.handleUploadTrack)
 	protected.HandleFunc("GET /api/tracks", s.handleListTracks)
+	protected.HandleFunc("DELETE /api/tracks/{sha256}", s.handleDeleteTrack)
+	protected.HandleFunc("POST /api/tracks/delete", s.handleDeleteTracks)
 	protected.HandleFunc("GET /api/tracks/{sha256}/cover", s.handleGetTrackCover)
 	protected.HandleFunc("GET /api/tracks/{sha256}/lyrics", s.handleGetTrackLyrics)
 	protected.HandleFunc("GET /api/artists", s.handleListArtists)
 	protected.HandleFunc("GET /api/albums", s.handleListAlbums)
+	protected.HandleFunc("POST /api/albums/delete", s.handleDeleteAlbum)
 	protected.HandleFunc("GET /api/search", s.handleSearch)
 
 	protected.HandleFunc("GET /api/playlists", s.handleListPlaylists)
@@ -154,6 +161,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":     "ok",
 		"audio_mode": s.audioMode,
+		"version":    ServerVersion,
 	})
 }
 
@@ -381,6 +389,103 @@ func (s *Server) handleListAlbums(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"albums": albums})
+}
+
+func (s *Server) handleDeleteTrack(w http.ResponseWriter, r *http.Request) {
+	sha := strings.ToLower(strings.TrimSpace(r.PathValue("sha256")))
+	if sha == "" {
+		writeError(w, http.StatusBadRequest, "sha256 is required")
+		return
+	}
+	deleted, err := s.store.DeleteTracksBySHA256(r.Context(), []string{sha})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(deleted) == 0 {
+		writeError(w, http.StatusNotFound, "track not found")
+		return
+	}
+	s.finalizeDeletedTracks(r.Context(), deleted)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": len(deleted),
+		"sha256s": []string{deleted[0].SHA256},
+	})
+}
+
+func (s *Server) handleDeleteTracks(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SHA256s []string `json:"sha256s"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if len(req.SHA256s) == 0 {
+		writeError(w, http.StatusBadRequest, "sha256s is required")
+		return
+	}
+	deleted, err := s.store.DeleteTracksBySHA256(r.Context(), req.SHA256s)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	shas := s.finalizeDeletedTracks(r.Context(), deleted)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": len(deleted),
+		"sha256s": shas,
+	})
+}
+
+func (s *Server) handleDeleteAlbum(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Album       string `json:"album"`
+		AlbumArtist string `json:"album_artist"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if strings.TrimSpace(req.Album) == "" {
+		writeError(w, http.StatusBadRequest, "album is required")
+		return
+	}
+	deleted, err := s.store.DeleteAlbumTracks(r.Context(), req.Album, req.AlbumArtist)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	shas := s.finalizeDeletedTracks(r.Context(), deleted)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": len(deleted),
+		"sha256s": shas,
+	})
+}
+
+func (s *Server) finalizeDeletedTracks(ctx context.Context, deleted []db.Track) []string {
+	shas := make([]string, 0, len(deleted))
+	if len(deleted) == 0 {
+		return shas
+	}
+	removedSet := make(map[string]struct{}, len(deleted))
+	for _, t := range deleted {
+		sha := strings.ToLower(t.SHA256)
+		shas = append(shas, sha)
+		removedSet[sha] = struct{}{}
+	}
+	if s.player != nil {
+		s.player.RemoveTracksBySHA256(shas)
+	}
+	if s.playlists != nil {
+		_ = s.playlists.PruneMissingTracks(ctx, removedSet)
+	}
+	for _, t := range deleted {
+		_ = s.library.DeleteTrackFiles(t.SHA256, t.Ext)
+	}
+	if s.hub != nil {
+		s.hub.BroadcastLibraryUpdated("")
+	}
+	return shas
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {

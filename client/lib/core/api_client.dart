@@ -180,6 +180,48 @@ class ApiClient {
         .toList();
   }
 
+  Future<void> deleteTrack(String sha256) async {
+    final resp = await http.delete(
+      _uri('/api/tracks/$sha256'),
+      headers: _headers,
+    );
+    _decode(resp);
+  }
+
+  Future<List<String>> deleteTracks(List<String> sha256s) async {
+    final resp = await http.post(
+      _uri('/api/tracks/delete'),
+      headers: {
+        ..._headers,
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({'sha256s': sha256s}),
+    );
+    final data = _decode(resp);
+    return (data['sha256s'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .toList();
+  }
+
+  Future<List<String>> deleteAlbum(String album, {String? albumArtist}) async {
+    final resp = await http.post(
+      _uri('/api/albums/delete'),
+      headers: {
+        ..._headers,
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({
+        'album': album,
+        if (albumArtist != null && albumArtist.isNotEmpty)
+          'album_artist': albumArtist,
+      }),
+    );
+    final data = _decode(resp);
+    return (data['sha256s'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .toList();
+  }
+
   Future<SearchResult> search({String q = '', String? artist, String? album, String? uploadedBy}) async {
     final params = <String, String>{};
     if (q.isNotEmpty) params['q'] = q;

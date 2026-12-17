@@ -5,6 +5,7 @@ import '../core/background_sync_service.dart';
 import '../core/controller.dart';
 import '../core/models.dart';
 import 'cover_art.dart';
+import 'delete_scope_dialog.dart';
 
 /// Prompts the user to pick a remote playlist and appends either [localTrack]
 /// (syncing it first) or [remoteTrack] to that playlist.
@@ -309,6 +310,32 @@ class _TrackContextSheetContentState extends State<_TrackContextSheetContent> {
                     onTap: () async {
                       Navigator.pop(context);
                       await widget.onRemoveFromPlaylist!();
+                    },
+                  ),
+                if (!starTrack.isCdTrack &&
+                    (lt != null || (c.connected && rt != null)))
+                  ListTile(
+                    leading: Icon(
+                      Icons.delete_outline_rounded,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                    title: Text(
+                      'Delete…',
+                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    ),
+                    onTap: () async {
+                      final hostContext = Navigator.of(context).context;
+                      final libTrack = LibraryTrack(
+                        localTrack: lt,
+                        remoteTrack: rt,
+                      );
+                      Navigator.pop(context);
+                      await confirmAndDeleteTracks(
+                        hostContext,
+                        c,
+                        title: 'Delete "$title"',
+                        tracks: [libTrack],
+                      );
                     },
                   ),
                 ListTile(

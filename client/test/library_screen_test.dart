@@ -16,6 +16,8 @@ class _FakeLibraryApiClient extends ApiClient {
   int? lastReplaceStartIndex;
   int nextCalls = 0;
   final List<Map<String, String?>> queueActions = [];
+  final List<String> deletedTrackShas = [];
+  final List<String> deletedAlbums = [];
 
   _FakeLibraryApiClient({required this.tracks})
       : super(baseUrl: 'http://localhost:8877', token: 'tok', username: 'alice');
@@ -92,6 +94,33 @@ class _FakeLibraryApiClient extends ApiClient {
       queue: tracks,
     );
   }
+
+  @override
+  Future<void> deleteTrack(String sha256) async {
+    deletedTrackShas.add(sha256);
+    tracks.removeWhere((t) => t.sha256 == sha256);
+  }
+
+  @override
+  Future<List<String>> deleteTracks(List<String> sha256s) async {
+    deletedTrackShas.addAll(sha256s);
+    tracks.removeWhere((t) => sha256s.contains(t.sha256));
+    return sha256s;
+  }
+
+  @override
+  Future<List<String>> deleteAlbum(String album, {String? albumArtist}) async {
+    deletedAlbums.add(album);
+    final removed = tracks
+        .where((t) => t.album.toLowerCase() == album.toLowerCase())
+        .map((t) => t.sha256)
+        .toList();
+    tracks.removeWhere((t) => removed.contains(t.sha256));
+    return removed;
+  }
+
+  @override
+  Future<List<Track>> listStarredTracks() async => const [];
 }
 
 void main() {
@@ -391,5 +420,138 @@ void main() {
 
     expect(find.byType(RefreshIndicator), findsOneWidget);
     expect(find.text('Manage Music Folders'), findsOneWidget);
+  });
+
+  testWidgets('Multi-select deletes selected tracks from server across Tracks and Albums',
+      (tester) async {
+    final fakeApi = _FakeLibraryApiClient(
+      tracks: [
+        const Track(
+          sha256: 'sha1',
+          ext: '.mp3',
+          originalFilename: 'one.mp3',
+          title: 'Track One',
+          artist: 'Artist A',
+          album: 'Album Alpha',
+          albumArtist: 'Artist A',
+          trackNumber: 1,
+          durationMs: 120000,
+          fileSize: 1024,
+          uploadedBy: 'alice',
+          uploaders: ['alice'],
+        ),
+        const Track(
+          sha256: 'sha2',
+          ext: '.mp3',
+          originalFilename: 'two.mp3',
+          title: 'Track Two',
+          artist: 'Artist B',
+          album: 'Album Beta',
+          albumArtist: 'Artist B',
+          trackNumber: 1,
+          durationMs: 120000,
+          fileSize: 1024,
+          uploadedBy: 'alice',
+          uploaders: ['alice'],
+        ),
+      ],
+    );
+
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      localEngine: NoopLocalPlaybackEngine(),
+    );
+    addTearDown(controller.dispose);
+    controller.connected = true;
+    controller.remoteTracks = List<Track>.from(fakeApi.tracks);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: LibraryScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Enter multi-select via Albums tab and select across both expanded albums.
+    await tester.tap(find.text('Albums'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Album Alpha'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Album Beta'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Select tracks'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Track One'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Track Two'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('2 selected'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Delete selected (2)'));
+    await tester.pumpAndSettle();
+
+    // Remote-only confirmation dialog appears; confirm Delete.
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    expect(fakeApi.deletedTrackShas, containsAll(['sha1', 'sha2']));
+    expect(controller.remoteTracks, isEmpty);
+  });
+
+  testWidgets('Album menu deletes album from server', (tester) async {
+    final fakeApi = _FakeLibraryApiClient(
+      tracks: [
+        const Track(
+          sha256: 'sha1',
+          ext: '.mp3',
+          originalFilename: 'one.mp3',
+          title: 'Track One',
+          artist: 'Artist A',
+          album: 'Album Alpha',
+          albumArtist: 'Artist A',
+          trackNumber: 1,
+          durationMs: 120000,
+          fileSize: 1024,
+          uploadedBy: 'alice',
+          uploaders: ['alice'],
+        ),
+      ],
+    );
+
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      localEngine: NoopLocalPlaybackEngine(),
+    );
+    addTearDown(controller.dispose);
+    controller.connected = true;
+    controller.remoteTracks = List<Track>.from(fakeApi.tracks);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: LibraryScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Albums'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Album options'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Delete album…'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    expect(fakeApi.deletedAlbums, ['Album Alpha']);
+    expect(controller.remoteTracks, isEmpty);
   });
 }
