@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'api_client.dart';
+import 'download_service_stub.dart'
+    if (dart.library.io) 'download_service_io.dart';
+import 'io_types_stub.dart' if (dart.library.io) 'io_types_io.dart';
 import 'models.dart';
 
 /// Minimal API contract used by [DownloadService] for testability.
@@ -46,18 +48,11 @@ class ApiDownloadBackendClient implements DownloadBackendClient {
   Future<String> computeFileSha256(File file) => api.computeFileSha256(file);
 
   @override
-  Future<bool> fileExists(File file) => file.exists();
+  Future<bool> fileExists(File file) => fileExistsImpl(file);
 
   @override
-  Future<void> verifyDirectoryWritable(String targetDir) async {
-    final dir = Directory(targetDir);
-    await dir.create(recursive: true);
-    final probe = File(
-      p.join(dir.path, '.dropdeck_write_probe_${DateTime.now().microsecondsSinceEpoch}'),
-    );
-    await probe.writeAsBytes(const [], flush: true);
-    await probe.delete();
-  }
+  Future<void> verifyDirectoryWritable(String targetDir) =>
+      verifyDirectoryWritableImpl(targetDir);
 }
 
 typedef DownloadCompletedCallback = Future<void> Function(

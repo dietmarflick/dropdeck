@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
 	"github.com/dropdeck/backend/internal/radio"
+	"github.com/dropdeck/backend/internal/webui"
 	"github.com/dropdeck/backend/internal/ws"
 )
 
@@ -38,6 +41,7 @@ type Server struct {
 	cd        *cd.Service
 	lyrics    *lyrics.Service
 	radio     *radio.Service
+	webFS     fs.FS
 }
 
 func New(
@@ -57,6 +61,7 @@ func New(
 		player:    p,
 		hub:       hub,
 		audioMode: audioMode,
+		webFS:     webui.FS(),
 	}
 }
 
@@ -73,6 +78,11 @@ func (s *Server) SetLyricsService(lyricsSvc *lyrics.Service) {
 // SetRadioService attaches an Internet Radio service to the HTTP server.
 func (s *Server) SetRadioService(radioSvc *radio.Service) {
 	s.radio = radioSvc
+}
+
+// SetWebFS overrides the embedded web UI filesystem (primarily for testing).
+func (s *Server) SetWebFS(fsys fs.FS) {
+	s.webFS = fsys
 }
 
 // Handler returns the root http.Handler with routing and CORS middleware.
@@ -145,7 +155,61 @@ func (s *Server) Handler() http.Handler {
 	protected.Handle("GET /api/ws", s.hub)
 
 	mux.Handle("/api/", s.auth.Middleware(protected))
+	if s.webFS != nil {
+		mux.HandleFunc("/", s.handleWebUI)
+	}
 	return corsMiddleware(mux)
+}
+
+func (s *Server) handleWebUI(w http.ResponseWriter, r *http.Request) {
+	if s.webFS == nil || strings.HasPrefix(r.URL.Path, "/api/") {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if cleanPath != "" && cleanPath != "." && cleanPath != "index.html" {
+		if info, err := fs.Stat(s.webFS, cleanPath); err == nil && !info.IsDir() {
+			http.FileServer(http.FS(s.webFS)).ServeHTTP(w, r)
+			return
+		}
+	}
+
+	f, err := s.webFS.Open("index.html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+
+	rs, ok := f.(io.ReadSeeker)
+	if !ok {
+		data, err := io.ReadAll(f)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+		return
+	}
+
+	info, err := f.Stat()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, "index.html", info.ModTime(), rs)
 }
 
 func corsMiddleware(next http.Handler) http.Handler {

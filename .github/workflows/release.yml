@@ -14,8 +14,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-web:
+    name: Build Client (Web)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2.24.0
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Web assets
+        run: flutter build web --release
+
+      - name: Upload web assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: dropdeck-web-dist
+          path: client/build/web/
+          if-no-files-found: error
+
   build-backend:
     name: Build Backend (linux/arm64)
+    needs: build-web
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -23,6 +53,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Download web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: dropdeck-web-dist
+          path: backend/internal/webui/dist
 
       - name: Setup Go
         uses: actions/setup-go@v5

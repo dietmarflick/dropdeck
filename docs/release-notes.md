@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.10.0
+
+### Highlights
+- **Built-in Web Client & Embedded Server UI (Closes #25)**:
+  - Compiled the Flutter client for Web (`flutter build web --release`) and embedded the static bundle into the CGO-free Go backend binary via `//go:embed` (`backend/internal/webui`), serving the SPA with `index.html` fallback and `Cache-Control: no-cache` for non-`/api/` routes in `Server.Handler()`.
+  - Eliminated direct `dart:io`, `dart:isolate`, and `web_socket_channel/io.dart` dependencies across the Flutter client using `if (dart.library.io)` conditional imports (`*_io.dart` / `*_stub.dart`), stubbing local library scanning, local playback (`NoopLocalPlaybackEngine`), UDP LAN discovery, and local cover-art file reads on Web.
+  - Defaulted the Web client server URL to `Uri.base.origin`, added browser-based audio file uploads via `file_picker` (`ApiClient.computeBytesSha256` & `ApiClient.uploadBytes` with `/api/tracks/check` deduplication), disabled track downloads on Web, and hid LAN scan and local music library settings in `SettingsScreen` on Web.
+  - Updated CI (`.github/workflows/ci.yml`) and release automation (`.github/workflows/release.yml`) to build Flutter Web assets and embed them into `dropdeck-linux-arm64` and `dropdeck-linux-amd64` release binaries.
+
+---
+
 ## v0.9.1
 
 ### Fixes & Improvements

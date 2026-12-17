@@ -1,10 +1,12 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
+import 'api_client_stub.dart' if (dart.library.io) 'api_client_io.dart';
+import 'io_types_stub.dart' if (dart.library.io) 'io_types_io.dart';
 import 'models.dart';
 
 class ApiException implements Exception {
@@ -21,18 +23,6 @@ class DownloadCancelledException implements Exception {
 
   @override
   String toString() => 'Download cancelled';
-}
-
-class _DigestSink implements Sink<Digest> {
-  Digest? value;
-
-  @override
-  void add(Digest data) {
-    value = data;
-  }
-
-  @override
-  void close() {}
 }
 
 class CheckTrackResult {
@@ -112,36 +102,41 @@ class ApiClient {
     );
   }
 
-  Future<String> computeFileSha256(File file) async {
-    final digest = await sha256.bind(file.openRead()).first;
-    return digest.toString();
+  String computeBytesSha256(List<int> bytes) {
+    return sha256.convert(bytes).toString();
   }
 
-  Future<Track> uploadFile(File file, {void Function(double progress)? onProgress}) async {
-    final totalBytes = await file.length();
-    final req = http.StreamedRequest('POST', _uri('/api/tracks/upload'));
-    if (token != null && token!.isNotEmpty) {
-      req.headers['Authorization'] = 'Bearer $token';
-    }
-    req.headers['X-Filename'] = p.basename(file.path);
-    req.contentLength = totalBytes;
-
-    var sent = 0;
-    file.openRead().listen(
-      (chunk) {
-        sent += chunk.length;
-        req.sink.add(chunk);
-        if (totalBytes > 0 && onProgress != null) {
-          onProgress((sent / totalBytes).clamp(0.0, 1.0));
-        }
+  Future<Track> uploadBytes(
+    String filename,
+    Uint8List bytes, {
+    void Function(double progress)? onProgress,
+  }) async {
+    onProgress?.call(0.1);
+    final resp = await http.post(
+      _uri('/api/tracks/upload'),
+      headers: {
+        ...authHeaders,
+        'X-Filename': p.basename(filename),
+        'Content-Type': 'application/octet-stream',
       },
-      onDone: () => req.sink.close(),
-      onError: (e) => req.sink.addError(e),
+      body: bytes,
     );
-
-    final streamedResp = await req.send();
-    final resp = await http.Response.fromStream(streamedResp);
+    onProgress?.call(1.0);
     final data = _decode(resp);
+    return Track.fromJson(data['track'] as Map<String, dynamic>);
+  }
+
+  Future<String> computeFileSha256(File file) => computeFileSha256Impl(file);
+
+  Future<Track> uploadFile(File file, {void Function(double progress)? onProgress}) async {
+    final data = await uploadFileImpl(
+      file,
+      uri: _uri('/api/tracks/upload'),
+      authHeaders: authHeaders,
+      filename: p.basename(file.path),
+      decodeBody: _decodeRaw,
+      onProgress: onProgress,
+    );
     return Track.fromJson(data['track'] as Map<String, dynamic>);
   }
 
@@ -152,92 +147,16 @@ class ApiClient {
     File destinationFile, {
     void Function(double progress)? onProgress,
     bool Function()? isCancelled,
-  }) async {
+  }) {
     final expectedSha = sha256Hex.trim().toLowerCase();
-    final client = http.Client();
-    final partFile = File('${destinationFile.path}.part');
-    IOSink? sink;
-    var sinkClosed = false;
-
-    try {
-      if (isCancelled?.call() == true) {
-        throw const DownloadCancelledException();
-      }
-      final req = http.Request('GET', _uri('/api/tracks/$expectedSha/download'));
-      req.headers.addAll(authHeaders);
-
-      final streamedResp = await client.send(req);
-      if (streamedResp.statusCode >= 400) {
-        final bodyText = await streamedResp.stream.bytesToString();
-        var msg = bodyText;
-        if (bodyText.isNotEmpty) {
-          try {
-            final decoded = jsonDecode(bodyText);
-            if (decoded is Map<String, dynamic> && decoded['error'] != null) {
-              msg = decoded['error'].toString();
-            }
-          } catch (_) {}
-        }
-        throw ApiException(streamedResp.statusCode, msg);
-      }
-
-      await destinationFile.parent.create(recursive: true);
-      sink = partFile.openWrite();
-
-      final digestSink = _DigestSink();
-      final hashSink = sha256.startChunkedConversion(digestSink);
-      final totalBytes = streamedResp.contentLength ?? 0;
-      var receivedBytes = 0;
-
-      await for (final chunk in streamedResp.stream) {
-        if (isCancelled?.call() == true) {
-          hashSink.close();
-          throw const DownloadCancelledException();
-        }
-        sink.add(chunk);
-        hashSink.add(chunk);
-        receivedBytes += chunk.length;
-        if (totalBytes > 0 && onProgress != null) {
-          onProgress((receivedBytes / totalBytes).clamp(0.0, 1.0));
-        }
-      }
-
-      hashSink.close();
-      await sink.flush();
-      await sink.close();
-      sinkClosed = true;
-
-      if (isCancelled?.call() == true) {
-        throw const DownloadCancelledException();
-      }
-
-      final actualSha = digestSink.value?.toString().toLowerCase() ?? '';
-      if (actualSha.isEmpty || actualSha != expectedSha) {
-        throw StateError(
-          'Downloaded file SHA-256 mismatch (expected $expectedSha, got $actualSha)',
-        );
-      }
-
-      if (await destinationFile.exists()) {
-        await destinationFile.delete();
-      }
-      await partFile.rename(destinationFile.path);
-      return actualSha;
-    } catch (_) {
-      if (sink != null && !sinkClosed) {
-        try {
-          await sink.close();
-        } catch (_) {}
-      }
-      try {
-        if (await partFile.exists()) {
-          await partFile.delete();
-        }
-      } catch (_) {}
-      rethrow;
-    } finally {
-      client.close();
-    }
+    return downloadTrackImpl(
+      expectedSha,
+      destinationFile,
+      uri: _uri('/api/tracks/$expectedSha/download'),
+      authHeaders: authHeaders,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+    );
   }
 
   Future<List<Track>> listTracks({
@@ -618,11 +537,14 @@ class ApiClient {
     return PlayerState.fromJson(_decode(resp));
   }
 
-  Map<String, dynamic> _decode(http.Response resp) {
-    final decoded = resp.body.isNotEmpty ? jsonDecode(resp.body) : <String, dynamic>{};
-    if (resp.statusCode >= 400) {
-      final msg = decoded is Map<String, dynamic> ? (decoded['error']?.toString() ?? resp.body) : resp.body;
-      throw ApiException(resp.statusCode, msg);
+  Map<String, dynamic> _decode(http.Response resp) =>
+      _decodeRaw(resp.statusCode, resp.body);
+
+  Map<String, dynamic> _decodeRaw(int statusCode, String body) {
+    final decoded = body.isNotEmpty ? jsonDecode(body) : <String, dynamic>{};
+    if (statusCode >= 400) {
+      final msg = decoded is Map<String, dynamic> ? (decoded['error']?.toString() ?? body) : body;
+      throw ApiException(statusCode, msg);
     }
     return decoded as Map<String, dynamic>;
   }

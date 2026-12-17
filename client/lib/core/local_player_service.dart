@@ -235,7 +235,8 @@ class LocalPlayerService extends ChangeNotifier {
   StreamSubscription? _doneSub;
 
   LocalPlayerService({LocalPlaybackEngine? engine})
-      : _engine = engine ?? JustAudioPlaybackEngine() {
+      : _engine = engine ??
+            (kIsWeb ? NoopLocalPlaybackEngine() : JustAudioPlaybackEngine()) {
     _posSub = _engine.positionStream.listen((pos) {
       if (_state.status != 'stopped') {
         _state = _state.copyWith(positionMs: pos.inMilliseconds);

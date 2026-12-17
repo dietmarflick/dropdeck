@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/dropdeck/backend/internal/auth"
@@ -1419,5 +1420,85 @@ func TestDownloadTrack(t *testing.T) {
 	}
 	if gotSha := dlRec.Header().Get("X-Track-SHA256"); gotSha != sumHex {
 		t.Fatalf("expected X-Track-SHA256 %q, got %q", sumHex, gotSha)
+	}
+}
+
+func TestWebUIServingAndSPAFallback(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	defer pm.Close()
+	hub := ws.NewHub(pm)
+	defer hub.Close()
+
+	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, "noop")
+	srv.SetWebFS(fstest.MapFS{
+		"index.html":   {Data: []byte("<html><body>DropDeck Web</body></html>")},
+		"main.dart.js": {Data: []byte("console.log('dropdeck');")},
+	})
+	handler := srv.Handler()
+
+	// Root serves index.html with Cache-Control: no-cache
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status: got %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "DropDeck Web") {
+		t.Fatalf("GET / body mismatch: %q", rec.Body.String())
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("GET / Cache-Control: got %q, want no-cache", cc)
+	}
+
+	// Static asset serves exact file
+	assetReq := httptest.NewRequest(http.MethodGet, "/main.dart.js", nil)
+	assetRec := httptest.NewRecorder()
+	handler.ServeHTTP(assetRec, assetReq)
+	if assetRec.Code != http.StatusOK {
+		t.Fatalf("GET /main.dart.js status: got %d, want 200", assetRec.Code)
+	}
+	if !strings.Contains(assetRec.Body.String(), "console.log('dropdeck')") {
+		t.Fatalf("GET /main.dart.js body mismatch: %q", assetRec.Body.String())
+	}
+
+	// Unknown non-/api/ path falls back to index.html for SPA routing
+	spaReq := httptest.NewRequest(http.MethodGet, "/playlists/123", nil)
+	spaRec := httptest.NewRecorder()
+	handler.ServeHTTP(spaRec, spaReq)
+	if spaRec.Code != http.StatusOK {
+		t.Fatalf("GET /playlists/123 status: got %d, want 200", spaRec.Code)
+	}
+	if !strings.Contains(spaRec.Body.String(), "DropDeck Web") {
+		t.Fatalf("GET /playlists/123 body mismatch: %q", spaRec.Body.String())
+	}
+
+	// /api/ routes are never shadowed by SPA fallback
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	apiRec := httptest.NewRecorder()
+	handler.ServeHTTP(apiRec, apiReq)
+	if apiRec.Code != http.StatusOK || !strings.Contains(apiRec.Body.String(), `"status":"ok"`) {
+		t.Fatalf("GET /api/health unexpected: %d %s", apiRec.Code, apiRec.Body.String())
+	}
+
+	unknownAPIReq := httptest.NewRequest(http.MethodGet, "/api/does-not-exist", nil)
+	unknownAPIRec := httptest.NewRecorder()
+	handler.ServeHTTP(unknownAPIRec, unknownAPIReq)
+	if unknownAPIRec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/does-not-exist expected 401 from auth middleware, got %d", unknownAPIRec.Code)
 	}
 }

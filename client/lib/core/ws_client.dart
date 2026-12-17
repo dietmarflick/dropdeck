@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'models.dart';
+import 'ws_channel_stub.dart' if (dart.library.io) 'ws_channel_io.dart';
 
 class WsClient {
   WebSocketChannel? _channel;
@@ -68,10 +68,7 @@ class WsClient {
       queryParameters: {'token': _token!},
     );
 
-    final channel = IOWebSocketChannel.connect(
-      wsUri,
-      pingInterval: const Duration(seconds: 20),
-    );
+    final channel = connectWebSocketChannel(wsUri);
     _channel = channel;
 
     channel.ready.then((_) {

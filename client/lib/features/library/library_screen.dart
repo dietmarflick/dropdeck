@@ -1,3 +1,5 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -25,6 +27,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   final TextEditingController _searchCtrl = TextEditingController();
   LibraryFilter _filter = LibraryFilter.off;
   bool _selectionMode = false;
+  bool _uploading = false;
   final Set<String> _selectedIds = {};
 
   @override
@@ -203,7 +206,66 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Future<void> _pickAndUploadFiles() async {
+    final c = widget.controller;
+    if (!c.connected || _uploading) return;
+
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.audio,
+      allowMultiple: true,
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty || !mounted) return;
+
+    setState(() => _uploading = true);
+    var uploaded = 0;
+    var claimed = 0;
+    var failed = 0;
+    String? lastError;
+
+    try {
+      for (final file in result.files) {
+        final bytes = file.bytes;
+        if (bytes == null) {
+          failed++;
+          lastError ??= 'Could not read ${file.name}';
+          continue;
+        }
+        try {
+          final sha = c.api.computeBytesSha256(bytes);
+          final check = await c.api.checkTrack(sha, file.name);
+          if (check.exists) {
+            claimed++;
+          } else {
+            await c.api.uploadBytes(file.name, bytes);
+            uploaded++;
+          }
+        } catch (e) {
+          failed++;
+          lastError ??= e.toString();
+        }
+      }
+      await c.refreshRemoteLibrary();
+    } finally {
+      if (mounted) {
+        setState(() => _uploading = false);
+      }
+    }
+
+    if (!mounted) return;
+    final parts = <String>[
+      if (uploaded > 0) 'Uploaded $uploaded',
+      if (claimed > 0) '$claimed already on server',
+      if (failed > 0) '$failed failed',
+    ];
+    final msg = parts.isNotEmpty
+        ? parts.join(' • ')
+        : (lastError ?? 'No files uploaded');
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   bool _hasDownloadableTracks(List<LibraryTrack> tracks) {
+    if (kIsWeb) return false;
     final c = widget.controller;
     if (!c.connected) return false;
     return tracks.any(
@@ -441,6 +503,18 @@ class _LibraryScreenState extends State<LibraryScreen>
                         ),
                       ),
                       const SizedBox(width: 4),
+                      if (c.connected)
+                        IconButton(
+                          tooltip: 'Upload tracks',
+                          icon: _uploading
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.upload_file),
+                          onPressed: _uploading ? null : _pickAndUploadFiles,
+                        ),
                       IconButton(
                         tooltip: 'Select tracks',
                         icon: const Icon(Icons.checklist),
@@ -567,7 +641,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 ? null
                 : () => _toggleSelectAll(visibleTracks),
           ),
-          if (c.connected)
+          if (c.connected && !kIsWeb)
             IconButton(
               tooltip: 'Sync selected ($syncableCount)',
               icon: const Icon(Icons.cloud_upload_outlined),
@@ -575,7 +649,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                   ? null
                   : () => _syncTracks(selectedTracks, exitSelectionOnDone: true),
             ),
-          if (c.connected)
+          if (c.connected && !kIsWeb)
             IconButton(
               tooltip: 'Download selected ($downloadableCount)',
               icon: const Icon(Icons.download_outlined),
@@ -623,6 +697,9 @@ class _LibraryScreenState extends State<LibraryScreen>
   }
 
   Widget _buildSyncBanner(BuildContext context) {
+    if (kIsWeb) {
+      return const SizedBox.shrink();
+    }
     final c = widget.controller;
     if (!c.connected) {
       return const SizedBox.shrink();
@@ -676,6 +753,9 @@ class _LibraryScreenState extends State<LibraryScreen>
   }
 
   Widget _buildDownloadBanner(BuildContext context) {
+    if (kIsWeb) {
+      return const SizedBox.shrink();
+    }
     final c = widget.controller;
     if (!c.connected) {
       return const SizedBox.shrink();

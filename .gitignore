@@ -15,6 +15,8 @@ Thumbs.db
 # Go
 backend/bin/
 backend/dist/
+backend/internal/webui/dist/*
+!backend/internal/webui/dist/.gitkeep
 *.exe
 *.test
 *.out

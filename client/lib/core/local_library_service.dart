@@ -1,12 +1,5 @@
-import 'dart:io';
-import 'dart:isolate';
-
-import 'package:crypto/crypto.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
-
-import 'local_tag_reader.dart';
+import 'local_library_service_stub.dart'
+    if (dart.library.io) 'local_library_service_io.dart';
 import 'models.dart';
 
 class LocalLibraryScanResult {
@@ -29,96 +22,29 @@ class LocalLibraryService {
   String _cachedDefaultDownloadDir = '';
 
   /// Returns default music directories for the current operating system.
-  List<String> defaultMusicDirectories() {
-    final dirs = <String>[];
-    if (Platform.isAndroid) {
-      dirs.add('/storage/emulated/0/Music');
-      dirs.add('/storage/emulated/0/Download');
-    } else if (Platform.isLinux || Platform.isMacOS) {
-      final home = Platform.environment['HOME'];
-      if (home != null && home.isNotEmpty) {
-        dirs.add(p.join(home, 'Music'));
-      }
-    } else if (Platform.isWindows) {
-      final profile = Platform.environment['USERPROFILE'];
-      if (profile != null && profile.isNotEmpty) {
-        dirs.add(p.join(profile, 'Music'));
-      }
-    }
-    return dirs;
-  }
+  List<String> defaultMusicDirectories() => defaultMusicDirectoriesImpl();
 
   /// Synchronous best-effort default download folder (returns cached Android path
   /// after [resolveDefaultDownloadDirectory] has completed, or desktop `<Music>/DropDeck`).
-  String defaultDownloadDirectorySync() {
-    if (_cachedDefaultDownloadDir.isNotEmpty) {
-      return _cachedDefaultDownloadDir;
-    }
-    if (Platform.isLinux || Platform.isMacOS) {
-      final home = Platform.environment['HOME'];
-      if (home != null && home.isNotEmpty) {
-        return p.join(home, 'Music', 'DropDeck');
-      }
-    } else if (Platform.isWindows) {
-      final profile = Platform.environment['USERPROFILE'];
-      if (profile != null && profile.isNotEmpty) {
-        return p.join(profile, 'Music', 'DropDeck');
-      }
-    }
-    return '';
-  }
+  String defaultDownloadDirectorySync() =>
+      defaultDownloadDirectorySyncImpl(_cachedDefaultDownloadDir);
 
   /// Resolves the Play-Store-compliant default download directory:
   /// - Android: app-specific external Music directory (`.../files/Music/DropDeck`),
   ///   falling back to `<ApplicationDocuments>/Music/DropDeck`.
   /// - Desktop: `<Music>/DropDeck`.
   Future<String> resolveDefaultDownloadDirectory() async {
-    if (_cachedDefaultDownloadDir.isNotEmpty) {
-      return _cachedDefaultDownloadDir;
-    }
-    if (Platform.isAndroid) {
-      try {
-        final dirs = await getExternalStorageDirectories(type: StorageDirectory.music);
-        if (dirs != null && dirs.isNotEmpty) {
-          _cachedDefaultDownloadDir = p.normalize(p.join(dirs.first.path, 'DropDeck'));
-          return _cachedDefaultDownloadDir;
-        }
-        final docDir = await getApplicationDocumentsDirectory();
-        _cachedDefaultDownloadDir = p.normalize(p.join(docDir.path, 'Music', 'DropDeck'));
-        return _cachedDefaultDownloadDir;
-      } catch (_) {
-        return '';
-      }
-    }
-    _cachedDefaultDownloadDir = defaultDownloadDirectorySync();
+    _cachedDefaultDownloadDir =
+        await resolveDefaultDownloadDirectoryImpl(_cachedDefaultDownloadDir);
     return _cachedDefaultDownloadDir;
   }
 
   /// Requests audio/storage permission on Android. Returns true on desktop or when granted.
-  Future<bool> ensureAudioPermission() async {
-    if (!Platform.isAndroid) return true;
-    try {
-      final audioStatus = await Permission.audio.request();
-      if (audioStatus.isGranted) return true;
-      final storageStatus = await Permission.storage.request();
-      return storageStatus.isGranted;
-    } catch (_) {
-      // Fall back gracefully in headless/test environments without platform channels.
-      return true;
-    }
-  }
+  Future<bool> ensureAudioPermission() => ensureAudioPermissionImpl();
 
   /// Requests legacy storage write permission (used for Android <=10).
   /// Never requests `MANAGE_EXTERNAL_STORAGE` so the app stays Play Store compliant.
-  Future<bool> ensureLegacyWritePermission() async {
-    if (!Platform.isAndroid) return true;
-    try {
-      final status = await Permission.storage.request();
-      return status.isGranted;
-    } catch (_) {
-      return true;
-    }
-  }
+  Future<bool> ensureLegacyWritePermission() => ensureLegacyWritePermissionImpl();
 
   /// Scans default + custom folders for local audio files.
   /// Set [includeDefaults] to false and [requestPermissions] to false in tests.
@@ -126,90 +52,13 @@ class LocalLibraryService {
     List<String> customFolders = const [],
     bool includeDefaults = true,
     bool requestPermissions = true,
-  }) async {
-    if (requestPermissions) {
-      final granted = await ensureAudioPermission();
-      if (!granted) {
-        return const LocalLibraryScanResult(permissionDenied: true);
-      }
-    }
-
-    final rawDirs = <String>[
-      if (includeDefaults) ...defaultMusicDirectories(),
-      ...customFolders,
-    ];
-
-    final uniqueDirs = <String>[];
-    final seenDirs = <String>{};
-    for (final d in rawDirs) {
-      final normalized = p.normalize(d.trim());
-      if (normalized.isNotEmpty && seenDirs.add(normalized)) {
-        uniqueDirs.add(normalized);
-      }
-    }
-
-    // Avoid redundantly walking subdirectories already covered by an ancestor directory.
-    final scanDirs = uniqueDirs
-        .where(
-          (d) => !uniqueDirs.any((other) => other != d && p.isWithin(other, d)),
-        )
-        .toList();
-
-    final tracks = await Isolate.run(() => _scanDirectoriesSync(scanDirs));
-    return LocalLibraryScanResult(
-      tracks: tracks,
-      scannedDirectories: uniqueDirs,
-      permissionDenied: false,
+  }) {
+    return scanLocalLibraryImpl(
+      defaultDirs: defaultMusicDirectories(),
+      customFolders: customFolders,
+      includeDefaults: includeDefaults,
+      requestPermissions: requestPermissions,
     );
-  }
-
-  static Future<List<LocalTrack>> _scanDirectoriesSync(List<String> directories) async {
-    final seenPaths = <String>{};
-    final tracks = <LocalTrack>[];
-
-    for (final dirPath in directories) {
-      final dir = Directory(dirPath);
-      if (!await dir.exists()) continue;
-
-      try {
-        await for (final entity in dir.list(recursive: true, followLinks: false)) {
-          if (entity is! File) continue;
-          final ext = p.extension(entity.path).toLowerCase();
-          if (!supportedExtensions.contains(ext)) continue;
-
-          final canonical = p.normalize(entity.path);
-          if (!seenPaths.add(canonical)) continue;
-
-          int size = 0;
-          try {
-            size = await entity.length();
-          } catch (_) {
-            continue;
-          }
-
-          final meta = await LocalTagReader.readFile(entity);
-          tracks.add(
-            LocalTrack(
-              filePath: canonical,
-              filename: p.basename(canonical),
-              ext: ext,
-              fileSize: size,
-              tagTitle: meta.title,
-              tagArtist: meta.artist,
-              tagAlbum: meta.album,
-              tagAlbumArtist: meta.albumArtist,
-              trackNumber: meta.trackNumber,
-              durationMs: meta.durationMs,
-            ),
-          );
-        }
-      } catch (_) {
-        // Skip unreadable directories without aborting the entire scan.
-      }
-    }
-
-    tracks.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-    return tracks;
   }
 
   /// Filters local tracks by a search query across title, filename, artist, and album.
@@ -463,55 +312,6 @@ class LocalLibraryService {
   static Future<Map<String, CachedFileHash>> computeMissingSha256s(
     List<LocalTrack> tracks,
     Map<String, CachedFileHash> existingCache,
-  ) {
-    final paths = tracks.map((t) => t.filePath).toList(growable: false);
-    final rawCache = <String, Map<String, Object>>{
-      for (final e in existingCache.entries)
-        e.key: {
-          'size': e.value.size,
-          'modified_ms': e.value.modifiedMs,
-          'sha256': e.value.sha256,
-        },
-    };
-    return Isolate.run(() async {
-      final next = <String, CachedFileHash>{};
-      for (final filePath in paths) {
-        final file = File(filePath);
-        FileStat stat;
-        try {
-          stat = await file.stat();
-        } catch (_) {
-          continue;
-        }
-        if (stat.type != FileSystemEntityType.file) continue;
-        final size = stat.size;
-        final modifiedMs = stat.modified.millisecondsSinceEpoch;
-        final cached = rawCache[filePath];
-        if (cached != null &&
-            cached['size'] == size &&
-            cached['modified_ms'] == modifiedMs) {
-          final cachedSha = (cached['sha256'] as String? ?? '').toLowerCase();
-          if (cachedSha.isNotEmpty) {
-            next[filePath] = CachedFileHash(
-              size: size,
-              modifiedMs: modifiedMs,
-              sha256: cachedSha,
-            );
-            continue;
-          }
-        }
-        try {
-          final digest = await sha256.bind(file.openRead()).first;
-          next[filePath] = CachedFileHash(
-            size: size,
-            modifiedMs: modifiedMs,
-            sha256: digest.toString().toLowerCase(),
-          );
-        } catch (_) {
-          // Skip unreadable files without aborting the batch.
-        }
-      }
-      return next;
-    });
-  }
+  ) =>
+      computeMissingSha256sImpl(tracks, existingCache);
 }

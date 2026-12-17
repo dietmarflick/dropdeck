@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
@@ -73,12 +74,18 @@ class SettingsService {
   static const _kRadioCountryCode = 'dropdeck_radio_country_code';
   static const _kRadioSearchScope = 'dropdeck_radio_search_scope';
 
+  static String get defaultBaseUrl =>
+      kIsWeb ? Uri.base.origin : 'http://localhost:8877';
+
   Future<ConnectionSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
     final scopeStr = prefs.getString(_kRadioSearchScope);
     final scope = scopeStr == 'international' ? 'international' : 'country';
+    final savedUrl = prefs.getString(_kBaseUrl);
+    final effectiveUrl =
+        (savedUrl != null && savedUrl.trim().isNotEmpty) ? savedUrl : defaultBaseUrl;
     return ConnectionSettings(
-      baseUrl: prefs.getString(_kBaseUrl) ?? 'http://localhost:8877',
+      baseUrl: effectiveUrl,
       username: prefs.getString(_kUsername) ?? '',
       password: prefs.getString(_kPassword) ?? '',
       token: prefs.getString(_kToken) ?? '',

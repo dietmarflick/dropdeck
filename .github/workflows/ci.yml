@@ -70,3 +70,6 @@ jobs:
 
       - name: Test
         run: flutter test
+
+      - name: Build Web
+        run: flutter build web --release
