@@ -438,6 +438,7 @@ void main() {
           durationMs: 120000,
           fileSize: 1024,
           uploadedBy: 'alice',
+          uploaders: ['alice'],
         ),
         const Track(
           sha256: 'sha2',
@@ -451,6 +452,7 @@ void main() {
           durationMs: 120000,
           fileSize: 1024,
           uploadedBy: 'alice',
+          uploaders: ['alice'],
         ),
       ],
     );
@@ -516,6 +518,7 @@ void main() {
           durationMs: 120000,
           fileSize: 1024,
           uploadedBy: 'alice',
+          uploaders: ['alice'],
         ),
       ],
     );
