@@ -209,7 +209,10 @@ void main() {
       const serial = 0x12345678;
       final stream = BytesBuilder()
         ..add(buildOggPage(
-          ascii.encode('OpusHead\x01\x02\x00\x00\x80\xBB\x00\x00\x00\x00\x00'),
+          [
+            ...ascii.encode('OpusHead'),
+            0x01, 0x02, 0x00, 0x00, 0x80, 0xBB, 0x00, 0x00, 0x00, 0x00, 0x00,
+          ],
           segments: [19],
           serial: serial,
           seqNo: 0,
