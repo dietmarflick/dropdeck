@@ -1,4 +1,5 @@
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
@@ -47,7 +48,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _cdBitrate = cdSet.bitrateKbps;
     _tagCtrl = TextEditingController(text: cdSet.tag);
     _deviceCtrl = TextEditingController(text: cdSet.device);
-    if (!widget.controller.connected && widget.autoScanLan) {
+    if (!kIsWeb && !widget.controller.connected && widget.autoScanLan) {
       _scanLan();
     } else if (widget.controller.connected && widget.controller.cdSettings == null) {
       widget.controller.loadCdSettings();
@@ -237,51 +238,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Text('Local Network Servers', style: Theme.of(context).textTheme.titleSmall),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: _scanningLan ? null : _scanLan,
-              icon: _scanningLan
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.radar, size: 18),
-              label: Text(_scanningLan ? 'Scanning...' : 'Scan LAN'),
-            ),
-          ],
-        ),
-        if (_discovered.isNotEmpty)
-          Card(
-            child: Column(
-              children: _discovered
-                  .map(
-                    (srv) => ListTile(
-                      dense: true,
-                      leading: const Icon(Icons.dns),
-                      title: Text(srv.name),
-                      subtitle: Text('${srv.baseUrl} • audio: ${srv.audioMode}'),
-                      trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                      onTap: () {
-                        setState(() {
-                          _urlCtrl.text = srv.baseUrl;
-                          _dirty = true;
-                        });
-                      },
-                    ),
-                  )
-                  .toList(),
-            ),
-          )
-        else if (!_scanningLan)
-          Text(
-            'No DropDeck servers discovered yet. Tap Scan LAN or enter URL manually.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
+        if (!kIsWeb) ...[
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Text('Local Network Servers', style: Theme.of(context).textTheme.titleSmall),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: _scanningLan ? null : _scanLan,
+                icon: _scanningLan
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.radar, size: 18),
+                label: Text(_scanningLan ? 'Scanning...' : 'Scan LAN'),
+              ),
+            ],
           ),
+          if (_discovered.isNotEmpty)
+            Card(
+              child: Column(
+                children: _discovered
+                    .map(
+                      (srv) => ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.dns),
+                        title: Text(srv.name),
+                        subtitle: Text('${srv.baseUrl} • audio: ${srv.audioMode}'),
+                        trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+                        onTap: () {
+                          setState(() {
+                            _urlCtrl.text = srv.baseUrl;
+                            _dirty = true;
+                          });
+                        },
+                      ),
+                    )
+                    .toList(),
+              ),
+            )
+          else if (!_scanningLan)
+            Text(
+              'No DropDeck servers discovered yet. Tap Scan LAN or enter URL manually.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
+            ),
+        ],
         const SizedBox(height: 16),
         TextField(
           controller: _urlCtrl,
@@ -349,102 +352,104 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
             ],
           ),
-        const SizedBox(height: 28),
-        const Divider(),
-        const SizedBox(height: 16),
-        Text('Local Music Library', style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 10),
-        Card(
-          child: Column(
+        if (!kIsWeb) ...[
+          const SizedBox(height: 28),
+          const Divider(),
+          const SizedBox(height: 16),
+          Text('Local Music Library', style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 10),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.library_music_outlined),
+                  title: Text(
+                    c.scanningLocal
+                        ? 'Scanning local library...'
+                        : '${c.localTracks.length} local tracks',
+                  ),
+                  subtitle: Text(
+                    '${defaultDirs.length} default • ${customDirs.length} custom folders',
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.folder_open),
+                  title: const Text('Local Music Folders'),
+                  subtitle: Text(
+                    customDirs.isEmpty
+                        ? 'Using default music folders'
+                        : customDirs.join(', '),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showLocalFoldersDialog(context, c),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.download_for_offline_outlined),
+                  title: const Text('Download Folder'),
+                  subtitle: Text(
+                    c.effectiveDownloadFolder.isNotEmpty
+                        ? (c.settings.downloadFolder.trim().isEmpty
+                            ? '${c.effectiveDownloadFolder} (default)'
+                            : c.effectiveDownloadFolder)
+                        : 'Default app music folder',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (c.settings.downloadFolder.trim().isNotEmpty)
+                        IconButton(
+                          tooltip: 'Reset download folder',
+                          icon: const Icon(Icons.restore, size: 18),
+                          onPressed: () => c.setDownloadFolder(''),
+                        ),
+                      const Icon(Icons.chevron_right),
+                    ],
+                  ),
+                  onTap: () async {
+                    final picked = await FilePicker.platform.getDirectoryPath(
+                      dialogTitle: 'Select Download Folder',
+                    );
+                    if (picked != null && picked.trim().isNotEmpty) {
+                      await c.setDownloadFolder(picked);
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
             children: [
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.library_music_outlined),
-                title: Text(
-                  c.scanningLocal
-                      ? 'Scanning local library...'
-                      : '${c.localTracks.length} local tracks',
-                ),
-                subtitle: Text(
-                  '${defaultDirs.length} default • ${customDirs.length} custom folders',
-                ),
+              FilledButton.tonalIcon(
+                onPressed: () => showLocalFoldersDialog(context, c),
+                icon: const Icon(Icons.folder_open),
+                label: const Text('Manage Folders'),
               ),
-              const Divider(height: 1),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.folder_open),
-                title: const Text('Local Music Folders'),
-                subtitle: Text(
-                  customDirs.isEmpty
-                      ? 'Using default music folders'
-                      : customDirs.join(', '),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => showLocalFoldersDialog(context, c),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.download_for_offline_outlined),
-                title: const Text('Download Folder'),
-                subtitle: Text(
-                  c.effectiveDownloadFolder.isNotEmpty
-                      ? (c.settings.downloadFolder.trim().isEmpty
-                          ? '${c.effectiveDownloadFolder} (default)'
-                          : c.effectiveDownloadFolder)
-                      : 'Default app music folder',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (c.settings.downloadFolder.trim().isNotEmpty)
-                      IconButton(
-                        tooltip: 'Reset download folder',
-                        icon: const Icon(Icons.restore, size: 18),
-                        onPressed: () => c.setDownloadFolder(''),
-                      ),
-                    const Icon(Icons.chevron_right),
-                  ],
-                ),
-                onTap: () async {
-                  final picked = await FilePicker.platform.getDirectoryPath(
-                    dialogTitle: 'Select Download Folder',
-                  );
-                  if (picked != null && picked.trim().isNotEmpty) {
-                    await c.setDownloadFolder(picked);
-                  }
-                },
+              OutlinedButton.icon(
+                onPressed: c.scanningLocal ? null : c.scanLocalLibrary,
+                icon: c.scanningLocal
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync),
+                label: Text(c.scanningLocal ? 'Scanning...' : 'Rescan Library'),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 12,
-          runSpacing: 8,
-          children: [
-            FilledButton.tonalIcon(
-              onPressed: () => showLocalFoldersDialog(context, c),
-              icon: const Icon(Icons.folder_open),
-              label: const Text('Manage Folders'),
-            ),
-            OutlinedButton.icon(
-              onPressed: c.scanningLocal ? null : c.scanLocalLibrary,
-              icon: c.scanningLocal
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.sync),
-              label: Text(c.scanningLocal ? 'Scanning...' : 'Rescan Library'),
-            ),
-          ],
-        ),
+        ],
         if (c.connected) ...[
           const SizedBox(height: 28),
           const Divider(),

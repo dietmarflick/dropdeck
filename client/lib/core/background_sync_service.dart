@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import 'api_client.dart';
+import 'io_types_stub.dart' if (dart.library.io) 'io_types_io.dart';
 import 'models.dart';
 
 /// Minimal API contract used by [BackgroundSyncService] for testability.

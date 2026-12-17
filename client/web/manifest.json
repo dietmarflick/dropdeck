@@ -1,0 +1,11 @@
+{
+    "name": "DropDeck",
+    "short_name": "DropDeck",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#0E0F14",
+    "theme_color": "#6C63FF",
+    "description": "DropDeck remote audio player and shared music library.",
+    "orientation": "portrait-primary",
+    "prefer_related_applications": false
+}

@@ -1,9 +1,9 @@
 import 'dart:collection';
-import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../core/api_client.dart';
@@ -119,7 +119,7 @@ class _CoverArtWidgetState extends State<CoverArtWidget> {
 
   Future<void> _loadLocalIfNeeded() async {
     final path = widget.localFilePath;
-    if (path == null || path.isEmpty) return;
+    if (kIsWeb || path == null || path.isEmpty) return;
 
     if (_CoverCache.contains(path)) {
       _localBytes = _CoverCache.get(path);
@@ -127,7 +127,7 @@ class _CoverArtWidgetState extends State<CoverArtWidget> {
       return;
     }
 
-    final bytes = await LocalTagReader.readCoverArt(File(path));
+    final bytes = await LocalTagReader.readCoverArtPath(path);
     _CoverCache.put(path, bytes);
     if (mounted && widget.localFilePath == path) {
       setState(() {
@@ -288,7 +288,7 @@ class _AmbientCoverBackdropState extends State<AmbientCoverBackdrop> {
 
   Future<void> _loadLocalIfNeeded() async {
     final path = widget.localFilePath;
-    if (path == null || path.isEmpty) return;
+    if (kIsWeb || path == null || path.isEmpty) return;
 
     if (_CoverCache.contains(path)) {
       _localBytes = _CoverCache.get(path);
@@ -296,7 +296,7 @@ class _AmbientCoverBackdropState extends State<AmbientCoverBackdrop> {
       return;
     }
 
-    final bytes = await LocalTagReader.readCoverArt(File(path));
+    final bytes = await LocalTagReader.readCoverArtPath(path);
     _CoverCache.put(path, bytes);
     if (mounted && widget.localFilePath == path) {
       setState(() {

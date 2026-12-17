@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -299,7 +300,8 @@ class _TrackContextSheetContentState extends State<_TrackContextSheetContent> {
                       await widget.onAddToPlaylist!();
                     },
                   ),
-                if (c.connected &&
+                if (!kIsWeb &&
+                    c.connected &&
                     rt != null &&
                     !rt.isCdTrack &&
                     !rt.isRadioTrack &&

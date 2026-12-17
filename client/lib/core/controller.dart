@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
@@ -10,7 +9,9 @@ import 'package:path/path.dart' as p;
 
 import 'api_client.dart';
 import 'background_sync_service.dart';
+import 'controller_stub.dart' if (dart.library.io) 'controller_io.dart';
 import 'download_service.dart';
+import 'io_types_stub.dart' if (dart.library.io) 'io_types_io.dart';
 import 'local_library_service.dart';
 import 'local_player_service.dart';
 import 'local_tag_reader.dart';
@@ -796,19 +797,17 @@ class DropDeckController extends ChangeNotifier {
 
       // Check for sidecar .lrc file next to local audio file
       try {
-        final lrcFile = File(p.setExtension(path, '.lrc'));
-        if (await lrcFile.exists()) {
-          final raw = (await lrcFile.readAsString()).trim();
-          if (raw.isNotEmpty) {
-            final isSynced = LrcParser.hasSyncedTimestamps(raw);
-            return TrackLyrics(
-              sha256: path,
-              syncedLyrics: isSynced ? raw : '',
-              plainLyrics: isSynced ? '' : raw,
-              source: 'sidecar',
-              status: 'found',
-            );
-          }
+        final rawText = await readTextFileIfExists(p.setExtension(path, '.lrc'));
+        final raw = rawText?.trim() ?? '';
+        if (raw.isNotEmpty) {
+          final isSynced = LrcParser.hasSyncedTimestamps(raw);
+          return TrackLyrics(
+            sha256: path,
+            syncedLyrics: isSynced ? raw : '',
+            plainLyrics: isSynced ? '' : raw,
+            source: 'sidecar',
+            status: 'found',
+          );
         }
       } catch (_) {}
     }
@@ -1546,6 +1545,13 @@ class DropDeckController extends ChangeNotifier {
   Future<({int queued, int alreadyLocal, String? error})> downloadTracks(
     List<Track> tracks,
   ) async {
+    if (kIsWeb) {
+      return (
+        queued: 0,
+        alreadyLocal: 0,
+        error: 'Downloads are disabled on Web.',
+      );
+    }
     if (!connected) {
       return (
         queued: 0,
@@ -1574,7 +1580,7 @@ class DropDeckController extends ChangeNotifier {
     try {
       await downloadService.verifyDirectoryWritable(targetDir);
     } on FileSystemException catch (e) {
-      if (Platform.isAndroid && settings.downloadFolder.trim().isNotEmpty) {
+      if (isAndroidPlatform && settings.downloadFolder.trim().isNotEmpty) {
         return (
           queued: 0,
           alreadyLocal: 0,
@@ -1614,18 +1620,17 @@ class DropDeckController extends ChangeNotifier {
   ) async {
     final canonical = p.normalize(filePath);
     final normalizedSha = verifiedSha.trim().toLowerCase();
-    final file = File(canonical);
 
     var size = remoteTrack.fileSize;
     var modifiedMs = DateTime.now().millisecondsSinceEpoch;
     ParsedAudioMetadata? meta;
 
     try {
-      if (file.existsSync()) {
-        final stat = file.statSync();
+      final stat = statFileSyncIfExists(canonical);
+      if (stat != null) {
         size = stat.size;
-        modifiedMs = stat.modified.millisecondsSinceEpoch;
-        meta = await LocalTagReader.readFile(file);
+        modifiedMs = stat.modifiedMs;
+        meta = await LocalTagReader.readFilePath(canonical);
       }
     } catch (_) {}
 
@@ -1760,15 +1765,15 @@ class DropDeckController extends ChangeNotifier {
     // Release any active playback handles before deleting files from disk.
     await localPlayer.removeFilePaths(uniqueTracks.map((t) => t.filePath).toSet());
 
-    final isAndroid = isAndroidOverride ?? Platform.isAndroid;
+    final isAndroid = isAndroidOverride ?? isAndroidPlatform;
     var checkedLegacyPermission = false;
     String? failureReason;
 
     Future<void> performDelete(File file) async {
       if (deleteFile != null) {
         await deleteFile(file);
-      } else if (await file.exists()) {
-        await file.delete();
+      } else {
+        await deleteFileIfExists(file);
       }
     }
 
@@ -1832,17 +1837,8 @@ class DropDeckController extends ChangeNotifier {
   static String _describeDeleteError(
     FileSystemException e, {
     required bool isAndroid,
-  }) {
-    final osMsg = e.osError?.message ?? '';
-    final isAccessDenied = e is PathAccessException ||
-        e.osError?.errorCode == 13 ||
-        osMsg.toLowerCase().contains('permission denied');
-    if (isAndroid && isAccessDenied) {
-      return 'Android restricts deleting files created by other apps. Only tracks downloaded by DropDeck can be deleted locally on Android 11+.';
-    }
-    if (osMsg.isNotEmpty) return osMsg;
-    return e.message;
-  }
+  }) =>
+      describeFileSystemError(e, isAndroid: isAndroid);
 
   Future<
       ({
