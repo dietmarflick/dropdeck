@@ -117,10 +117,24 @@ jobs:
                   1,
               )
 
+          if "android.permission.WRITE_EXTERNAL_STORAGE" not in text:
+              text = text.replace(
+                  "<application",
+                  '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n    <application',
+                  1,
+              )
+
           if "android:usesCleartextTraffic" not in text:
               text = text.replace(
                   "<application",
                   '<application\n        android:usesCleartextTraffic="true"',
+                  1,
+              )
+
+          if "android:requestLegacyExternalStorage" not in text:
+              text = text.replace(
+                  "<application",
+                  '<application\n        android:requestLegacyExternalStorage="true"',
                   1,
               )
 

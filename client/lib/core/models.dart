@@ -215,6 +215,43 @@ enum TrackPresence { localOnly, remoteOnly, localAndRemote }
 
 enum SyncStatus { pending, hashing, checking, uploading, synced, error }
 
+enum DownloadStatus { pending, downloading, completed, error, cancelled }
+
+class DownloadItem {
+  final Track track;
+  final DownloadStatus status;
+  final double progress;
+  final String? savedPath;
+  final String? error;
+
+  const DownloadItem({
+    required this.track,
+    this.status = DownloadStatus.pending,
+    this.progress = 0,
+    this.savedPath,
+    this.error,
+  });
+
+  bool get isActive =>
+      status == DownloadStatus.pending || status == DownloadStatus.downloading;
+  bool get isCompleted => status == DownloadStatus.completed;
+
+  DownloadItem copyWith({
+    DownloadStatus? status,
+    double? progress,
+    String? savedPath,
+    String? error,
+  }) {
+    return DownloadItem(
+      track: track,
+      status: status ?? this.status,
+      progress: progress ?? this.progress,
+      savedPath: savedPath ?? this.savedPath,
+      error: error,
+    );
+  }
+}
+
 class LocalTrack {
   final String filePath;
   final String filename;

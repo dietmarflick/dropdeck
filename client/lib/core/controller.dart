@@ -10,14 +10,16 @@ import 'package:path/path.dart' as p;
 
 import 'api_client.dart';
 import 'background_sync_service.dart';
+import 'download_service.dart';
 import 'local_library_service.dart';
 import 'local_player_service.dart';
+import 'local_tag_reader.dart';
 import 'lyrics_parser.dart';
 import 'models.dart';
 import 'settings_service.dart';
 import 'ws_client.dart';
 
-const String minRequiredServerVersion = '0.8.0';
+const String minRequiredServerVersion = '0.9.0';
 
 /// Returns true if [serverVersion] satisfies [minVersion] (semver major.minor.patch).
 bool isServerVersionCompatible(
@@ -65,6 +67,7 @@ class DropDeckController extends ChangeNotifier {
   final WsClient ws = WsClient();
   final LocalLibraryService localLibrary = LocalLibraryService();
   late final BackgroundSyncService backgroundSync;
+  late final DownloadService downloadService;
   late final LocalPlayerService localPlayer;
 
   ConnectionSettings settings = const ConnectionSettings();
@@ -104,6 +107,8 @@ class DropDeckController extends ChangeNotifier {
   Map<String, CachedFileHash> _shaCacheEntries = {};
   bool _indexingHashes = false;
   bool _pendingHashReindex = false;
+  Future<void>? _hashIndexFuture;
+  String _defaultDownloadFolder = '';
   final LinkedHashMap<String, TrackLyrics> _lyricsCache = LinkedHashMap();
   final Future<TrackLyrics> Function(Track track, {bool refresh})? _lyricsFetcher;
 
@@ -124,14 +129,17 @@ class DropDeckController extends ChangeNotifier {
 
   DropDeckController({
     ApiClient? apiClient,
+    DownloadBackendClient? downloadClient,
     LocalPlaybackEngine? localEngine,
     Future<TrackLyrics> Function(Track track, {bool refresh})? lyricsFetcher,
   })  : api = apiClient ?? ApiClient(),
         _lyricsFetcher = lyricsFetcher {
     backgroundSync = BackgroundSyncService(ApiSyncBackendClient(api));
+    downloadService = DownloadService(downloadClient ?? ApiDownloadBackendClient(api));
     localPlayer = LocalPlayerService(engine: localEngine);
 
     backgroundSync.addListener(notifyListeners);
+    downloadService.addListener(notifyListeners);
     localPlayer.addListener(notifyListeners);
 
     _stateSub = ws.playerStateStream.listen((st) {
@@ -299,6 +307,7 @@ class DropDeckController extends ChangeNotifier {
     }
     gapless = settings.gaplessPlayback;
     await localPlayer.setMode(gapless: gapless);
+    _defaultDownloadFolder = await localLibrary.resolveDefaultDownloadDirectory();
 
     // Start discovering local music right away in the background.
     unawaited(scanLocalLibrary());
@@ -362,6 +371,7 @@ class DropDeckController extends ChangeNotifier {
     lastError = null;
     if (prevBaseUrl != effective.baseUrl) {
       backgroundSync.reset();
+      downloadService.reset();
       remoteTracks = const [];
       cdState = const CdState();
       radioFavorites = const [];
@@ -438,8 +448,25 @@ class DropDeckController extends ChangeNotifier {
     radioFavorites = const [];
     _radioFavoriteUuids = {};
     _clearRemoteContextQueue();
+    downloadService.reset();
     _updateBackgroundSync();
     notifyListeners();
+  }
+
+  String get effectiveDownloadFolder {
+    final custom = settings.downloadFolder.trim();
+    if (custom.isNotEmpty) return custom;
+    if (_defaultDownloadFolder.isNotEmpty) return _defaultDownloadFolder;
+    return localLibrary.defaultDownloadDirectorySync();
+  }
+
+  Future<void> setDownloadFolder(String folderPath) async {
+    final trimmed = folderPath.trim();
+    if (settings.downloadFolder == trimmed) return;
+    settings = settings.copyWith(downloadFolder: trimmed);
+    await settingsService.save(settings);
+    notifyListeners();
+    await scanLocalLibrary();
   }
 
   Future<void> scanLocalLibrary() async {
@@ -449,8 +476,12 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final res =
-          await localLibrary.scan(customFolders: settings.customMusicFolders);
+      final folders = <String>[
+        ...settings.customMusicFolders,
+        if (_defaultDownloadFolder.isNotEmpty) _defaultDownloadFolder,
+        if (effectiveDownloadFolder.isNotEmpty) effectiveDownloadFolder,
+      ];
+      final res = await localLibrary.scan(customFolders: folders);
       localPermissionDenied = res.permissionDenied;
       localTracks = res.tracks;
       scannedDirectories = res.scannedDirectories;
@@ -463,12 +494,18 @@ class DropDeckController extends ChangeNotifier {
     }
   }
 
-  Future<void> _indexLocalTrackHashes() async {
+  Future<void> _indexLocalTrackHashes() {
     if (_indexingHashes) {
       _pendingHashReindex = true;
-      return;
+      return _hashIndexFuture ?? Future.value();
     }
     _indexingHashes = true;
+    final future = _runIndexLocalTrackHashes();
+    _hashIndexFuture = future;
+    return future;
+  }
+
+  Future<void> _runIndexLocalTrackHashes() async {
     try {
       do {
         _pendingHashReindex = false;
@@ -487,6 +524,7 @@ class DropDeckController extends ChangeNotifier {
     } catch (_) {
     } finally {
       _indexingHashes = false;
+      _hashIndexFuture = null;
     }
   }
 
@@ -1487,6 +1525,148 @@ class DropDeckController extends ChangeNotifier {
     return toSync.length;
   }
 
+  /// Returns true if a local copy matching [sha256] is already present on this device.
+  bool isTrackDownloaded(String sha256) => localTrackForSha(sha256) != null;
+
+  /// Returns the [LocalTrack] matching [sha256], if one exists locally.
+  LocalTrack? localTrackForSha(String sha256) {
+    final target = sha256.trim().toLowerCase();
+    if (target.isEmpty) return null;
+    final map = localShaByPath;
+    for (final lt in localTracks) {
+      if (map[lt.filePath]?.toLowerCase() == target) {
+        return lt;
+      }
+    }
+    return null;
+  }
+
+  /// Downloads missing remote [tracks] into [effectiveDownloadFolder], skipping any
+  /// already present locally by SHA-256 and registering newly downloaded files in-place.
+  Future<({int queued, int alreadyLocal, String? error})> downloadTracks(
+    List<Track> tracks,
+  ) async {
+    if (!connected) {
+      return (
+        queued: 0,
+        alreadyLocal: 0,
+        error: 'Connect to a DropDeck server first.',
+      );
+    }
+
+    var targetDir = effectiveDownloadFolder;
+    if (targetDir.isEmpty) {
+      _defaultDownloadFolder = await localLibrary.resolveDefaultDownloadDirectory();
+      targetDir = effectiveDownloadFolder;
+    }
+    if (targetDir.isEmpty) {
+      return (
+        queued: 0,
+        alreadyLocal: 0,
+        error: 'Download folder is not configured.',
+      );
+    }
+
+    if (_hashIndexFuture != null) {
+      await _hashIndexFuture;
+    }
+
+    try {
+      await downloadService.verifyDirectoryWritable(targetDir);
+    } on FileSystemException catch (e) {
+      if (Platform.isAndroid && settings.downloadFolder.trim().isNotEmpty) {
+        return (
+          queued: 0,
+          alreadyLocal: 0,
+          error:
+              'Selected download folder is not writable on Android. Reset to the default DropDeck folder in Settings.',
+        );
+      }
+      final detail = (e.osError?.message.isNotEmpty ?? false)
+          ? e.osError!.message
+          : e.message;
+      return (
+        queued: 0,
+        alreadyLocal: 0,
+        error: 'Download folder is not writable: $detail',
+      );
+    } catch (e) {
+      return (
+        queued: 0,
+        alreadyLocal: 0,
+        error: 'Download folder is not writable: $e',
+      );
+    }
+
+    final res = downloadService.enqueueTracks(
+      tracks,
+      targetDir: targetDir,
+      isAlreadyLocal: isTrackDownloaded,
+      onTrackDownloaded: _registerDownloadedLocalTrack,
+    );
+    return (queued: res.queued, alreadyLocal: res.alreadyLocal, error: null);
+  }
+
+  Future<void> _registerDownloadedLocalTrack(
+    Track remoteTrack,
+    String filePath,
+    String verifiedSha,
+  ) async {
+    final canonical = p.normalize(filePath);
+    final normalizedSha = verifiedSha.trim().toLowerCase();
+    final file = File(canonical);
+
+    var size = remoteTrack.fileSize;
+    var modifiedMs = DateTime.now().millisecondsSinceEpoch;
+    ParsedAudioMetadata? meta;
+
+    try {
+      if (file.existsSync()) {
+        final stat = file.statSync();
+        size = stat.size;
+        modifiedMs = stat.modified.millisecondsSinceEpoch;
+        meta = await LocalTagReader.readFile(file);
+      }
+    } catch (_) {}
+
+    if (normalizedSha.isNotEmpty) {
+      _shaCacheEntries[canonical] = CachedFileHash(
+        size: size,
+        modifiedMs: modifiedMs,
+        sha256: normalizedSha,
+      );
+      _localShaCache[canonical] = normalizedSha;
+      await settingsService.saveLocalShaCache(_shaCacheEntries);
+    }
+
+    final ext = remoteTrack.ext.trim().isNotEmpty
+        ? remoteTrack.ext.trim().toLowerCase()
+        : p.extension(canonical).toLowerCase();
+    final localTrack = LocalTrack(
+      filePath: canonical,
+      filename: p.basename(canonical),
+      ext: ext,
+      fileSize: size,
+      tagTitle: meta?.title ?? remoteTrack.title,
+      tagArtist: meta?.artist ?? remoteTrack.artist,
+      tagAlbum: meta?.album ?? remoteTrack.album,
+      tagAlbumArtist: meta?.albumArtist ??
+          (remoteTrack.albumArtist.isNotEmpty ? remoteTrack.albumArtist : null),
+      trackNumber:
+          (meta != null && meta.trackNumber > 0) ? meta.trackNumber : remoteTrack.trackNumber,
+      durationMs:
+          (meta != null && meta.durationMs > 0) ? meta.durationMs : remoteTrack.durationMs,
+    );
+
+    final nextTracks = localTracks.where((t) => t.filePath != canonical).toList()
+      ..add(localTrack)
+      ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    localTracks = nextTracks;
+    backgroundSync.setTracks(localTracks);
+    libraryRevision++;
+    notifyListeners();
+  }
+
   Future<int> deleteRemoteTracks(List<String> sha256s) async {
     if (!connected) return 0;
     final shas = sha256s
@@ -1556,31 +1736,77 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<({int deleted, List<String> failedPaths})> deleteLocalTracks(
+  Future<({int deleted, List<String> failedPaths, String? failureReason})>
+      deleteLocalTracks(
     List<LocalTrack> tracks, {
     Future<void> Function(File file)? deleteFile,
+    Future<bool> Function()? ensureLegacyWritePermission,
+    bool? isAndroidOverride,
   }) async {
     final deletedPaths = <String>{};
     final failedPaths = <String>[];
     final seen = <String>{};
-
+    final uniqueTracks = <LocalTrack>[];
     for (final lt in tracks) {
-      if (!seen.add(lt.filePath)) continue;
+      if (seen.add(lt.filePath)) {
+        uniqueTracks.add(lt);
+      }
+    }
+
+    if (uniqueTracks.isEmpty) {
+      return (deleted: 0, failedPaths: const <String>[], failureReason: null);
+    }
+
+    // Release any active playback handles before deleting files from disk.
+    await localPlayer.removeFilePaths(uniqueTracks.map((t) => t.filePath).toSet());
+
+    final isAndroid = isAndroidOverride ?? Platform.isAndroid;
+    var checkedLegacyPermission = false;
+    String? failureReason;
+
+    Future<void> performDelete(File file) async {
+      if (deleteFile != null) {
+        await deleteFile(file);
+      } else if (await file.exists()) {
+        await file.delete();
+      }
+    }
+
+    for (final lt in uniqueTracks) {
+      final file = File(lt.filePath);
       try {
-        final file = File(lt.filePath);
-        if (deleteFile != null) {
-          await deleteFile(file);
-        } else if (await file.exists()) {
-          await file.delete();
-        }
+        await performDelete(file);
         deletedPaths.add(lt.filePath);
-      } catch (_) {
+      } on FileSystemException catch (e) {
+        var retriedSuccess = false;
+        if (!checkedLegacyPermission &&
+            (isAndroid || ensureLegacyWritePermission != null)) {
+          checkedLegacyPermission = true;
+          final granted = await (ensureLegacyWritePermission ??
+              localLibrary.ensureLegacyWritePermission)();
+          if (granted) {
+            try {
+              await performDelete(file);
+              deletedPaths.add(lt.filePath);
+              retriedSuccess = true;
+            } on FileSystemException catch (retryErr) {
+              failureReason ??= _describeDeleteError(retryErr, isAndroid: isAndroid);
+            } catch (retryErr) {
+              failureReason ??= retryErr.toString();
+            }
+          }
+        }
+        if (!retriedSuccess) {
+          failedPaths.add(lt.filePath);
+          failureReason ??= _describeDeleteError(e, isAndroid: isAndroid);
+        }
+      } catch (e) {
         failedPaths.add(lt.filePath);
+        failureReason ??= e.toString();
       }
     }
 
     if (deletedPaths.isNotEmpty) {
-      await localPlayer.removeFilePaths(deletedPaths);
       localTracks = localTracks
           .where((t) => !deletedPaths.contains(t.filePath))
           .toList();
@@ -1589,23 +1815,52 @@ class DropDeckController extends ChangeNotifier {
         _shaCacheEntries.remove(path);
         starredLocalPaths.remove(path);
       }
+      unawaited(settingsService.saveLocalShaCache(_shaCacheEntries));
+      unawaited(settingsService.saveStars(starredSha256s, starredLocalPaths));
       backgroundSync.setTracks(localTracks);
       libraryRevision++;
       notifyListeners();
     }
 
-    return (deleted: deletedPaths.length, failedPaths: failedPaths);
+    return (
+      deleted: deletedPaths.length,
+      failedPaths: failedPaths,
+      failureReason: failureReason,
+    );
   }
 
-  Future<({int localDeleted, int remoteDeleted, List<String> failedLocalPaths})>
-      deleteLibraryTracks(
+  static String _describeDeleteError(
+    FileSystemException e, {
+    required bool isAndroid,
+  }) {
+    final osMsg = e.osError?.message ?? '';
+    final isAccessDenied = e is PathAccessException ||
+        e.osError?.errorCode == 13 ||
+        osMsg.toLowerCase().contains('permission denied');
+    if (isAndroid && isAccessDenied) {
+      return 'Android restricts deleting files created by other apps. Only tracks downloaded by DropDeck can be deleted locally on Android 11+.';
+    }
+    if (osMsg.isNotEmpty) return osMsg;
+    return e.message;
+  }
+
+  Future<
+      ({
+        int localDeleted,
+        int remoteDeleted,
+        List<String> failedLocalPaths,
+        String? localFailureReason,
+      })> deleteLibraryTracks(
     List<LibraryTrack> tracks,
     DeleteScope scope, {
     Future<void> Function(File file)? deleteFile,
+    Future<bool> Function()? ensureLegacyWritePermission,
+    bool? isAndroidOverride,
   }) async {
     var remoteDeleted = 0;
     var localDeleted = 0;
     var failedLocalPaths = <String>[];
+    String? localFailureReason;
 
     if (scope == DeleteScope.remote || scope == DeleteScope.both) {
       final shas = tracks
@@ -1620,9 +1875,15 @@ class DropDeckController extends ChangeNotifier {
     if (scope == DeleteScope.local || scope == DeleteScope.both) {
       final locals = tracks.map((t) => t.localTrack).whereType<LocalTrack>().toList();
       if (locals.isNotEmpty) {
-        final res = await deleteLocalTracks(locals, deleteFile: deleteFile);
+        final res = await deleteLocalTracks(
+          locals,
+          deleteFile: deleteFile,
+          ensureLegacyWritePermission: ensureLegacyWritePermission,
+          isAndroidOverride: isAndroidOverride,
+        );
         localDeleted = res.deleted;
         failedLocalPaths = res.failedPaths;
+        localFailureReason = res.failureReason;
       }
     }
 
@@ -1630,6 +1891,7 @@ class DropDeckController extends ChangeNotifier {
       localDeleted: localDeleted,
       remoteDeleted: remoteDeleted,
       failedLocalPaths: failedLocalPaths,
+      localFailureReason: localFailureReason,
     );
   }
 
@@ -1640,8 +1902,10 @@ class DropDeckController extends ChangeNotifier {
   @override
   void dispose() {
     backgroundSync.removeListener(notifyListeners);
+    downloadService.removeListener(notifyListeners);
     localPlayer.removeListener(notifyListeners);
     backgroundSync.dispose();
+    downloadService.dispose();
     localPlayer.dispose();
     _stateSub?.cancel();
     _wsConnSub?.cancel();

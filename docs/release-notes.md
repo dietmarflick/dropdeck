@@ -1,5 +1,23 @@
 # Release Notes
 
+## v0.9.0
+
+### Highlights
+- **Download Remote Tracks, Albums & Playlists (Closes #16)**:
+  - Added backend `GET /api/tracks/{sha256}/download` endpoint streaming stored 1:1 audio files with `Content-Length`, `Content-Disposition`, `Content-Type`, `X-Track-SHA256`, and `Range` support (bumping `ServerVersion` / `minRequiredServerVersion` to `0.9.0`).
+  - Added streamed `ApiClient.downloadTrack` (writing to `.part` temporary files with incremental SHA-256 verification and atomic rename) and sequential `DownloadService` with cancellation, sanitized `<Artist>/<Album>/<Filename>` layout, SHA-aware collision handling, and already-local deduplication.
+  - Added Play-Store-compliant default download storage via `path_provider` (app-specific Music directory on Android with zero extra permissions; `<Music>/DropDeck` on desktop), configurable in **Settings → Local Music Library → Download Folder** and automatically scanned by `LocalLibraryService`.
+  - Guaranteed downloaded tracks preserve their exact SHA-256 and never appear twice in the unified library (immediate SHA cache & local track registration on completion plus local SHA deduplication in `mergeLibraryTracks`).
+  - Added Download actions and live progress banners across the Track Context Sheet, Library Albums/Artists menus, Library multi-select bar, server Playlists list, `PlaylistDetailPage`, and Starred playlist.
+
+### Fixes & Improvements
+- **Artist Selection Navigation**:
+  - Tapping an artist in `LibraryScreen` now jumps to the **Albums** tab filtered by that artist instead of jumping directly to **Tracks**.
+- **Local File Deletion Reliability**:
+  - Updated `DropDeckController.deleteLocalTracks` to release active `localPlayer` playback handles before deleting files, persist SHA cache and star cleanup, retry with legacy storage write permission on Android ≤10 (`WRITE_EXTERNAL_STORAGE maxSdkVersion="29"` + `requestLegacyExternalStorage="true"` in `.github/workflows/release.yml`), and display clear failure reasons (including Android 11+ Scoped Storage restrictions on externally-owned files) in `delete_scope_dialog.dart`.
+
+---
+
 ## v0.7.0
 
 ### Highlights

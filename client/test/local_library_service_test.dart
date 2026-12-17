@@ -248,5 +248,63 @@ void main() {
         ['Alice Remote', 'Local Only Track', 'Shared Track'],
       );
     });
+
+    test('mergeLibraryTracks deduplicates duplicate local files sharing the same SHA-256', () {
+      final dupSha = 'd'.padRight(64, '0');
+      const localOne = LocalTrack(
+        filePath: '/music/copy_one.mp3',
+        filename: 'copy_one.mp3',
+        ext: '.mp3',
+        fileSize: 100,
+        tagTitle: 'Duplicate Song',
+      );
+      const localTwo = LocalTrack(
+        filePath: '/downloads/copy_two.mp3',
+        filename: 'copy_two.mp3',
+        ext: '.mp3',
+        fileSize: 100,
+        tagTitle: 'Duplicate Song',
+      );
+
+      final offline = LocalLibraryService.mergeLibraryTracks(
+        localTracks: const [localOne, localTwo],
+        remoteTracks: const [],
+        localShaByPath: {
+          localOne.filePath: dupSha,
+          localTwo.filePath: dupSha,
+        },
+        connected: false,
+        filter: LibraryFilter.off,
+        currentUsername: 'alice',
+      );
+      expect(offline.length, 1);
+
+      final remoteTrack = Track(
+        sha256: dupSha,
+        ext: '.mp3',
+        originalFilename: 'copy_one.mp3',
+        title: 'Duplicate Song',
+        artist: 'Artist',
+        album: 'Album',
+        trackNumber: 1,
+        durationMs: 1000,
+        fileSize: 100,
+        uploadedBy: 'alice',
+        uploaders: const ['alice'],
+      );
+      final online = LocalLibraryService.mergeLibraryTracks(
+        localTracks: const [localOne, localTwo],
+        remoteTracks: [remoteTrack],
+        localShaByPath: {
+          localOne.filePath: dupSha,
+          localTwo.filePath: dupSha,
+        },
+        connected: true,
+        filter: LibraryFilter.off,
+        currentUsername: 'alice',
+      );
+      expect(online.length, 1);
+      expect(online.first.presence, TrackPresence.localAndRemote);
+    });
   });
 }

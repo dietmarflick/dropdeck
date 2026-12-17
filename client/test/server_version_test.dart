@@ -56,14 +56,14 @@ void main() {
   });
 
   test('isServerVersionCompatible validates semantic versions', () {
-    expect(isServerVersionCompatible('0.8.0'), isTrue);
-    expect(isServerVersionCompatible('v0.8.0'), isTrue);
-    expect(isServerVersionCompatible('0.8.1'), isTrue);
     expect(isServerVersionCompatible('0.9.0'), isTrue);
+    expect(isServerVersionCompatible('v0.9.0'), isTrue);
+    expect(isServerVersionCompatible('0.9.1'), isTrue);
+    expect(isServerVersionCompatible('0.10.0'), isTrue);
     expect(isServerVersionCompatible('1.0.0'), isTrue);
 
-    expect(isServerVersionCompatible('0.7.0'), isFalse);
-    expect(isServerVersionCompatible('0.7.99'), isFalse);
+    expect(isServerVersionCompatible('0.8.0'), isFalse);
+    expect(isServerVersionCompatible('0.8.99'), isFalse);
     expect(isServerVersionCompatible(''), isFalse);
     expect(isServerVersionCompatible(null), isFalse);
     expect(isServerVersionCompatible('invalid'), isFalse);
@@ -95,7 +95,7 @@ void main() {
 
   test('connectWithSettings rejects outdated server version before login', () async {
     final api = _FakeVersionApiClient(
-      healthPayload: {'status': 'ok', 'audio_mode': 'noop', 'version': '0.7.0'},
+      healthPayload: {'status': 'ok', 'audio_mode': 'noop', 'version': '0.8.0'},
     );
     final controller = DropDeckController(
       apiClient: api,
@@ -114,12 +114,12 @@ void main() {
     expect(ok, isFalse);
     expect(api.loginCalled, isFalse);
     expect(controller.connected, isFalse);
-    expect(controller.lastError, contains('v0.7.0'));
+    expect(controller.lastError, contains('v0.8.0'));
   });
 
   test('connectWithSettings succeeds when server meets minimum version', () async {
     final api = _FakeVersionApiClient(
-      healthPayload: {'status': 'ok', 'audio_mode': 'noop', 'version': '0.8.0'},
+      healthPayload: {'status': 'ok', 'audio_mode': 'noop', 'version': '0.9.0'},
     );
     final controller = DropDeckController(
       apiClient: api,

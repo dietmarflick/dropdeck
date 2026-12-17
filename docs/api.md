@@ -17,6 +17,7 @@ All protected `/api/*` endpoints require either:
 | **Upload & Dedup** | `POST /api/tracks/check` | Check if SHA-256 exists; claims uploader attribution if found |
 | | `POST /api/tracks/upload` | Stream 1:1 audio file upload (`X-Filename` header) |
 | **Library & Search** | `GET /api/tracks` | List tracks (`sort`, `order`, `uploaded_by`, `artist`, `album`, `limit`, `offset`) |
+| | `GET /api/tracks/{sha256}/download` | Stream stored 1:1 audio track with `Content-Length` and `Content-Disposition` |
 | | `GET /api/tracks/{sha256}/cover` | Fetch cached embedded cover art |
 | | `GET /api/artists` | List artist summaries |
 | | `GET /api/albums` | List album summaries (optional `artist` filter) |

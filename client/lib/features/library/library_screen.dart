@@ -203,6 +203,58 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  bool _hasDownloadableTracks(List<LibraryTrack> tracks) {
+    final c = widget.controller;
+    if (!c.connected) return false;
+    return tracks.any(
+      (t) =>
+          t.remoteTrack != null &&
+          !t.remoteTrack!.isCdTrack &&
+          !t.remoteTrack!.isRadioTrack &&
+          t.localTrack == null &&
+          !c.isTrackDownloaded(t.remoteTrack!.sha256),
+    );
+  }
+
+  Future<void> _downloadTracks(
+    List<LibraryTrack> tracks, {
+    bool exitSelectionOnDone = false,
+  }) async {
+    final remoteTracks = tracks
+        .map((t) => t.remoteTrack)
+        .whereType<Track>()
+        .toList();
+    if (exitSelectionOnDone) {
+      _exitSelectionMode();
+    }
+    if (remoteTracks.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No remote tracks to download.')),
+        );
+      }
+      return;
+    }
+
+    final res = await widget.controller.downloadTracks(remoteTracks);
+    if (!mounted) return;
+    final String message;
+    if (res.error != null && res.error!.isNotEmpty) {
+      message = res.error!;
+    } else if (res.queued == 0 && res.alreadyLocal > 0) {
+      message = 'All tracks are already on this device.';
+    } else if (res.queued == 0) {
+      message = 'No tracks queued for download.';
+    } else {
+      final noun = res.queued == 1 ? 'track' : 'tracks';
+      final skipped = res.alreadyLocal > 0
+          ? ' (${res.alreadyLocal} already on device)'
+          : '';
+      message = 'Downloading ${res.queued} $noun$skipped';
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   void _syncTracks(
     List<LibraryTrack> tracks, {
     bool exitSelectionOnDone = false,
@@ -424,6 +476,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                   ),
                 ),
               _buildSyncBanner(context),
+              _buildDownloadBanner(context),
               TabBar(
                 controller: _tabCtrl,
                 tabs: const [
@@ -476,6 +529,18 @@ class _LibraryScreenState extends State<LibraryScreen>
           (t) => t.localTrack != null || (c.connected && t.remoteTrack != null),
         )
         .length;
+    final downloadableCount = c.connected
+        ? selectedTracks
+            .where(
+              (t) =>
+                  t.remoteTrack != null &&
+                  !t.remoteTrack!.isCdTrack &&
+                  !t.remoteTrack!.isRadioTrack &&
+                  t.localTrack == null &&
+                  !c.isTrackDownloaded(t.remoteTrack!.sha256),
+            )
+            .length
+        : 0;
 
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
@@ -509,6 +574,14 @@ class _LibraryScreenState extends State<LibraryScreen>
               onPressed: syncableCount == 0
                   ? null
                   : () => _syncTracks(selectedTracks, exitSelectionOnDone: true),
+            ),
+          if (c.connected)
+            IconButton(
+              tooltip: 'Download selected ($downloadableCount)',
+              icon: const Icon(Icons.download_outlined),
+              onPressed: downloadableCount == 0
+                  ? null
+                  : () => _downloadTracks(selectedTracks, exitSelectionOnDone: true),
             ),
           IconButton(
             tooltip: 'Delete selected ($deletableCount)',
@@ -600,6 +673,62 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
 
     return const SizedBox.shrink();
+  }
+
+  Widget _buildDownloadBanner(BuildContext context) {
+    final c = widget.controller;
+    if (!c.connected) {
+      return const SizedBox.shrink();
+    }
+
+    final dl = c.downloadService;
+    final active = dl.activeItem;
+    if (!dl.isDownloading || active == null) {
+      return const SizedBox.shrink();
+    }
+
+    final completed = dl.completedCount;
+    final total = completed + dl.pendingCount;
+    final countLabel = total > 1 ? ' (${completed + 1}/$total)' : '';
+
+    return Container(
+      width: double.infinity,
+      color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(115),
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Downloading$countLabel: ${active.track.title}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Cancel downloads',
+                icon: const Icon(Icons.close, size: 16),
+                visualDensity: VisualDensity.compact,
+                onPressed: dl.cancelAll,
+              ),
+            ],
+          ),
+          LinearProgressIndicator(
+            value: active.progress > 0 ? active.progress.clamp(0.0, 1.0) : null,
+            minHeight: 2,
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildPermissionDenied(BuildContext context) {
@@ -702,6 +831,37 @@ class _LibraryScreenState extends State<LibraryScreen>
           color: Colors.greenAccent,
         );
       case TrackPresence.remoteOnly:
+        final dlItem = track.remoteTrack != null
+            ? c.downloadService.itemForSha(track.remoteTrack!.sha256)
+            : null;
+        if (dlItem != null) {
+          switch (dlItem.status) {
+            case DownloadStatus.downloading:
+              return SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  value: dlItem.progress > 0 ? dlItem.progress.clamp(0.0, 1.0) : null,
+                ),
+              );
+            case DownloadStatus.pending:
+              return const Icon(
+                Icons.downloading,
+                size: 16,
+                color: Colors.lightBlueAccent,
+              );
+            case DownloadStatus.error:
+              return const Icon(
+                Icons.error_outline,
+                size: 16,
+                color: Colors.orangeAccent,
+              );
+            case DownloadStatus.completed:
+            case DownloadStatus.cancelled:
+              break;
+          }
+        }
         return const Icon(
           Icons.cloud_outlined,
           size: 16,
@@ -730,18 +890,21 @@ class _LibraryScreenState extends State<LibraryScreen>
               .where((t) => t.artist.toLowerCase() == a.artist.toLowerCase())
               .toList();
           final canSync = _hasSyncableTracks(artistTracks);
+          final canDownload = _hasDownloadableTracks(artistTracks);
           final canDelete = _hasDeletableTracks(artistTracks);
 
           return ListTile(
             leading: const CircleAvatar(child: Icon(Icons.person)),
             title: Text(a.artist),
             subtitle: Text('${a.albumCount} albums • ${a.trackCount} tracks'),
-            trailing: (!_selectionMode && (canSync || canDelete))
+            trailing: (!_selectionMode && (canSync || canDownload || canDelete))
                 ? PopupMenuButton<String>(
                     tooltip: 'Artist options',
                     onSelected: (action) {
                       if (action == 'sync') {
                         _syncTracks(artistTracks);
+                      } else if (action == 'download') {
+                        _downloadTracks(artistTracks);
                       } else if (action == 'delete') {
                         confirmAndDeleteTracks(
                           context,
@@ -756,6 +919,11 @@ class _LibraryScreenState extends State<LibraryScreen>
                         const PopupMenuItem<String>(
                           value: 'sync',
                           child: Text('Sync all tracks'),
+                        ),
+                      if (canDownload)
+                        const PopupMenuItem<String>(
+                          value: 'download',
+                          child: Text('Download all tracks'),
                         ),
                       if (canDelete)
                         PopupMenuItem<String>(
@@ -772,7 +940,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 : null,
             onTap: () {
               _searchCtrl.text = a.artist;
-              _tabCtrl.animateTo(2);
+              _tabCtrl.animateTo(1);
               setState(() {});
             },
           );
@@ -799,6 +967,7 @@ class _LibraryScreenState extends State<LibraryScreen>
               ? false
               : (selectedInAlbum == albumIds.length ? true : null);
           final canSync = _hasSyncableTracks(al.tracks);
+          final canDownload = _hasDownloadableTracks(al.tracks);
           final canDelete = _hasDeletableTracks(al.tracks);
 
           return ExpansionTile(
@@ -813,7 +982,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                     : const CircleAvatar(child: Icon(Icons.album))),
             title: Text(al.album),
             subtitle: Text('${al.artist} • ${al.trackCount} tracks'),
-            trailing: (!_selectionMode && (canSync || canDelete))
+            trailing: (!_selectionMode && (canSync || canDownload || canDelete))
                 ? Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -822,6 +991,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                         onSelected: (action) {
                           if (action == 'sync') {
                             _syncTracks(al.tracks);
+                          } else if (action == 'download') {
+                            _downloadTracks(al.tracks);
                           } else if (action == 'delete') {
                             confirmAndDeleteTracks(
                               context,
@@ -837,6 +1008,11 @@ class _LibraryScreenState extends State<LibraryScreen>
                             const PopupMenuItem<String>(
                               value: 'sync',
                               child: Text('Sync album to server'),
+                            ),
+                          if (canDownload)
+                            const PopupMenuItem<String>(
+                              value: 'download',
+                              child: Text('Download album'),
                             ),
                           if (canDelete)
                             PopupMenuItem<String>(

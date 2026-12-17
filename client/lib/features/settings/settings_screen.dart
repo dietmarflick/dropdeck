@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
@@ -382,6 +383,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => showLocalFoldersDialog(context, c),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.download_for_offline_outlined),
+                title: const Text('Download Folder'),
+                subtitle: Text(
+                  c.effectiveDownloadFolder.isNotEmpty
+                      ? (c.settings.downloadFolder.trim().isEmpty
+                          ? '${c.effectiveDownloadFolder} (default)'
+                          : c.effectiveDownloadFolder)
+                      : 'Default app music folder',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (c.settings.downloadFolder.trim().isNotEmpty)
+                      IconButton(
+                        tooltip: 'Reset download folder',
+                        icon: const Icon(Icons.restore, size: 18),
+                        onPressed: () => c.setDownloadFolder(''),
+                      ),
+                    const Icon(Icons.chevron_right),
+                  ],
+                ),
+                onTap: () async {
+                  final picked = await FilePicker.platform.getDirectoryPath(
+                    dialogTitle: 'Select Download Folder',
+                  );
+                  if (picked != null && picked.trim().isNotEmpty) {
+                    await c.setDownloadFolder(picked);
+                  }
+                },
               ),
             ],
           ),

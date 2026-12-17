@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:dropdeck_client/core/api_client.dart';
 import 'package:dropdeck_client/core/controller.dart';
+import 'package:dropdeck_client/core/download_service.dart';
 import 'package:dropdeck_client/core/local_player_service.dart';
 import 'package:dropdeck_client/core/models.dart';
+import 'package:dropdeck_client/core/settings_service.dart';
 import 'package:dropdeck_client/features/player/mini_player.dart';
 import 'package:dropdeck_client/features/playlists/playlists_screen.dart';
 import 'package:flutter/material.dart';
@@ -10,16 +14,25 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakePlaylistsRadioApi extends ApiClient {
   final List<RadioStation> favorites;
+  final List<PlaylistSummary> playlists;
+  final Map<String, PlaylistDetail> playlistDetails;
   RadioStation? played;
   List<RadioStation>? playedQueue;
 
-  _FakePlaylistsRadioApi(this.favorites);
+  _FakePlaylistsRadioApi(
+    this.favorites, {
+    this.playlists = const [],
+    this.playlistDetails = const {},
+  });
 
   @override
   Future<List<Track>> listStarredTracks() async => const [];
 
   @override
-  Future<List<PlaylistSummary>> listPlaylists({String q = ''}) async => const [];
+  Future<List<PlaylistSummary>> listPlaylists({String q = ''}) async => playlists;
+
+  @override
+  Future<PlaylistDetail> getPlaylist(String id) async => playlistDetails[id]!;
 
   @override
   Future<List<RadioStation>> listRadioFavorites() async => List.of(favorites);
@@ -50,6 +63,31 @@ class _FakePlaylistsRadioApi extends ApiClient {
       uploaders: const [],
     );
     return PlayerState(status: 'playing', currentTrack: t, queueIndex: 0, queue: [t]);
+  }
+}
+
+class _FakePlaylistDownloadClient implements DownloadBackendClient {
+  final List<String> downloadedShas = [];
+
+  @override
+  Future<void> verifyDirectoryWritable(String targetDir) async {}
+
+  @override
+  Future<bool> fileExists(File file) async => false;
+
+  @override
+  Future<String> computeFileSha256(File file) async => '';
+
+  @override
+  Future<String> downloadTrack(
+    String sha256,
+    File destinationFile, {
+    void Function(double progress)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    onProgress?.call(1.0);
+    downloadedShas.add(sha256.toLowerCase());
+    return sha256.toLowerCase();
   }
 }
 
@@ -192,5 +230,103 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('ByteFM'), findsNothing);
     expect(find.text('FIP Radio'), findsOneWidget);
+  });
+
+  testWidgets('PlaylistsScreen and PlaylistDetailPage download missing remote playlist tracks and skip local ones',
+      (tester) async {
+    final localSha = '1'.padRight(64, 'a');
+    final remoteSha = '2'.padRight(64, 'b');
+
+    final tLocal = Track(
+      sha256: localSha,
+      ext: '.mp3',
+      originalFilename: 'local.mp3',
+      title: 'Already Local',
+      artist: 'Artist A',
+      album: 'Album A',
+      trackNumber: 1,
+      durationMs: 100000,
+      fileSize: 1024,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+    final tRemote = Track(
+      sha256: remoteSha,
+      ext: '.mp3',
+      originalFilename: 'remote.mp3',
+      title: 'Needs Download',
+      artist: 'Artist B',
+      album: 'Album B',
+      trackNumber: 1,
+      durationMs: 100000,
+      fileSize: 1024,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+
+    const summary = PlaylistSummary(
+      id: 'pl-1',
+      username: 'alice',
+      name: 'Road Trip',
+      trackCount: 2,
+    );
+    final detail = PlaylistDetail(
+      id: 'pl-1',
+      username: 'alice',
+      name: 'Road Trip',
+      trackSha256s: [localSha, remoteSha],
+      tracks: [tLocal, tRemote],
+    );
+
+    final fakeApi = _FakePlaylistsRadioApi(
+      const [],
+      playlists: const [summary],
+      playlistDetails: {'pl-1': detail},
+    );
+    final fakeDl = _FakePlaylistDownloadClient();
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      downloadClient: fakeDl,
+      localEngine: NoopLocalPlaybackEngine(),
+    )
+      ..connected = true
+      ..settings = const ConnectionSettings(
+        baseUrl: 'http://localhost:8877',
+        username: 'alice',
+        token: 'tok',
+        downloadFolder: '/downloads',
+      )
+      ..localTracks = const [
+        LocalTrack(
+          filePath: '/music/local.mp3',
+          filename: 'local.mp3',
+          ext: '.mp3',
+          fileSize: 1024,
+          tagTitle: 'Already Local',
+        ),
+      ]
+      ..setLocalShaForTest('/music/local.mp3', localSha);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: PlaylistsScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Road Trip'), findsOneWidget);
+    await tester.tap(find.byTooltip('Download playlist'));
+    await tester.pumpAndSettle();
+
+    expect(fakeDl.downloadedShas, [remoteSha]);
+    expect(controller.isTrackDownloaded(remoteSha), isTrue);
+
+    // Open detail page: all tracks are now downloaded so Download button is disabled.
+    await tester.tap(find.text('Road Trip'));
+    await tester.pumpAndSettle();
+    final detailDlBtn = tester.widget<IconButton>(find.byTooltip('Download playlist'));
+    expect(detailDlBtn.onPressed, isNull);
   });
 }
