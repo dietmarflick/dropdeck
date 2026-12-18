@@ -4,6 +4,7 @@ package player
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"sync"
 	"time"
@@ -17,8 +18,48 @@ import (
 const (
 	sndPCMStreamPlayback      = 0
 	sndPCMFormatS16LE         = 2
+	sndPCMFormatS32LE         = 10
 	sndPCMAccessRWInterleaved = 3
+	alsaLatencyUs             = 100000
+	alsaFallbackResampleQual  = 6
 )
+
+type pcmCandidate struct {
+	format       int32
+	rate         uint32
+	softResample int32
+}
+
+func pcmCandidates(targetRate, defaultRate uint32) []pcmCandidate {
+	var out []pcmCandidate
+	addRate := func(rate uint32) {
+		if rate == 0 {
+			return
+		}
+		out = append(out,
+			pcmCandidate{format: sndPCMFormatS32LE, rate: rate, softResample: 0},
+			pcmCandidate{format: sndPCMFormatS32LE, rate: rate, softResample: 1},
+			pcmCandidate{format: sndPCMFormatS16LE, rate: rate, softResample: 0},
+			pcmCandidate{format: sndPCMFormatS16LE, rate: rate, softResample: 1},
+		)
+	}
+	addRate(targetRate)
+	if defaultRate != targetRate {
+		addRate(defaultRate)
+	}
+	return out
+}
+
+func alsaFormatName(format int32) string {
+	switch format {
+	case sndPCMFormatS32LE:
+		return "S32_LE"
+	case sndPCMFormatS16LE:
+		return "S16_LE"
+	default:
+		return fmt.Sprintf("fmt(%d)", format)
+	}
+}
 
 type alsaLib struct {
 	handle        uintptr
@@ -47,10 +88,13 @@ func loadALSA() (*alsaLib, error) {
 
 // BeepBackend implements AudioBackend on Linux using beep/v2 decoders + purego ALSA (zero CGO).
 type BeepBackend struct {
-	alsa       *alsaLib
-	pcm        uintptr
-	sampleRate beep.SampleRate
-	mixer      *alsaMixer
+	alsa        *alsaLib
+	device      string
+	defaultRate beep.SampleRate
+	pcm         uintptr
+	pcmFormat   int32
+	sampleRate  beep.SampleRate
+	mixer       *alsaMixer
 
 	mu       sync.Mutex
 	file     *os.File
@@ -68,6 +112,39 @@ type BeepBackend struct {
 	nextOnAdvanced func(int64)
 }
 
+func configurePCMParams(lib *alsaLib, pcm uintptr, targetRate, defaultRate uint32) (pcmCandidate, error) {
+	var lastErr int32
+	for _, c := range pcmCandidates(targetRate, defaultRate) {
+		if rc := lib.sndPCMSetPars(pcm, c.format, sndPCMAccessRWInterleaved, 2, c.rate, c.softResample, alsaLatencyUs); rc >= 0 {
+			return c, nil
+		} else {
+			lastErr = rc
+		}
+	}
+	return pcmCandidate{}, fmt.Errorf("snd_pcm_set_params failed: %d", lastErr)
+}
+
+func (b *BeepBackend) reconfigurePCM(targetRate uint32) error {
+	if b.pcm != 0 {
+		b.alsa.sndPCMClose(b.pcm)
+		b.pcm = 0
+	}
+	var pcm uintptr
+	if rc := b.alsa.sndPCMOpen(&pcm, b.device, sndPCMStreamPlayback, 0); rc < 0 {
+		return fmt.Errorf("snd_pcm_open(%q) failed: %d", b.device, rc)
+	}
+	chosen, err := configurePCMParams(b.alsa, pcm, targetRate, uint32(b.defaultRate))
+	if err != nil {
+		b.alsa.sndPCMClose(pcm)
+		return err
+	}
+	b.pcm = pcm
+	b.pcmFormat = chosen.format
+	b.sampleRate = beep.SampleRate(chosen.rate)
+	log.Printf("ALSA output configured: device=%s format=%s rate=%dHz soft_resample=%d", b.device, alsaFormatName(chosen.format), chosen.rate, chosen.softResample)
+	return nil
+}
+
 func NewBeepBackend(sampleRate int, device, mixerName string) (*BeepBackend, error) {
 	if sampleRate <= 0 {
 		sampleRate = 44100
@@ -79,20 +156,16 @@ func NewBeepBackend(sampleRate int, device, mixerName string) (*BeepBackend, err
 	if err != nil {
 		return nil, err
 	}
-	var pcm uintptr
-	if rc := lib.sndPCMOpen(&pcm, device, sndPCMStreamPlayback, 0); rc < 0 {
-		return nil, fmt.Errorf("snd_pcm_open(%q) failed: %d", device, rc)
+	b := &BeepBackend{
+		alsa:        lib,
+		device:      device,
+		defaultRate: beep.SampleRate(sampleRate),
+		mixer:       newALSAMixer(device, mixerName),
 	}
-	if rc := lib.sndPCMSetPars(pcm, sndPCMFormatS16LE, sndPCMAccessRWInterleaved, 2, uint32(sampleRate), 1, 100000); rc < 0 {
-		lib.sndPCMClose(pcm)
-		return nil, fmt.Errorf("snd_pcm_set_params failed: %d", rc)
+	if err := b.reconfigurePCM(uint32(sampleRate)); err != nil {
+		return nil, err
 	}
-	return &BeepBackend{
-		alsa:       lib,
-		pcm:        pcm,
-		sampleRate: beep.SampleRate(sampleRate),
-		mixer:      newALSAMixer(device, mixerName),
-	}, nil
+	return b, nil
 }
 
 // InitialVolume returns the current ALSA hardware mixer volume if available.
@@ -108,9 +181,19 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 		return 0, err
 	}
 
+	if format.SampleRate > 0 && format.SampleRate != b.sampleRate {
+		if err := b.reconfigurePCM(uint32(format.SampleRate)); err != nil {
+			_ = streamer.Close()
+			if f != nil {
+				_ = f.Close()
+			}
+			return 0, err
+		}
+	}
+
 	var src beep.Streamer = streamer
-	if format.SampleRate != b.sampleRate {
-		src = beep.Resample(4, format.SampleRate, b.sampleRate, streamer)
+	if format.SampleRate > 0 && format.SampleRate != b.sampleRate {
+		src = beep.Resample(alsaFallbackResampleQual, format.SampleRate, b.sampleRate, streamer)
 	}
 
 	ctrl := &beep.Ctrl{Streamer: src, Paused: false}
@@ -152,7 +235,7 @@ func (b *BeepBackend) PrepareNext(filePath string, onAdvanced func(int64)) error
 
 	var src beep.Streamer = streamer
 	if format.SampleRate != b.sampleRate {
-		src = beep.Resample(4, format.SampleRate, b.sampleRate, streamer)
+		src = beep.Resample(alsaFallbackResampleQual, format.SampleRate, b.sampleRate, streamer)
 	}
 
 	b.mu.Lock()
@@ -189,7 +272,14 @@ func (b *BeepBackend) streamLoop(src beep.Streamer, stopCh, doneCh chan struct{}
 	defer close(doneCh)
 	const frames = 1024
 	samples := make([][2]float64, frames)
-	pcmBuf := make([]int16, frames*2)
+	pcmFormat := b.pcmFormat
+	var pcmBuf16 []int16
+	var pcmBuf32 []int32
+	if pcmFormat == sndPCMFormatS32LE {
+		pcmBuf32 = make([]int32, frames*2)
+	} else {
+		pcmBuf16 = make([]int16, frames*2)
+	}
 
 	for {
 		select {
@@ -240,9 +330,16 @@ func (b *BeepBackend) streamLoop(src beep.Streamer, stopCh, doneCh chan struct{}
 		}
 
 		if n > 0 {
-			for i := 0; i < n; i++ {
-				pcmBuf[i*2] = floatToInt16(samples[i][0])
-				pcmBuf[i*2+1] = floatToInt16(samples[i][1])
+			if pcmFormat == sndPCMFormatS32LE {
+				for i := 0; i < n; i++ {
+					pcmBuf32[i*2] = floatToInt32(samples[i][0])
+					pcmBuf32[i*2+1] = floatToInt32(samples[i][1])
+				}
+			} else {
+				for i := 0; i < n; i++ {
+					pcmBuf16[i*2] = floatToInt16(samples[i][0])
+					pcmBuf16[i*2+1] = floatToInt16(samples[i][1])
+				}
 			}
 			offset := 0
 			for offset < n {
@@ -251,10 +348,16 @@ func (b *BeepBackend) streamLoop(src beep.Streamer, stopCh, doneCh chan struct{}
 					return
 				default:
 				}
-				written := b.alsa.sndPCMWritei(b.pcm, unsafe.Pointer(&pcmBuf[offset*2]), uint64(n-offset))
+				var bufPtr unsafe.Pointer
+				if pcmFormat == sndPCMFormatS32LE {
+					bufPtr = unsafe.Pointer(&pcmBuf32[offset*2])
+				} else {
+					bufPtr = unsafe.Pointer(&pcmBuf16[offset*2])
+				}
+				written := b.alsa.sndPCMWritei(b.pcm, bufPtr, uint64(n-offset))
 				if written < 0 {
 					b.alsa.sndPCMPrepare(b.pcm)
-					written = b.alsa.sndPCMWritei(b.pcm, unsafe.Pointer(&pcmBuf[offset*2]), uint64(n-offset))
+					written = b.alsa.sndPCMWritei(b.pcm, bufPtr, uint64(n-offset))
 					if written <= 0 {
 						break
 					}
@@ -282,6 +385,15 @@ func floatToInt16(v float64) int16 {
 		v = -1
 	}
 	return int16(v * 32767)
+}
+
+func floatToInt32(v float64) int32 {
+	if v > 1 {
+		v = 1
+	} else if v < -1 {
+		v = -1
+	}
+	return int32(v * 2147483647)
 }
 
 func (b *BeepBackend) Pause() error {

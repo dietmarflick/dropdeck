@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.12.0
+
+### Highlights
+- **Hi-Res & Bit-Exact Linux ALSA Playback**:
+  - Upgraded the CGO-free Linux ALSA backend (`backend/internal/player/beep_backend_linux.go`) to output 32-bit PCM (`S32_LE`) with automatic fallback to `S16_LE`, preserving full 24-bit dynamic range for hi-res FLAC and WAV files on compatible DACs (such as the HiFiBerry DAC+ Pro).
+  - Added native sample-rate switching on `Play()` so ALSA reopens and configures directly to the track's sample rate with `soft_resample = 0` first (falling back in order: `S32_LE/direct` → `S32_LE/soft_resample` → `S16_LE/direct` → `S16_LE/soft_resample` → configured default sample rate).
+  - Preserved gapless playback behavior: with Gapless **Off** (default), every track switches to its native sample rate with zero resampling; with Gapless **On**, same-rate tracks stay both gapless and bit-exact while mixed-rate transitions seamlessly resample.
+  - Raised the fallback `beep.Resample` quality from `4` to `6`, logged negotiated ALSA device/format/rate/soft-resample settings on reconfiguration, and added unit tests in `backend/internal/player/beep_backend_linux_test.go`.
+
+---
+
 ## v0.11.0
 
 ### Highlights
