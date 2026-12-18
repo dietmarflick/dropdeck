@@ -1,5 +1,4 @@
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/controller.dart';
@@ -48,7 +47,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _cdBitrate = cdSet.bitrateKbps;
     _tagCtrl = TextEditingController(text: cdSet.tag);
     _deviceCtrl = TextEditingController(text: cdSet.device);
-    if (!kIsWeb && !widget.controller.connected && widget.autoScanLan) {
+    if (!widget.controller.isWeb &&
+        !widget.controller.connected &&
+        widget.autoScanLan) {
       _scanLan();
     } else if (widget.controller.connected && widget.controller.cdSettings == null) {
       widget.controller.loadCdSettings();
@@ -199,6 +200,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _logoutWeb() async {
+    setState(() => _saving = true);
+    await widget.controller.disconnect(
+      stopRemotePlayback: false,
+      clearCredentials: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      _dirty = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
@@ -211,148 +225,187 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            Text('Connection Settings', style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Icon(
-                  c.connected
-                      ? Icons.cloud_done
-                      : (c.reconnecting ? Icons.sync : Icons.cloud_off),
-                  color: c.connected
-                      ? Colors.greenAccent
-                      : (c.reconnecting ? Colors.amberAccent : Colors.redAccent),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    c.connected
-                        ? 'Connected as ${c.settings.username}'
-                        : (c.reconnecting ? 'Reconnecting...' : (c.lastError ?? 'Disconnected')),
+            if (c.isWeb) ...[
+              Text('Account', style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Icon(
+                        c.connected ? Icons.account_circle : Icons.sync,
+                        color: c.connected ? Colors.greenAccent : Colors.amberAccent,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          c.connected
+                              ? 'Signed in as ${c.settings.username}'
+                              : (c.reconnecting ? 'Reconnecting...' : 'Signed out'),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-          ),
-        ),
-        if (!kIsWeb) ...[
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Text('Local Network Servers', style: Theme.of(context).textTheme.titleSmall),
-              const Spacer(),
-              TextButton.icon(
-                onPressed: _scanningLan ? null : _scanLan,
-                icon: _scanningLan
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.radar, size: 18),
-                label: Text(_scanningLan ? 'Scanning...' : 'Scan LAN'),
               ),
-            ],
-          ),
-          if (_discovered.isNotEmpty)
-            Card(
-              child: Column(
-                children: _discovered
-                    .map(
-                      (srv) => ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.dns),
-                        title: Text(srv.name),
-                        subtitle: Text('${srv.baseUrl} • audio: ${srv.audioMode}'),
-                        trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                        onTap: () {
-                          setState(() {
-                            _urlCtrl.text = srv.baseUrl;
-                            _dirty = true;
-                          });
-                        },
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: _saving ? null : _logoutWeb,
+                  icon: _saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.logout),
+                  label: const Text('Log out'),
+                ),
+              ),
+            ] else ...[
+              Text('Connection Settings', style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Icon(
+                        c.connected
+                            ? Icons.cloud_done
+                            : (c.reconnecting ? Icons.sync : Icons.cloud_off),
+                        color: c.connected
+                            ? Colors.greenAccent
+                            : (c.reconnecting ? Colors.amberAccent : Colors.redAccent),
                       ),
-                    )
-                    .toList(),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          c.connected
+                              ? 'Connected as ${c.settings.username}'
+                              : (c.reconnecting ? 'Reconnecting...' : (c.lastError ?? 'Disconnected')),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            )
-          else if (!_scanningLan)
-            Text(
-              'No DropDeck servers discovered yet. Tap Scan LAN or enter URL manually.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
-            ),
-        ],
-        const SizedBox(height: 16),
-        TextField(
-          controller: _urlCtrl,
-          onChanged: (_) => _dirty = true,
-          decoration: const InputDecoration(
-            labelText: 'Backend URL',
-            hintText: 'http://192.168.1.50:8877',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _userCtrl,
-          onChanged: (_) => _dirty = true,
-          decoration: const InputDecoration(
-            labelText: 'Username',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _passCtrl,
-          obscureText: true,
-          onChanged: (_) => _dirty = true,
-          decoration: const InputDecoration(
-            labelText: 'Password (optional)',
-            helperText: 'Leave blank for passwordless user accounts',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 20),
-        if (!c.connected && !c.reconnecting)
-          FilledButton.icon(
-            onPressed: _saving ? null : _connect,
-            icon: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.link),
-            label: const Text('Save & Connect'),
-          )
-        else
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _saving ? null : _disconnect,
-                icon: _saving
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.link_off),
-                label: const Text('Disconnect'),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Text('Local Network Servers', style: Theme.of(context).textTheme.titleSmall),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: _scanningLan ? null : _scanLan,
+                    icon: _scanningLan
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.radar, size: 18),
+                    label: Text(_scanningLan ? 'Scanning...' : 'Scan LAN'),
+                  ),
+                ],
               ),
-              if (_dirty)
+              if (_discovered.isNotEmpty)
+                Card(
+                  child: Column(
+                    children: _discovered
+                        .map(
+                          (srv) => ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.dns),
+                            title: Text(srv.name),
+                            subtitle: Text('${srv.baseUrl} • audio: ${srv.audioMode}'),
+                            trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+                            onTap: () {
+                              setState(() {
+                                _urlCtrl.text = srv.baseUrl;
+                                _dirty = true;
+                              });
+                            },
+                          ),
+                        )
+                        .toList(),
+                  ),
+                )
+              else if (!_scanningLan)
+                Text(
+                  'No DropDeck servers discovered yet. Tap Scan LAN or enter URL manually.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
+                ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _urlCtrl,
+                onChanged: (_) => _dirty = true,
+                decoration: const InputDecoration(
+                  labelText: 'Backend URL',
+                  hintText: 'http://192.168.1.50:8877',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _userCtrl,
+                onChanged: (_) => _dirty = true,
+                decoration: const InputDecoration(
+                  labelText: 'Username',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _passCtrl,
+                obscureText: true,
+                onChanged: (_) => _dirty = true,
+                decoration: const InputDecoration(
+                  labelText: 'Password (optional)',
+                  helperText: 'Leave blank for passwordless user accounts',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 20),
+              if (!c.connected && !c.reconnecting)
                 FilledButton.icon(
                   onPressed: _saving ? null : _connect,
-                  icon: const Icon(Icons.link),
-                  label: const Text('Save & Reconnect'),
+                  icon: _saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.link),
+                  label: const Text('Save & Connect'),
+                )
+              else
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _saving ? null : _disconnect,
+                      icon: _saving
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.link_off),
+                      label: const Text('Disconnect'),
+                    ),
+                    if (_dirty)
+                      FilledButton.icon(
+                        onPressed: _saving ? null : _connect,
+                        icon: const Icon(Icons.link),
+                        label: const Text('Save & Reconnect'),
+                      ),
+                  ],
                 ),
             ],
-          ),
-        if (!kIsWeb) ...[
+        if (!c.isWeb) ...[
           const SizedBox(height: 28),
           const Divider(),
           const SizedBox(height: 16),

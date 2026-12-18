@@ -46,6 +46,9 @@ type Service struct {
 	currentTOC   *TOC
 	metaGen      uint64
 	importCancel context.CancelFunc
+	importDone   chan struct{}
+	ejecting     bool
+	ejectGen     uint64
 	closed       bool
 
 	subsMu sync.Mutex
@@ -255,10 +258,11 @@ func (s *Service) isCDPlaying() bool {
 
 func (s *Service) pollOnce() {
 	s.mu.Lock()
-	if s.closed || (s.state.ImportJob != nil && s.state.ImportJob.Active) {
+	if s.closed || s.ejecting || (s.state.ImportJob != nil && s.state.ImportJob.Active) {
 		s.mu.Unlock()
 		return
 	}
+	startEjectGen := s.ejectGen
 	prevDiscID := s.state.DiscID
 	prevPresent := s.state.DiscPresent
 	prevDriveAvail := s.state.DriveAvailable
@@ -281,6 +285,10 @@ func (s *Service) pollOnce() {
 			errMsg = fmt.Sprintf("%s (ensure service user has access to %s, e.g. via cdrom group)", errMsg, devPath)
 		}
 		s.mu.Lock()
+		if s.closed || s.ejecting || s.ejectGen != startEjectGen {
+			s.mu.Unlock()
+			return
+		}
 		changed := s.state.Error != errMsg || s.state.Status != "error" || s.state.Device != devPath
 		s.state.DriveAvailable = devPath != ""
 		s.state.Device = devPath
@@ -295,7 +303,9 @@ func (s *Service) pollOnce() {
 	}
 
 	if drvStatus == DriveStatusNoDrive || devPath == "" {
-		s.clearDisc("no_drive", false, "", "")
+		if !s.clearDiscIfPollFresh(startEjectGen, "no_drive", false, "", "") {
+			return
+		}
 		if prevDriveAvail || prevPresent || prevStatus != "no_drive" || prevDevice != "" {
 			if prevPresent {
 				log.Printf("cd: drive %s removed", prevDevice)
@@ -310,7 +320,9 @@ func (s *Service) pollOnce() {
 		if drvStatus == DriveStatusDataDisc {
 			statusStr = "empty"
 		}
-		s.clearDisc(statusStr, true, devPath, "")
+		if !s.clearDiscIfPollFresh(startEjectGen, statusStr, true, devPath, "") {
+			return
+		}
 		if !prevDriveAvail || prevPresent || prevStatus != statusStr || prevDevice != devPath {
 			if !prevDriveAvail {
 				log.Printf("cd: optical drive detected at %s (%s)", devPath, drvStatus)
@@ -328,6 +340,10 @@ func (s *Service) pollOnce() {
 	if err != nil {
 		errMsg := fmt.Sprintf("read TOC failed: %v", err)
 		s.mu.Lock()
+		if s.closed || s.ejecting || s.ejectGen != startEjectGen {
+			s.mu.Unlock()
+			return
+		}
 		changed := s.state.Error != errMsg || s.state.Status != "error"
 		s.state.DriveAvailable = true
 		s.state.Device = devPath
@@ -344,6 +360,10 @@ func (s *Service) pollOnce() {
 	if err != nil {
 		errMsg := fmt.Sprintf("compute disc ID failed: %v", err)
 		s.mu.Lock()
+		if s.closed || s.ejecting || s.ejectGen != startEjectGen {
+			s.mu.Unlock()
+			return
+		}
 		changed := s.state.Error != errMsg || s.state.Status != "error"
 		s.state.DriveAvailable = true
 		s.state.Device = devPath
@@ -382,6 +402,10 @@ func (s *Service) pollOnce() {
 
 	tocCopy := toc
 	s.mu.Lock()
+	if s.closed || s.ejecting || s.ejectGen != startEjectGen {
+		s.mu.Unlock()
+		return
+	}
 	s.releases = nil
 	s.currentTOC = &tocCopy
 	s.metaGen++
@@ -403,8 +427,7 @@ func (s *Service) pollOnce() {
 	go s.fetchMetadataAsync(discID, len(cdTracks), &tocCopy, false, gen)
 }
 
-func (s *Service) clearDisc(status string, driveAvail bool, device, errMsg string) {
-	s.mu.Lock()
+func (s *Service) clearDiscLocked(status string, driveAvail bool, device, errMsg string) (bool, context.CancelFunc) {
 	hadDisc := s.state.DiscPresent
 	cancel := s.importCancel
 	s.releases = nil
@@ -421,6 +444,30 @@ func (s *Service) clearDisc(status string, driveAvail bool, device, errMsg strin
 		FFmpegAvailable: checkFFmpegAvailable(s.ffmpegPath),
 		Error:           errMsg,
 	}
+	return hadDisc, cancel
+}
+
+func (s *Service) clearDiscIfPollFresh(startEjectGen uint64, status string, driveAvail bool, device, errMsg string) bool {
+	s.mu.Lock()
+	if s.closed || s.ejecting || s.ejectGen != startEjectGen {
+		s.mu.Unlock()
+		return false
+	}
+	hadDisc, cancel := s.clearDiscLocked(status, driveAvail, device, errMsg)
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if hadDisc {
+		s.stopCDPlaybackIfActive()
+	}
+	return true
+}
+
+func (s *Service) clearDisc(status string, driveAvail bool, device, errMsg string) {
+	s.mu.Lock()
+	hadDisc, cancel := s.clearDiscLocked(status, driveAvail, device, errMsg)
 	s.mu.Unlock()
 
 	if cancel != nil {
@@ -777,7 +824,9 @@ func (s *Service) StartImport(req ImportRequest, username string) (CDState, erro
 	settings := s.settings
 	snapshot := s.cloneStateLocked()
 	jobCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	s.importCancel = cancel
+	s.importDone = done
 	s.state.ImportJob = &ImportJobState{
 		Active:      true,
 		DiscID:      snapshot.DiscID,
@@ -800,7 +849,7 @@ func (s *Service) StartImport(req ImportRequest, username string) (CDState, erro
 	}
 
 	s.notify()
-	go s.runImportJob(jobCtx, req, username, settings, snapshot, selectedTracks, coverPath, coverMime, coverBytes)
+	go s.runImportJob(jobCtx, done, req, username, settings, snapshot, selectedTracks, coverPath, coverMime, coverBytes)
 	return s.State(), nil
 }
 
@@ -860,7 +909,32 @@ func (s *Service) finishImportJob(errMsg string, importedSHAs []string) {
 }
 
 func (s *Service) Eject() error {
-	s.CancelImport()
+	s.mu.Lock()
+	if s.ejecting {
+		s.mu.Unlock()
+		return fmt.Errorf("eject already in progress")
+	}
+	s.ejecting = true
+	s.ejectGen++
+	cancel := s.importCancel
+	done := s.importDone
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		s.ejecting = false
+		s.mu.Unlock()
+	}()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
 	s.stopCDPlaybackIfActive()
 
 	s.driveMu.Lock()
@@ -868,9 +942,11 @@ func (s *Service) Eject() error {
 	devPath := s.drive.DevicePath()
 	s.driveMu.Unlock()
 	if err != nil {
+		log.Printf("cd: eject %s failed: %v", devPath, err)
 		return err
 	}
 
+	log.Printf("cd: ejected disc from %s", devPath)
 	s.clearDisc("empty", devPath != "", devPath, "")
 	s.notify()
 	return nil

@@ -82,8 +82,11 @@ class SettingsService {
     final scopeStr = prefs.getString(_kRadioSearchScope);
     final scope = scopeStr == 'international' ? 'international' : 'country';
     final savedUrl = prefs.getString(_kBaseUrl);
-    final effectiveUrl =
-        (savedUrl != null && savedUrl.trim().isNotEmpty) ? savedUrl : defaultBaseUrl;
+    final effectiveUrl = kIsWeb
+        ? defaultBaseUrl
+        : ((savedUrl != null && savedUrl.trim().isNotEmpty)
+            ? savedUrl
+            : defaultBaseUrl);
     return ConnectionSettings(
       baseUrl: effectiveUrl,
       username: prefs.getString(_kUsername) ?? '',

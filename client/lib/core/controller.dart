@@ -63,7 +63,8 @@ enum DeleteScope { local, remote, both }
 class DropDeckController extends ChangeNotifier {
   final SettingsService settingsService = SettingsService();
   final ApiClient api;
-  final WsClient ws = WsClient();
+  final WsClient ws;
+  final bool isWeb;
   final LocalLibraryService localLibrary = LocalLibraryService();
   late final BackgroundSyncService backgroundSync;
   late final DownloadService downloadService;
@@ -71,6 +72,7 @@ class DropDeckController extends ChangeNotifier {
 
   ConnectionSettings settings = const ConnectionSettings();
   PlayerState remotePlayerState = const PlayerState();
+  bool initializing = false;
   bool connected = false;
   bool reconnecting = false;
   String? lastError;
@@ -128,10 +130,13 @@ class DropDeckController extends ChangeNotifier {
 
   DropDeckController({
     ApiClient? apiClient,
+    WsClient? wsClient,
     DownloadBackendClient? downloadClient,
     LocalPlaybackEngine? localEngine,
     Future<TrackLyrics> Function(Track track, {bool refresh})? lyricsFetcher,
+    this.isWeb = kIsWeb,
   })  : api = apiClient ?? ApiClient(),
+        ws = wsClient ?? WsClient(),
         _lyricsFetcher = lyricsFetcher {
     backgroundSync = BackgroundSyncService(ApiSyncBackendClient(api));
     downloadService = DownloadService(downloadClient ?? ApiDownloadBackendClient(api));
@@ -296,76 +301,100 @@ class DropDeckController extends ChangeNotifier {
   }
 
   Future<void> init() async {
-    settings = await settingsService.load();
-    final savedStars = await settingsService.loadStars();
-    starredSha256s = savedStars.sha256s;
-    starredLocalPaths = savedStars.localPaths;
-    _shaCacheEntries = await settingsService.loadLocalShaCache();
-    for (final entry in _shaCacheEntries.entries) {
-      _localShaCache[entry.key] = entry.value.sha256;
-    }
-    gapless = settings.gaplessPlayback;
-    await localPlayer.setMode(gapless: gapless);
-    _defaultDownloadFolder = await localLibrary.resolveDefaultDownloadDirectory();
+    initializing = true;
+    notifyListeners();
+    try {
+      settings = await settingsService.load();
+      final savedStars = await settingsService.loadStars();
+      starredSha256s = savedStars.sha256s;
+      starredLocalPaths = savedStars.localPaths;
+      _shaCacheEntries = await settingsService.loadLocalShaCache();
+      for (final entry in _shaCacheEntries.entries) {
+        _localShaCache[entry.key] = entry.value.sha256;
+      }
+      gapless = settings.gaplessPlayback;
+      await localPlayer.setMode(gapless: gapless);
+      _defaultDownloadFolder = await localLibrary.resolveDefaultDownloadDirectory();
 
-    // Start discovering local music right away in the background.
-    unawaited(scanLocalLibrary());
+      if (!isWeb) {
+        // Start discovering local music right away in the background.
+        unawaited(scanLocalLibrary());
+      }
 
-    if (!settings.isConfigured || !settings.autoConnect) {
-      notifyListeners();
-      return;
-    }
-
-    if (settings.token.isNotEmpty) {
-      api.baseUrl = settings.baseUrl;
-      api.token = settings.token;
-      api.username = settings.username;
-      lastError = null;
-      try {
-        await _ensureCompatibleServerVersion();
-        remotePlayerState = await api.getPlayerState();
-        if (localPlayer.state.isPlaying) {
-          await localPlayer.pause();
-        }
-        ws.connect(settings.baseUrl, settings.token);
-        connected = true;
-        reconnecting = false;
-        if (gapless != remotePlayerState.gapless) {
-          unawaited(
-            api.setMode(gapless: gapless).catchError((_) => remotePlayerState),
-          );
-        }
-        _updateBackgroundSync();
-        unawaited(refreshRemoteLibrary());
-        unawaited(refreshStarredTracks());
-        unawaited(refreshRadioFavorites());
-        unawaited(refreshCdState());
-        unawaited(loadCdSettings());
-        notifyListeners();
-        return;
-      } on ApiException catch (e) {
-        if (e.statusCode != 401) {
-          connected = false;
-          lastError = e.toString();
-          notifyListeners();
-          return;
-        }
-      } catch (e) {
-        connected = false;
-        lastError = e.toString();
-        notifyListeners();
+      if (!settings.isConfigured || !settings.autoConnect) {
         return;
       }
-    }
 
-    await connectWithSettings(settings.copyWith(token: ''));
+      if (settings.token.isNotEmpty) {
+        api.baseUrl = settings.baseUrl;
+        api.token = settings.token;
+        api.username = settings.username;
+        lastError = null;
+        try {
+          await _ensureCompatibleServerVersion();
+          remotePlayerState = await api.getPlayerState();
+          if (localPlayer.state.isPlaying) {
+            await localPlayer.pause();
+          }
+          ws.connect(settings.baseUrl, settings.token);
+          connected = true;
+          reconnecting = false;
+          if (gapless != remotePlayerState.gapless) {
+            unawaited(
+              api.setMode(gapless: gapless).catchError((_) => remotePlayerState),
+            );
+          }
+          _updateBackgroundSync();
+          unawaited(refreshRemoteLibrary());
+          unawaited(refreshStarredTracks());
+          unawaited(refreshRadioFavorites());
+          unawaited(refreshCdState());
+          unawaited(loadCdSettings());
+          return;
+        } on ApiException catch (e) {
+          if (e.statusCode != 401) {
+            connected = false;
+            lastError = e.toString();
+            return;
+          }
+        } catch (e) {
+          connected = false;
+          lastError = e.toString();
+          return;
+        }
+      }
+
+      await connectWithSettings(settings.copyWith(token: ''));
+    } finally {
+      initializing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> loginWeb({
+    required String username,
+    String password = '',
+  }) {
+    return connectWithSettings(
+      settings.copyWith(
+        baseUrl: kIsWeb ? SettingsService.defaultBaseUrl : settings.baseUrl,
+        username: username.trim(),
+        password: password,
+        token: '',
+        autoConnect: true,
+      ),
+    );
   }
 
   Future<bool> connectWithSettings(ConnectionSettings next) async {
     final prevBaseUrl = settings.baseUrl;
-    final effective = next.copyWith(autoConnect: true);
-    settings = effective;
-    await settingsService.save(effective);
+    final effective = isWeb
+        ? next.copyWith(username: next.username.trim(), autoConnect: true)
+        : next.copyWith(autoConnect: true);
+    if (!isWeb) {
+      settings = effective;
+      await settingsService.save(effective);
+    }
     api.baseUrl = effective.baseUrl;
     lastError = null;
     if (prevBaseUrl != effective.baseUrl) {
@@ -381,7 +410,9 @@ class DropDeckController extends ChangeNotifier {
     try {
       await _ensureCompatibleServerVersion();
       final token = await api.login(effective.username, effective.password);
-      settings = effective.copyWith(token: token, autoConnect: true);
+      settings = isWeb
+          ? effective.copyWith(token: token, password: '', autoConnect: true)
+          : effective.copyWith(token: token, autoConnect: true);
       await settingsService.save(settings);
       if (localPlayer.state.isPlaying) {
         await localPlayer.pause();
@@ -402,9 +433,16 @@ class DropDeckController extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
+      if (ws.isConnected || ws.shouldReconnect) {
+        ws.disconnect();
+      }
       connected = false;
       reconnecting = false;
       lastError = e.toString();
+      if (isWeb && settings.token.isNotEmpty) {
+        settings = settings.copyWith(token: '', password: '');
+        await settingsService.save(settings);
+      }
       _updateBackgroundSync();
       notifyListeners();
       return false;
@@ -422,7 +460,10 @@ class DropDeckController extends ChangeNotifier {
     }
   }
 
-  Future<void> disconnect({bool stopRemotePlayback = false}) async {
+  Future<void> disconnect({
+    bool stopRemotePlayback = false,
+    bool clearCredentials = false,
+  }) async {
     _remoteLibraryGen++;
     if (stopRemotePlayback && connected) {
       try {
@@ -434,7 +475,14 @@ class DropDeckController extends ChangeNotifier {
     } catch (_) {}
 
     ws.disconnect();
-    settings = settings.copyWith(token: '', autoConnect: false);
+    settings = clearCredentials
+        ? settings.copyWith(
+            username: '',
+            password: '',
+            token: '',
+            autoConnect: false,
+          )
+        : settings.copyWith(token: '', autoConnect: false);
     await settingsService.save(settings);
 
     connected = false;
@@ -443,9 +491,15 @@ class DropDeckController extends ChangeNotifier {
     remoteTracks = const [];
     loadingRemoteLibrary = false;
     remotePlayerState = const PlayerState();
+    remoteStarredTracks = const [];
     cdState = const CdState();
     radioFavorites = const [];
     _radioFavoriteUuids = {};
+    if (clearCredentials) {
+      starredSha256s = {};
+      cdSettings = null;
+      await settingsService.saveStars(const {}, starredLocalPaths);
+    }
     _clearRemoteContextQueue();
     downloadService.reset();
     _updateBackgroundSync();

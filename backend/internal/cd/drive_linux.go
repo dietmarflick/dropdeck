@@ -3,12 +3,15 @@
 package cd
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -19,8 +22,17 @@ const (
 	cdromReadTOCEntry = 0x5306
 	cdromEject        = 0x5309
 	cdromReadAudio    = 0x530e
+	cdromClearOptions = 0x5321
 	cdromDriveStatus  = 0x5326
 	cdromDiscStatus   = 0x5327
+	cdromLockDoor     = 0x5329
+
+	cdoAutoClose = 0x01
+	cdoLock      = 0x04
+
+	sgIO          = 0x2285
+	sgDxferNone   = -1
+	sgInterfaceID = 'S'
 
 	cdromLBA     = 0x01
 	cdromLeadout = 0xAA
@@ -58,6 +70,31 @@ type linuxReadAudio struct {
 	pad0       [3]byte
 	nframes    int32
 	buf        *byte
+}
+
+type sgIOHdr struct {
+	interfaceID    int32
+	dxferDirection int32
+	cmdLen         uint8
+	mxSbLen        uint8
+	iovecCount     uint16
+	dxferLen       uint32
+	dxferp         uintptr
+	cmdp           *byte
+	sbp            *byte
+	timeout        uint32
+	flags          uint32
+	packID         int32
+	usrPtr         uintptr
+	status         uint8
+	maskedStatus   uint8
+	msgStatus      uint8
+	sbLenWr        uint8
+	hostStatus     uint16
+	driverStatus   uint16
+	resid          int32
+	duration       uint32
+	info           uint32
 }
 
 func linuxTOCEntryIsAudio(adrCtrl uint8) bool {
@@ -283,15 +320,125 @@ func (d *linuxDrive) ReadSectors(startLBA int, count int, buf []byte) (int, erro
 	return readTotal, nil
 }
 
+func driveStatusFD(fd int) (int, unix.Errno) {
+	drvStatus, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromDriveStatus, cdslCurrent)
+	return int(drvStatus), errno
+}
+
+func waitUntilEjectedFD(fd int, timeout time.Duration) (ejected bool, supported bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		drvStatus, errno := driveStatusFD(fd)
+		if errno != 0 {
+			if errno == unix.ENOMEDIUM {
+				return true, true
+			}
+			if errno == unix.ENOSYS || errno == unix.EINVAL {
+				return false, false
+			}
+			return false, false
+		}
+		switch drvStatus {
+		case cdsTrayOpen, cdsNoDisc, cdsDriveNotReady:
+			return true, true
+		case cdsNoInfo:
+			return false, false
+		case cdsDiscOK:
+			if !time.Now().Before(deadline) {
+				return false, true
+			}
+			time.Sleep(150 * time.Millisecond)
+		default:
+			return true, true
+		}
+	}
+}
+
+func sendSCSICmd(fd int, cdb []byte) error {
+	sense := make([]byte, 32)
+	hdr := sgIOHdr{
+		interfaceID:    sgInterfaceID,
+		dxferDirection: sgDxferNone,
+		cmdLen:         uint8(len(cdb)),
+		mxSbLen:        uint8(len(sense)),
+		cmdp:           &cdb[0],
+		sbp:            &sense[0],
+		timeout:        10000,
+	}
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), sgIO, uintptr(unsafe.Pointer(&hdr)))
+	runtime.KeepAlive(cdb)
+	runtime.KeepAlive(sense)
+	if errno != 0 {
+		return errno
+	}
+	if hdr.status != 0 || hdr.hostStatus != 0 || hdr.driverStatus != 0 {
+		return fmt.Errorf("scsi status=0x%02x host=0x%04x driver=0x%04x", hdr.status, hdr.hostStatus, hdr.driverStatus)
+	}
+	return nil
+}
+
+func ejectSCSI(fd int) error {
+	// Best-effort unlock medium removal & wake standby drive before sending LoEj.
+	_ = sendSCSICmd(fd, []byte{0x1e, 0, 0, 0, 0, 0})
+	_ = sendSCSICmd(fd, []byte{0x1b, 0, 0, 0, 1, 0})
+	return sendSCSICmd(fd, []byte{0x1b, 0, 0, 0, 2, 0})
+}
+
 func (d *linuxDrive) Eject() error {
-	fd, _, err := d.openFD()
+	fd, dev, err := d.openFD()
 	if err != nil {
 		return err
 	}
-	defer unix.Close(fd)
 
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromEject, 0); errno != 0 {
-		return fmt.Errorf("CDROMEJECT: %w", errno)
+	// Best-effort door unlock and option clearing before attempting eject.
+	_, _, _ = unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromClearOptions, cdoLock|cdoAutoClose)
+	_, _, _ = unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromLockDoor, 0)
+
+	var lastErr error
+
+	// Attempt 1: standard CDROMEJECT ioctl.
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cdromEject, 0); errno == 0 {
+		ejected, supported := waitUntilEjectedFD(fd, 750*time.Millisecond)
+		if ejected || !supported {
+			_ = unix.Close(fd)
+			return nil
+		}
+		lastErr = fmt.Errorf("CDROMEJECT succeeded but disc is still present")
+	} else {
+		lastErr = fmt.Errorf("CDROMEJECT: %w", errno)
 	}
-	return nil
+
+	// Attempt 2: SCSI SG_IO 3-step eject (unlock -> start/wake -> LoEj).
+	if scsiErr := ejectSCSI(fd); scsiErr == nil {
+		ejected, supported := waitUntilEjectedFD(fd, 750*time.Millisecond)
+		if ejected || !supported {
+			_ = unix.Close(fd)
+			return nil
+		}
+		lastErr = fmt.Errorf("SCSI eject succeeded but disc is still present")
+	} else {
+		lastErr = fmt.Errorf("SCSI eject: %w (after %v)", scsiErr, lastErr)
+	}
+
+	// Close the fd before invoking external eject so cdi->use_count drops to 0.
+	_ = unix.Close(fd)
+
+	// Attempt 3: system `eject` CLI fallback if installed.
+	if ejectBin, err := exec.LookPath("eject"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = exec.CommandContext(ctx, ejectBin, "-i", "off", dev).Run()
+		out, cmdErr := exec.CommandContext(ctx, ejectBin, dev).CombinedOutput()
+		if cmdErr == nil {
+			time.Sleep(250 * time.Millisecond)
+			if st, stErr := d.Status(); stErr == nil && st != DriveStatusAudioDisc && st != DriveStatusDataDisc {
+				return nil
+			}
+			lastErr = fmt.Errorf("eject command succeeded but disc is still present")
+		} else {
+			lastErr = fmt.Errorf("eject %s: %v (%s)", dev, cmdErr, strings.TrimSpace(string(out)))
+		}
+	}
+
+	return fmt.Errorf("failed to eject %s: %w", dev, lastErr)
 }

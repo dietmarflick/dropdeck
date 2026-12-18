@@ -26,5 +26,22 @@ func TestLinuxTOCEntryBitfieldAndStructSizes(t *testing.T) {
 		if got := unsafe.Sizeof(linuxReadAudio{}); got != 24 {
 			t.Fatalf("sizeof(linuxReadAudio) = %d, want 24 on 64-bit", got)
 		}
+		if got := unsafe.Sizeof(sgIOHdr{}); got != 88 {
+			t.Fatalf("sizeof(sgIOHdr) = %d, want 88 on 64-bit", got)
+		}
+	} else {
+		if got := unsafe.Sizeof(sgIOHdr{}); got != 64 {
+			t.Fatalf("sizeof(sgIOHdr) = %d, want 64 on 32-bit", got)
+		}
+	}
+
+	if cdromLockDoor != 0x5329 {
+		t.Fatalf("cdromLockDoor = 0x%x, want 0x5329", cdromLockDoor)
+	}
+	if cdromClearOptions != 0x5321 {
+		t.Fatalf("cdromClearOptions = 0x%x, want 0x5321", cdromClearOptions)
+	}
+	if sgIO != 0x2285 {
+		t.Fatalf("sgIO = 0x%x, want 0x2285", sgIO)
 	}
 }

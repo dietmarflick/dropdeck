@@ -13,11 +13,15 @@ import (
 	"time"
 )
 
-func (s *Service) runImportJob(ctx context.Context, req ImportRequest, username string, settings ImportSettings, snapshot CDState, selectedTracks []CDTrack, coverPath, coverMime string, coverBytes []byte) {
+func (s *Service) runImportJob(ctx context.Context, done chan struct{}, req ImportRequest, username string, settings ImportSettings, snapshot CDState, selectedTracks []CDTrack, coverPath, coverMime string, coverBytes []byte) {
 	defer func() {
 		s.mu.Lock()
 		s.importCancel = nil
+		if s.importDone == done {
+			s.importDone = nil
+		}
 		s.mu.Unlock()
+		close(done)
 	}()
 
 	albumArtist := strings.TrimSpace(req.Artist)

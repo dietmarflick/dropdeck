@@ -1,0 +1,2008 @@
+openapi: 3.0.3
+info:
+  title: DropDeck API
+  version: 0.9.0
+  description: |
+    DropDeck remote audio player, deduplicated music library, playlist, Audio CD, and Internet Radio REST & WebSocket API.
+
+    ### Authentication
+    All protected `/api/*` endpoints accept:
+    - **Bearer token** (`Authorization: Bearer <token>`), obtained from `POST /api/auth/login`
+    - **HTTP Basic Auth** (`Authorization: Basic <base64(username:password)>`)
+    - **Query parameter** (`?token=<token>`), intended for media URLs and WebSocket connections (`/api/ws`)
+
+    ### Real-Time Updates
+    Connect to `GET /api/ws?token=<token>` over WebSocket to receive JSON envelopes (`player_state`, `cd_state`, `library_updated`).
+servers:
+  - url: /
+    description: Current DropDeck server
+tags:
+  - name: Health
+    description: Server status and version checks
+  - name: Auth
+    description: User authentication, session tokens, and passwords
+  - name: Tracks
+    description: Track upload, deduplication, streaming, covers, lyrics, and deletion
+  - name: Library
+    description: Artists, albums, and full-text search
+  - name: Playlists
+    description: Per-user playlists and playback
+  - name: Stars
+    description: Per-user starred tracks
+  - name: Player
+    description: Server-side playback and queue control
+  - name: Audio CD
+    description: Optical CD drive status, playback, metadata lookup, and ripping
+  - name: Radio
+    description: Internet radio search, favourites, and playback
+  - name: WebSocket
+    description: Real-time state synchronization stream
+  - name: Docs
+    description: OpenAPI specification and Swagger UI
+security:
+  - BearerAuth: []
+  - BasicAuth: []
+  - TokenQuery: []
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Server health check
+      security: []
+      responses:
+        '200':
+          description: Server health, active audio backend mode, and semantic version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /api/openapi.yaml:
+    get:
+      tags: [Docs]
+      summary: Download OpenAPI 3.0.3 YAML specification
+      security: []
+      responses:
+        '200':
+          description: OpenAPI YAML document
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /api/docs:
+    get:
+      tags: [Docs]
+      summary: Interactive Swagger UI
+      security: []
+      responses:
+        '200':
+          description: Swagger UI HTML page
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in or register user
+      description: Authenticates an existing user or auto-registers a new user account, returning a session bearer token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated session token and user info
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          description: Invalid JSON or invalid username
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid username or password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/auth/password:
+    post:
+      tags: [Auth]
+      summary: Set or clear user password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+                  description: New password (empty string clears password)
+      responses:
+        '200':
+          description: Password updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, has_password]
+                properties:
+                  ok:
+                    type: boolean
+                  has_password:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke current bearer token
+      responses:
+        '200':
+          description: Session token invalidated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/tracks/check:
+    post:
+      tags: [Tracks]
+      summary: Check SHA-256 deduplication and claim uploader attribution
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sha256]
+              properties:
+                sha256:
+                  type: string
+                original_filename:
+                  type: string
+      responses:
+        '200':
+          description: Whether the track already exists in the global store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [exists]
+                properties:
+                  exists:
+                    type: boolean
+                  track:
+                    $ref: '#/components/schemas/Track'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/tracks/upload:
+    post:
+      tags: [Tracks]
+      summary: Upload an audio track
+      description: Accepts either `multipart/form-data` (`file` field) or raw `application/octet-stream` with `X-Filename` header or `filename` query parameter.
+      parameters:
+        - name: X-Filename
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Original filename when uploading raw `application/octet-stream`
+        - name: filename
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Fallback filename query parameter for raw uploads
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Track deduplicated and attributed to uploader
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadTrackResponse'
+        '201':
+          description: New track stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadTrackResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '415':
+          description: Unsupported audio format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/tracks:
+    get:
+      tags: [Tracks]
+      summary: List tracks
+      parameters:
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [uploaded_at, title, artist, album, duration_ms]
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+        - name: uploaded_by
+          in: query
+          schema:
+            type: string
+        - name: artist
+          in: query
+          schema:
+            type: string
+        - name: album
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Track list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tracks]
+                properties:
+                  tracks:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Track'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/tracks/{sha256}:
+    delete:
+      tags: [Tracks]
+      summary: Delete a track by SHA-256
+      parameters:
+        - $ref: '#/components/parameters/TrackSHA256'
+      responses:
+        '200':
+          description: Track deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteTracksResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/tracks/delete:
+    post:
+      tags: [Tracks]
+      summary: Batch delete tracks by SHA-256
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sha256s]
+              properties:
+                sha256s:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Deleted tracks summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteTracksResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/tracks/{sha256}/download:
+    get:
+      tags: [Tracks]
+      summary: Stream or download stored audio file
+      parameters:
+        - $ref: '#/components/parameters/TrackSHA256'
+      responses:
+        '200':
+          description: Audio file stream (supports HTTP Range requests)
+          headers:
+            X-Track-SHA256:
+              schema:
+                type: string
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/tracks/{sha256}/cover:
+    get:
+      tags: [Tracks]
+      summary: Get cached cover art for a track
+      parameters:
+        - $ref: '#/components/parameters/TrackSHA256'
+      responses:
+        '200':
+          description: Cover image bytes
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/tracks/{sha256}/lyrics:
+    get:
+      tags: [Tracks]
+      summary: Get or fetch synced/plain lyrics for a track
+      parameters:
+        - $ref: '#/components/parameters/TrackSHA256'
+        - name: refresh
+          in: query
+          schema:
+            type: string
+            enum: ['1', 'true', '0', 'false']
+          description: Force re-fetching lyrics from upstream source
+      responses:
+        '200':
+          description: Track lyrics payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrackLyrics'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /api/artists:
+    get:
+      tags: [Library]
+      summary: List artist summaries
+      responses:
+        '200':
+          description: Artist list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [artists]
+                properties:
+                  artists:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ArtistSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/albums:
+    get:
+      tags: [Library]
+      summary: List album summaries
+      parameters:
+        - name: artist
+          in: query
+          schema:
+            type: string
+          description: Optional artist filter
+      responses:
+        '200':
+          description: Album list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [albums]
+                properties:
+                  albums:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AlbumSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/albums/delete:
+    post:
+      tags: [Library]
+      summary: Delete all tracks belonging to an album
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [album]
+              properties:
+                album:
+                  type: string
+                album_artist:
+                  type: string
+      responses:
+        '200':
+          description: Deleted tracks summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteTracksResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/search:
+    get:
+      tags: [Library]
+      summary: Search tracks, artists, albums, and playlists
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: artist
+          in: query
+          schema:
+            type: string
+        - name: album
+          in: query
+          schema:
+            type: string
+        - name: uploaded_by
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matching search results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/playlists:
+    get:
+      tags: [Playlists]
+      summary: List playlists for authenticated user
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: User playlists
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [playlists]
+                properties:
+                  playlists:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlaylistSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Playlists]
+      summary: Create a playlist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                track_sha256s:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '201':
+          description: Created playlist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/playlists/{id}:
+    get:
+      tags: [Playlists]
+      summary: Get playlist details and resolved tracks
+      parameters:
+        - $ref: '#/components/parameters/PlaylistID'
+      responses:
+        '200':
+          description: Playlist details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Playlists]
+      summary: Update playlist name or track list
+      parameters:
+        - $ref: '#/components/parameters/PlaylistID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                track_sha256s:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Updated playlist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Playlists]
+      summary: Delete a playlist
+      parameters:
+        - $ref: '#/components/parameters/PlaylistID'
+      responses:
+        '200':
+          description: Playlist deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/playlists/{id}/play:
+    post:
+      tags: [Playlists]
+      summary: Play or enqueue a playlist
+      parameters:
+        - $ref: '#/components/parameters/PlaylistID'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                replace_queue:
+                  type: boolean
+                  default: true
+                start_index:
+                  type: integer
+                  default: 0
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/stars:
+    get:
+      tags: [Stars]
+      summary: List tracks starred by authenticated user
+      responses:
+        '200':
+          description: Starred tracks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tracks]
+                properties:
+                  tracks:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Track'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/stars/{sha256}:
+    put:
+      tags: [Stars]
+      summary: Star or unstar a track
+      parameters:
+        - $ref: '#/components/parameters/TrackSHA256'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [starred]
+              properties:
+                starred:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated star state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sha256, starred]
+                properties:
+                  sha256:
+                    type: string
+                  starred:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/player/state:
+    get:
+      tags: [Player]
+      summary: Get current server playback state and queue
+      responses:
+        '200':
+          description: Player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/play:
+    post:
+      tags: [Player]
+      summary: Play a track or radio station, or resume if sha256 is empty
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sha256:
+                  type: string
+                  description: Track SHA-256 hex or `radio:<uuid>`. Empty resumes paused playback.
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /api/player/pause:
+    post:
+      tags: [Player]
+      summary: Pause playback
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/resume:
+    post:
+      tags: [Player]
+      summary: Resume paused playback
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/stop:
+    post:
+      tags: [Player]
+      summary: Stop playback
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/next:
+    post:
+      tags: [Player]
+      summary: Skip to next item in queue
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/previous:
+    post:
+      tags: [Player]
+      summary: Return to previous item in queue
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/seek:
+    post:
+      tags: [Player]
+      summary: Seek within current track
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [position_ms]
+              properties:
+                position_ms:
+                  type: integer
+                  format: int64
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/volume:
+    post:
+      tags: [Player]
+      summary: Set playback volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [volume]
+              properties:
+                volume:
+                  type: number
+                  format: double
+                  minimum: 0.0
+                  maximum: 1.0
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/mode:
+    post:
+      tags: [Player]
+      summary: Update shuffle, repeat, or gapless playback mode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shuffle:
+                  type: boolean
+                repeat:
+                  type: string
+                  enum: [off, one, all]
+                gapless:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/queue:
+    post:
+      tags: [Player]
+      summary: Modify playback queue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [add, play_next, remove, clear, replace]
+                sha256:
+                  type: string
+                  description: Required for `add` and `play_next`
+                index:
+                  type: integer
+                  description: Required for `remove`
+                track_sha256s:
+                  type: array
+                  items:
+                    type: string
+                  description: Used by `replace`
+                start_index:
+                  type: integer
+                  description: Optional starting index for `replace`
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/cd/state:
+    get:
+      tags: [Audio CD]
+      summary: Get current CD drive, disc, metadata, and import state
+      responses:
+        '200':
+          description: Audio CD state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/cd/lookup:
+    post:
+      tags: [Audio CD]
+      summary: Refresh MusicBrainz disc lookup or select a release
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                release_id:
+                  type: string
+      responses:
+        '200':
+          description: Updated Audio CD state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cd/reset:
+    post:
+      tags: [Audio CD]
+      summary: Reset cached CD metadata and track names
+      responses:
+        '200':
+          description: Reset Audio CD state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cd/cover:
+    get:
+      tags: [Audio CD]
+      summary: Get cached Audio CD cover art
+      parameters:
+        - name: disc_id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Cover art image bytes
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/cd/play:
+    post:
+      tags: [Audio CD]
+      summary: Play an Audio CD track directly
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                track_number:
+                  type: integer
+                  default: 1
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cd/eject:
+    post:
+      tags: [Audio CD]
+      summary: Eject current Audio CD
+      responses:
+        '200':
+          description: Updated Audio CD state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cd/import:
+    post:
+      tags: [Audio CD]
+      summary: Start ripping and importing CD tracks into the library
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CDImportRequest'
+      responses:
+        '202':
+          description: CD import job started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cd/import/cancel:
+    post:
+      tags: [Audio CD]
+      summary: Cancel an active CD import job
+      responses:
+        '200':
+          description: Updated Audio CD state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cd/settings:
+    get:
+      tags: [Audio CD]
+      summary: Get CD import settings
+      responses:
+        '200':
+          description: Current CD import settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDImportSettingsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    put:
+      tags: [Audio CD]
+      summary: Update CD import settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CDImportSettings'
+      responses:
+        '200':
+          description: Updated CD import settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDImportSettingsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/radio/search:
+    get:
+      tags: [Radio]
+      summary: Search Internet Radio stations
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [country, international]
+        - name: country
+          in: query
+          schema:
+            type: string
+          description: ISO 3166-1 alpha-2 country code
+        - name: limit
+          in: query
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Matching radio stations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stations]
+                properties:
+                  stations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RadioStation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/radio/countries:
+    get:
+      tags: [Radio]
+      summary: List radio station countries
+      responses:
+        '200':
+          description: Countries with station counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [countries]
+                properties:
+                  countries:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RadioCountry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/radio/favorites:
+    get:
+      tags: [Radio]
+      summary: List authenticated user's favourite radio stations
+      responses:
+        '200':
+          description: Favourite radio stations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stations]
+                properties:
+                  stations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RadioStation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/radio/favorites/{uuid}:
+    put:
+      tags: [Radio]
+      summary: Add or update a favourite radio station
+      parameters:
+        - $ref: '#/components/parameters/StationUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RadioStation'
+      responses:
+        '200':
+          description: Saved radio station
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [station]
+                properties:
+                  station:
+                    $ref: '#/components/schemas/RadioStation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Radio]
+      summary: Remove a favourite radio station
+      parameters:
+        - $ref: '#/components/parameters/StationUUID'
+      responses:
+        '200':
+          description: Favourite deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/radio/play:
+    post:
+      tags: [Radio]
+      summary: Play an Internet Radio station on the server
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RadioPlayRequest'
+      responses:
+        '200':
+          description: Updated player state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/radio/stations/{uuid}/favicon:
+    get:
+      tags: [Radio]
+      summary: Get cached station favicon image
+      parameters:
+        - $ref: '#/components/parameters/StationUUID'
+      responses:
+        '200':
+          description: Station favicon image bytes
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/x-icon:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/ws:
+    get:
+      tags: [WebSocket]
+      summary: WebSocket live state stream
+      description: |
+        Upgrades to WebSocket (`101 Switching Protocols`) and broadcasts JSON `WebSocketEnvelope` messages (`player_state`, `cd_state`, `library_updated`).
+      responses:
+        '101':
+          description: WebSocket connection established; emits `WebSocketEnvelope` JSON frames
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSocketEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Session token returned by `POST /api/auth/login`
+    BasicAuth:
+      type: http
+      scheme: basic
+      description: Username and password credentials
+    TokenQuery:
+      type: apiKey
+      in: query
+      name: token
+      description: Session token passed as `?token=<token>` for media URLs and WebSocket connections
+
+  parameters:
+    TrackSHA256:
+      name: sha256
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Track SHA-256 hex digest
+    PlaylistID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Playlist identifier
+    StationUUID:
+      name: uuid
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Radio station UUID
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing or invalid authentication credentials
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Operation conflicts with current server state
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadGateway:
+      description: Upstream service request failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: Optional server subsystem unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    HealthResponse:
+      type: object
+      required: [status, audio_mode, version]
+      properties:
+        status:
+          type: string
+          example: ok
+        audio_mode:
+          type: string
+          example: oto
+        version:
+          type: string
+          example: 0.9.0
+
+    LoginRequest:
+      type: object
+      required: [username]
+      properties:
+        username:
+          type: string
+          pattern: '^[a-zA-Z0-9_-]{1,32}$'
+        password:
+          type: string
+          description: Optional for passwordless accounts
+
+    LoginResponse:
+      type: object
+      required: [token, username, has_password]
+      properties:
+        token:
+          type: string
+        username:
+          type: string
+        has_password:
+          type: boolean
+
+    Track:
+      type: object
+      required:
+        - sha256
+        - ext
+        - original_filename
+        - title
+        - artist
+        - album
+        - album_artist
+        - comment
+        - track_number
+        - duration_ms
+        - file_size
+        - uploaded_by
+        - uploaders
+        - uploaded_at
+      properties:
+        sha256:
+          type: string
+        ext:
+          type: string
+        original_filename:
+          type: string
+        title:
+          type: string
+        artist:
+          type: string
+        album:
+          type: string
+        album_artist:
+          type: string
+        comment:
+          type: string
+        track_number:
+          type: integer
+        duration_ms:
+          type: integer
+          format: int64
+        file_size:
+          type: integer
+          format: int64
+        uploaded_by:
+          type: string
+        uploaders:
+          type: array
+          items:
+            type: string
+        uploaded_at:
+          type: string
+          format: date-time
+        last_played_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    UploadTrackResponse:
+      type: object
+      required: [created, track]
+      properties:
+        created:
+          type: boolean
+        track:
+          $ref: '#/components/schemas/Track'
+
+    DeleteTracksResult:
+      type: object
+      required: [deleted, sha256s]
+      properties:
+        deleted:
+          type: integer
+        sha256s:
+          type: array
+          items:
+            type: string
+
+    TrackLyrics:
+      type: object
+      required: [sha256, synced_lyrics, plain_lyrics, instrumental, source, status, fetched_at]
+      properties:
+        sha256:
+          type: string
+        synced_lyrics:
+          type: string
+        plain_lyrics:
+          type: string
+        instrumental:
+          type: boolean
+        source:
+          type: string
+        status:
+          type: string
+          enum: [found, instrumental, not_found, error]
+        fetched_at:
+          type: string
+          format: date-time
+
+    ArtistSummary:
+      type: object
+      required: [artist, track_count, album_count]
+      properties:
+        artist:
+          type: string
+        track_count:
+          type: integer
+        album_count:
+          type: integer
+
+    AlbumSummary:
+      type: object
+      required: [album, artist, track_count]
+      properties:
+        album:
+          type: string
+        artist:
+          type: string
+        track_count:
+          type: integer
+        tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Track'
+
+    PlaylistSummary:
+      type: object
+      required: [id, username, name, track_count, updated_at]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        name:
+          type: string
+        track_count:
+          type: integer
+        updated_at:
+          type: string
+          format: date-time
+
+    PlaylistDetail:
+      type: object
+      required: [id, username, name, track_sha256s, updated_at, tracks]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        name:
+          type: string
+        track_sha256s:
+          type: array
+          items:
+            type: string
+        updated_at:
+          type: string
+          format: date-time
+        tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Track'
+
+    SearchResult:
+      type: object
+      required: [tracks, artists, albums, playlists]
+      properties:
+        tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Track'
+        artists:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtistSummary'
+        albums:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlbumSummary'
+        playlists:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaylistSummary'
+
+    PlayerState:
+      type: object
+      required: [status, position_ms, duration_ms, volume, shuffle, repeat, gapless, queue_index, queue]
+      properties:
+        status:
+          type: string
+          enum: [stopped, playing, paused]
+        current_track:
+          $ref: '#/components/schemas/Track'
+        position_ms:
+          type: integer
+          format: int64
+        duration_ms:
+          type: integer
+          format: int64
+        volume:
+          type: number
+          format: double
+        shuffle:
+          type: boolean
+        repeat:
+          type: string
+          enum: [off, one, all]
+        gapless:
+          type: boolean
+        queue_index:
+          type: integer
+        queue:
+          type: array
+          items:
+            $ref: '#/components/schemas/Track'
+
+    ReleaseOption:
+      type: object
+      required: [id, title, artist, date, country]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        artist:
+          type: string
+        date:
+          type: string
+        country:
+          type: string
+
+    CDTrack:
+      type: object
+      required: [number, title, artist, duration_ms, start_lba, end_lba, imported]
+      properties:
+        number:
+          type: integer
+        title:
+          type: string
+        artist:
+          type: string
+        duration_ms:
+          type: integer
+          format: int64
+        start_lba:
+          type: integer
+        end_lba:
+          type: integer
+        imported:
+          type: boolean
+        imported_sha256:
+          type: string
+
+    CDImportJobState:
+      type: object
+      required: [active, total_tracks, completed_tracks, current_track, current_title, phase, track_progress, overall_progress]
+      properties:
+        active:
+          type: boolean
+        disc_id:
+          type: string
+        total_tracks:
+          type: integer
+        completed_tracks:
+          type: integer
+        current_track:
+          type: integer
+        current_title:
+          type: string
+        phase:
+          type: string
+        track_progress:
+          type: number
+          format: double
+        overall_progress:
+          type: number
+          format: double
+        error:
+          type: string
+        imported_sha256s:
+          type: array
+          items:
+            type: string
+
+    CDState:
+      type: object
+      required:
+        - drive_available
+        - device
+        - disc_present
+        - disc_id
+        - status
+        - metadata_status
+        - artist
+        - album
+        - year
+        - selected_release_id
+        - has_cover
+        - releases
+        - tracks
+        - ffmpeg_available
+      properties:
+        drive_available:
+          type: boolean
+        device:
+          type: string
+        disc_present:
+          type: boolean
+        disc_id:
+          type: string
+        status:
+          type: string
+          enum: [no_drive, empty, tray_open, not_ready, audio_disc, data_disc]
+        metadata_status:
+          type: string
+        artist:
+          type: string
+        album:
+          type: string
+        year:
+          type: string
+        selected_release_id:
+          type: string
+        has_cover:
+          type: boolean
+        releases:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReleaseOption'
+        tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/CDTrack'
+        ffmpeg_available:
+          type: boolean
+        import_job:
+          $ref: '#/components/schemas/CDImportJobState'
+        error:
+          type: string
+
+    CDImportSettings:
+      type: object
+      properties:
+        format:
+          type: string
+          enum: [opus, ogg, mp3, m4a]
+        bitrate_kbps:
+          type: integer
+          minimum: 64
+          maximum: 320
+        tag:
+          type: string
+        device:
+          type: string
+
+    CDImportSettingsResponse:
+      type: object
+      required: [format, bitrate_kbps, tag, device, ffmpeg_available]
+      properties:
+        format:
+          type: string
+          enum: [opus, ogg, mp3, m4a]
+        bitrate_kbps:
+          type: integer
+        tag:
+          type: string
+        device:
+          type: string
+        ffmpeg_available:
+          type: boolean
+
+    CDImportRequest:
+      type: object
+      properties:
+        track_numbers:
+          type: array
+          items:
+            type: integer
+        artist:
+          type: string
+        album:
+          type: string
+        year:
+          type: string
+        tag:
+          type: string
+          nullable: true
+        release_id:
+          type: string
+        track_titles:
+          type: object
+          additionalProperties:
+            type: string
+
+    RadioStation:
+      type: object
+      required: [station_uuid, name, stream_url]
+      properties:
+        station_uuid:
+          type: string
+        name:
+          type: string
+        stream_url:
+          type: string
+        homepage:
+          type: string
+        favicon:
+          type: string
+        country:
+          type: string
+        country_code:
+          type: string
+        tags:
+          type: string
+        codec:
+          type: string
+        bitrate:
+          type: integer
+        votes:
+          type: integer
+        click_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+
+    RadioCountry:
+      type: object
+      required: [code, name, station_count]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        station_count:
+          type: integer
+
+    RadioPlayRequest:
+      type: object
+      properties:
+        station:
+          $ref: '#/components/schemas/RadioStation'
+        station_uuid:
+          type: string
+        queue_stations:
+          type: array
+          items:
+            $ref: '#/components/schemas/RadioStation'
+
+    WebSocketEnvelope:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          enum: [player_state, cd_state, library_updated]
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/PlayerState'
+            - $ref: '#/components/schemas/CDState'
+            - type: object
+              required: [sha256]
+              properties:
+                sha256:
+                  type: string

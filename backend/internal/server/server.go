@@ -19,6 +19,7 @@ import (
 	"github.com/dropdeck/backend/internal/db"
 	"github.com/dropdeck/backend/internal/library"
 	"github.com/dropdeck/backend/internal/lyrics"
+	"github.com/dropdeck/backend/internal/openapi"
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
 	"github.com/dropdeck/backend/internal/radio"
@@ -91,6 +92,9 @@ func (s *Server) Handler() http.Handler {
 
 	// Public routes
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/openapi.yaml", openapi.HandleSpecYAML)
+	mux.HandleFunc("GET /api/docs", openapi.HandleSwaggerUI)
+	mux.HandleFunc("GET /api/docs/{$}", openapi.HandleSwaggerUI)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 
 	// Protected routes

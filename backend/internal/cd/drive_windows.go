@@ -7,16 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 const (
-	ioctlStorageCheckVerify = 0x002D4800
-	ioctlStorageEjectMedia  = 0x002D4808
-	ioctlCdromReadTOC       = 0x00024000
-	ioctlCdromRawRead       = 0x0002403E
+	fsctlLockVolume          = 0x00090018
+	fsctlUnlockVolume        = 0x0009001C
+	fsctlDismountVolume      = 0x00090020
+	ioctlStorageCheckVerify  = 0x002D4800
+	ioctlStorageMediaRemoval = 0x002D4804
+	ioctlStorageEjectMedia   = 0x002D4808
+	ioctlCdromReadTOC        = 0x00024000
+	ioctlCdromRawRead        = 0x0002403E
 
 	rawReadModeCDDA = 2
 	msfPregapOffset = 150
@@ -289,16 +294,97 @@ func (d *windowsDrive) ReadSectors(startLBA int, count int, buf []byte) (int, er
 	return readTotal, nil
 }
 
+func (d *windowsDrive) openHandleForEject() (windows.Handle, string, error) {
+	dev := d.DevicePath()
+	if dev == "" {
+		return windows.InvalidHandle, "", ErrNoDrive
+	}
+	p, err := windows.UTF16PtrFromString(dev)
+	if err != nil {
+		return windows.InvalidHandle, dev, err
+	}
+	h, err := windows.CreateFile(
+		p,
+		windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_ATTRIBUTE_NORMAL,
+		0,
+	)
+	if err != nil {
+		h, err = windows.CreateFile(
+			p,
+			windows.GENERIC_READ,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+			nil,
+			windows.OPEN_EXISTING,
+			windows.FILE_ATTRIBUTE_NORMAL,
+			0,
+		)
+	}
+	if err != nil {
+		return windows.InvalidHandle, dev, err
+	}
+	return h, dev, nil
+}
+
+func waitUntilEjectedWin(h windows.Handle, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		var bytesReturned uint32
+		err := windows.DeviceIoControl(h, ioctlStorageCheckVerify, nil, 0, nil, 0, &bytesReturned, nil)
+		if err != nil {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
 func (d *windowsDrive) Eject() error {
-	h, err := d.openHandle()
+	h, dev, err := d.openHandleForEject()
 	if err != nil {
 		return err
 	}
 	defer windows.CloseHandle(h)
 
 	var bytesReturned uint32
-	if err := windows.DeviceIoControl(h, ioctlStorageEjectMedia, nil, 0, nil, 0, &bytesReturned, nil); err != nil {
-		return fmt.Errorf("IOCTL_STORAGE_EJECT_MEDIA: %w", err)
+	locked := false
+	for i := 0; i < 3; i++ {
+		if err := windows.DeviceIoControl(h, fsctlLockVolume, nil, 0, nil, 0, &bytesReturned, nil); err == nil {
+			locked = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return nil
+	if locked {
+		defer func() {
+			var br uint32
+			_ = windows.DeviceIoControl(h, fsctlUnlockVolume, nil, 0, nil, 0, &br, nil)
+		}()
+	}
+	_ = windows.DeviceIoControl(h, fsctlDismountVolume, nil, 0, nil, 0, &bytesReturned, nil)
+
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		prevent := byte(0)
+		_ = windows.DeviceIoControl(h, ioctlStorageMediaRemoval, &prevent, 1, nil, 0, &bytesReturned, nil)
+
+		if err := windows.DeviceIoControl(h, ioctlStorageEjectMedia, nil, 0, nil, 0, &bytesReturned, nil); err == nil {
+			if waitUntilEjectedWin(h, 750*time.Millisecond) {
+				return nil
+			}
+			lastErr = fmt.Errorf("IOCTL_STORAGE_EJECT_MEDIA succeeded but disc is still present")
+		} else {
+			lastErr = fmt.Errorf("IOCTL_STORAGE_EJECT_MEDIA: %w", err)
+		}
+		if attempt == 0 {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+
+	return fmt.Errorf("failed to eject %s: %w", dev, lastErr)
 }
