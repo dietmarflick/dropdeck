@@ -1,5 +1,24 @@
 # Release Notes
 
+## v0.11.0
+
+### Highlights
+- **Web UI Login Popup & Settings Logout**:
+  - Replaced the `Connection Settings` form on the Web client (`client/lib/features/settings/settings_screen.dart`) with a persistent non-dismissible modal login popup (`client/lib/widgets/web_login_dialog.dart`) prompting for username and optional password, while keeping the native mobile/desktop client unchanged.
+  - Persisted Web sessions via bearer token without storing plaintext passwords in browser `localStorage`, always targeting `Uri.base.origin` (`client/lib/core/settings_service.dart`), with a startup loading state (`DropDeckController.initializing`) in `client/lib/app.dart` to prevent login popup flashes on reload.
+  - Added an **Account** section with a **Log out** button in Web Settings (`DropDeckController.disconnect(clearCredentials: true)`) that revokes the session without interrupting remote music playback and immediately brings back the login popup to switch users, with widget test coverage in `client/test/web_auth_test.dart`.
+- **Embedded OpenAPI 3.0.3 Spec & Swagger UI**:
+  - Added pure-Go embedded OpenAPI 3.0.3 specification (`backend/internal/openapi/openapi.yaml`, `backend/internal/openapi/openapi.go`) documenting all DropDeck REST and WebSocket endpoints, security schemes (`BearerAuth`, `BasicAuth`, `TokenQuery`), and schemas.
+  - Exposed public `GET /api/openapi.yaml` and interactive Swagger UI at `GET /api/docs` / `GET /api/docs/` in `backend/internal/server/server.go`, updated `docs/api.md`, and added spec/routing tests in `backend/internal/server/openapi_test.go`.
+
+### Fixes & Improvements
+- **Reliable Audio CD Eject**:
+  - Hardened Linux CD eject (`backend/internal/cd/drive_linux.go`) to unlock the drive door (`CDROM_CLEAR_OPTIONS`, `CDROM_LOCKDOOR`), verify tray ejection via `CDROM_DRIVE_STATUS`, and fall back to a 3-step SCSI `SG_IO` eject sequence (`ALLOW_MEDIUM_REMOVAL` → `START_STOP` wake → `START_STOP` `LoEj`) and the system `eject` CLI.
+  - Hardened Windows CD eject (`backend/internal/cd/drive_windows.go`) with read/write handle fallback, volume lock/dismount (`FSCTL_LOCK_VOLUME`, `FSCTL_DISMOUNT_VOLUME`), media removal unlock (`IOCTL_STORAGE_MEDIA_REMOVAL`), retry, and post-eject verification (`IOCTL_STORAGE_CHECK_VERIFY`).
+  - Serialized `Service.Eject()` against `pollOnce()` (`ejecting` / `ejectGen`) and waited for cancelled CD import jobs (`importDone`) in `backend/internal/cd/service.go` and `backend/internal/cd/importer.go` so stale polls cannot briefly hide and re-show the CD tab, with regression tests in `backend/internal/cd/eject_test.go` and `backend/internal/cd/drive_linux_test.go`.
+
+---
+
 ## v0.10.1
 
 ### Fixes & Improvements

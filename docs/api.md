@@ -1,5 +1,10 @@
 # DropDeck API Reference
 
+## Interactive Docs & OpenAPI Spec
+
+- **Swagger UI:** `GET /api/docs` (interactive API explorer, public)
+- **OpenAPI 3.0.3 Spec (YAML):** `GET /api/openapi.yaml` (public)
+
 ## Authentication
 
 All protected `/api/*` endpoints require either:

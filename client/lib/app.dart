@@ -9,6 +9,7 @@ import 'features/player/mini_player.dart';
 import 'features/playlists/playlists_screen.dart';
 import 'features/radio/radio_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'widgets/web_login_dialog.dart';
 
 class DropDeckApp extends StatelessWidget {
   final DropDeckController controller;
@@ -56,12 +57,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   String _selectedTabKey = 'library';
   final Set<String> _visitedTabs = {'library'};
   Set<String> _lastVisibleTabKeys = const {'library', 'settings'};
+  bool _wasConnected = false;
   DateTime? _backgroundedAt;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _wasConnected = widget.controller.connected;
     _lastVisibleTabKeys = _visibleTabKeys(widget.controller);
     widget.controller.addListener(_handleControllerChanged);
   }
@@ -71,6 +74,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_handleControllerChanged);
+      _wasConnected = widget.controller.connected;
       _lastVisibleTabKeys = _visibleTabKeys(widget.controller);
       widget.controller.addListener(_handleControllerChanged);
     }
@@ -111,18 +115,32 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   void _handleControllerChanged() {
+    final isConnected = widget.controller.connected;
+    final loggedOutOnWeb = widget.controller.isWeb &&
+        _wasConnected &&
+        !widget.controller.hasRemoteConnection;
+    _wasConnected = isConnected;
+
     final visible = _visibleTabKeys(widget.controller);
-    if (visible.length == _lastVisibleTabKeys.length &&
-        visible.containsAll(_lastVisibleTabKeys)) {
+    final tabsChanged = visible.length != _lastVisibleTabKeys.length ||
+        !visible.containsAll(_lastVisibleTabKeys);
+    if (!loggedOutOnWeb && !tabsChanged) {
       return;
     }
 
     setState(() {
-      final removed = _lastVisibleTabKeys.difference(visible);
-      _visitedTabs.removeAll(removed);
-      if (!visible.contains(_selectedTabKey)) {
+      if (loggedOutOnWeb) {
         _selectedTabKey = 'library';
-        _visitedTabs.add('library');
+        _visitedTabs
+          ..clear()
+          ..add('library');
+      } else {
+        final removed = _lastVisibleTabKeys.difference(visible);
+        _visitedTabs.removeAll(removed);
+        if (!visible.contains(_selectedTabKey)) {
+          _selectedTabKey = 'library';
+          _visitedTabs.add('library');
+        }
       }
       _lastVisibleTabKeys = visible;
     });
@@ -151,6 +169,21 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       animation: widget.controller,
       builder: (context, _) {
         final c = widget.controller;
+        if (c.isWeb && c.initializing) {
+          return const Scaffold(
+            body: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 16),
+                  Text('Connecting to DropDeck...'),
+                ],
+              ),
+            ),
+          );
+        }
+        final showWebLogin = c.isWeb && !c.hasRemoteConnection;
         final tabs = [
           const _ShellTab(
             key: 'library',
@@ -200,7 +233,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         var safeIndex = tabs.indexWhere((t) => t.key == _selectedTabKey);
         if (safeIndex < 0) safeIndex = 0;
 
-        return Scaffold(
+        final scaffold = Scaffold(
           body: SafeArea(
             child: Column(
               children: [
@@ -232,6 +265,22 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             },
             destinations: [for (final tab in tabs) tab.destination],
           ),
+        );
+
+        if (!showWebLogin) {
+          return scaffold;
+        }
+        return Stack(
+          children: [
+            ExcludeFocus(
+              child: AbsorbPointer(child: scaffold),
+            ),
+            const ModalBarrier(
+              dismissible: false,
+              color: Colors.black54,
+            ),
+            Center(child: WebLoginDialog(controller: c)),
+          ],
         );
       },
     );
