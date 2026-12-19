@@ -1,5 +1,18 @@
 # Release Notes
 
+## v0.14.0
+
+### Highlights
+- **Multi-Server Connections (Single Active Connection)**:
+  - Added `ServerProfile` persistence in `SharedPreferences` (`dropdeck_servers` and `dropdeck_active_server_id`) with automatic one-time migration from legacy single-server keys, keeping legacy keys mirrored for compatibility (`client/lib/core/settings_service.dart`).
+  - Allowed multiple saved server profiles (including multiple accounts sharing the same server URL, keyed by unique ID) while enforcing at most one active connection at a time.
+  - Added `saveServerProfile`, `deleteServerProfile`, and `connectToServer` to `DropDeckController` (`client/lib/core/controller.dart`): switching servers cleanly disconnects from the previous server, clears its cached token, remote stars (`starredSha256s`), `remoteStarredTracks`, `cdSettings`, and server-synced hidden items while preserving local stars and local-only hidden items.
+  - Replaced the native single-server form in **Settings** with a **Saved Servers** section, connection status card, `"Saved"` badge on matching LAN discovery results, and a reusable Add/Edit Server dialog (`client/lib/widgets/server_profile_dialog.dart`, `client/lib/features/settings/settings_screen.dart`).
+  - Reused the *"Stop remote playback?"* dialog when switching away from a playing server, and applied name-only edits to the active server live while offering **Save & Reconnect** for URL/username/password changes. Web mode remains single-origin and unchanged.
+  - Updated `client/test/settings_screen_test.dart` and added `client/test/multi_server_test.dart` covering migration, persistence, switching isolation, live edits, and profile deletion.
+
+---
+
 ## v0.13.0
 
 ### Highlights

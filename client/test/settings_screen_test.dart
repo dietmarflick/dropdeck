@@ -11,9 +11,55 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _FakeSettingsApi extends ApiClient {
   int stopCalls = 0;
   int logoutCalls = 0;
+  int loginCalls = 0;
+  String? lastLoginUrl;
+  String? lastLoginUser;
 
   _FakeSettingsApi()
       : super(baseUrl: 'http://localhost:8877', token: 'tok', username: 'alice');
+
+  @override
+  Future<Map<String, dynamic>> health() async => {'status': 'ok', 'version': '0.9.0'};
+
+  @override
+  Future<String> login(String username, String password) async {
+    loginCalls++;
+    lastLoginUrl = baseUrl;
+    lastLoginUser = username;
+    token = 'tok_${username}_$loginCalls';
+    this.username = username;
+    return token!;
+  }
+
+  @override
+  Future<PlayerState> getPlayerState() async => const PlayerState(status: 'stopped');
+
+  @override
+  Future<List<Track>> listAllTracks({
+    String sort = 'title',
+    String order = 'asc',
+    bool includeHidden = true,
+  }) async =>
+      const [];
+
+  @override
+  Future<List<Track>> listStarredTracks() async => const [];
+
+  @override
+  Future<List<HiddenItem>> listHiddenItems() async => const [];
+
+  @override
+  Future<List<RadioStation>> listRadioFavorites() async => const [];
+
+  @override
+  Future<CdState> getCdState() async => const CdState();
+
+  @override
+  Future<CdImportSettings> getCdSettings() async => const CdImportSettings();
+
+  @override
+  Future<PlayerState> setMode({bool? shuffle, String? repeat, bool? gapless}) async =>
+      const PlayerState(status: 'stopped');
 
   @override
   Future<PlayerState> stop() async {
@@ -33,7 +79,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('SettingsScreen shows Local Music Library section offline and opens folders dialog',
+  testWidgets('SettingsScreen shows Saved Servers empty state and Local Music Library offline',
       (tester) async {
     final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
     addTearDown(controller.dispose);
@@ -57,7 +103,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Save & Connect'), findsOneWidget);
+    expect(find.text('Saved Servers'), findsOneWidget);
+    expect(find.text('Add Server'), findsOneWidget);
     expect(find.text('Disconnect'), findsNothing);
 
     await tester.scrollUntilVisible(
@@ -97,6 +144,14 @@ void main() {
   testWidgets('SettingsScreen Disconnect prompts to stop remote playback when playing and supports Keep Playing / Stop & Disconnect',
       (tester) async {
     final fakeApi = _FakeSettingsApi();
+    const home = ServerProfile(
+      id: 'home',
+      name: 'Home',
+      baseUrl: 'http://192.168.1.10:8877',
+      username: 'alice',
+      password: 'pw',
+      token: 'tok',
+    );
     final controller = DropDeckController(
       apiClient: fakeApi,
       localEngine: NoopLocalPlaybackEngine(),
@@ -107,6 +162,8 @@ void main() {
         username: 'alice',
         password: 'pw',
         token: 'tok',
+        servers: [home],
+        activeServerId: 'home',
       )
       ..remotePlayerState = const PlayerState(
         status: 'playing',
@@ -137,12 +194,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Disconnect'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('Disconnect'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
+    expect(find.text('Home'), findsOneWidget);
     await tester.tap(find.text('Disconnect'));
     await tester.pumpAndSettle();
 
@@ -157,6 +209,7 @@ void main() {
     expect(controller.settings.autoConnect, isFalse);
     expect(controller.settings.baseUrl, 'http://192.168.1.10:8877');
     expect(controller.settings.username, 'alice');
+    expect(controller.settings.servers.length, 1);
 
     // Re-set connected + playing and choose Stop & Disconnect.
     controller
@@ -176,5 +229,66 @@ void main() {
     expect(fakeApi.logoutCalls, 2);
     expect(controller.connected, isFalse);
     expect(controller.settings.autoConnect, isFalse);
+  });
+
+  testWidgets('SettingsScreen adds server and switches connection with stop-playback prompt',
+      (tester) async {
+    final fakeApi = _FakeSettingsApi();
+    const home = ServerProfile(
+      id: 'home',
+      name: 'Home',
+      baseUrl: 'http://home.local:8877',
+      username: 'alice',
+      token: 'tok1',
+    );
+    const office = ServerProfile(
+      id: 'office',
+      name: 'Office',
+      baseUrl: 'http://office.local:8877',
+      username: 'bob',
+    );
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      localEngine: NoopLocalPlaybackEngine(),
+    )
+      ..connected = true
+      ..settings = const ConnectionSettings(
+        baseUrl: 'http://home.local:8877',
+        username: 'alice',
+        token: 'tok1',
+        servers: [home, office],
+        activeServerId: 'home',
+      )
+      ..remotePlayerState = const PlayerState(status: 'playing');
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(
+          body: SettingsScreen(controller: controller, autoScanLan: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Home'), findsOneWidget);
+    expect(find.text('Office'), findsOneWidget);
+    expect(find.text('Connect'), findsOneWidget);
+
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Stop remote playback?'), findsOneWidget);
+    await tester.tap(find.text('Stop & Switch'));
+    await tester.pumpAndSettle();
+
+    expect(fakeApi.stopCalls, 1);
+    expect(fakeApi.logoutCalls, 1);
+    expect(fakeApi.lastLoginUrl, 'http://office.local:8877');
+    expect(fakeApi.lastLoginUser, 'bob');
+    expect(controller.connected, isTrue);
+    expect(controller.settings.activeServerId, 'office');
+    expect(controller.settings.servers.length, 2);
   });
 }

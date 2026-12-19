@@ -5,6 +5,80 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 
+class ServerProfile {
+  final String id;
+  final String name;
+  final String baseUrl;
+  final String username;
+  final String password;
+  final String token;
+
+  const ServerProfile({
+    required this.id,
+    this.name = '',
+    this.baseUrl = '',
+    this.username = '',
+    this.password = '',
+    this.token = '',
+  });
+
+  static String normalizeUrl(String raw) =>
+      raw.trim().replaceAll(RegExp(r'/+$'), '');
+
+  String get normalizedUrl => normalizeUrl(baseUrl);
+
+  bool get isConfigured =>
+      normalizedUrl.isNotEmpty && username.trim().isNotEmpty;
+
+  String get displayName {
+    final trimmed = name.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    final uri = Uri.tryParse(normalizedUrl);
+    if (uri != null && uri.host.isNotEmpty) {
+      return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+    }
+    return normalizedUrl.isNotEmpty ? normalizedUrl : 'Unnamed Server';
+  }
+
+  ServerProfile copyWith({
+    String? id,
+    String? name,
+    String? baseUrl,
+    String? username,
+    String? password,
+    String? token,
+  }) {
+    return ServerProfile(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      baseUrl: baseUrl ?? this.baseUrl,
+      username: username ?? this.username,
+      password: password ?? this.password,
+      token: token ?? this.token,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name.trim(),
+        'base_url': normalizedUrl,
+        'username': username.trim(),
+        'password': password,
+        'token': token,
+      };
+
+  factory ServerProfile.fromJson(Map<String, dynamic> json) {
+    return ServerProfile(
+      id: (json['id'] as String? ?? '').trim(),
+      name: json['name'] as String? ?? '',
+      baseUrl: normalizeUrl(json['base_url'] as String? ?? ''),
+      username: (json['username'] as String? ?? '').trim(),
+      password: json['password'] as String? ?? '',
+      token: json['token'] as String? ?? '',
+    );
+  }
+}
+
 class ConnectionSettings {
   final String baseUrl;
   final String username;
@@ -16,6 +90,8 @@ class ConnectionSettings {
   final String downloadFolder;
   final String radioCountryCode;
   final String radioSearchScope;
+  final List<ServerProfile> servers;
+  final String activeServerId;
 
   const ConnectionSettings({
     this.baseUrl = 'http://localhost:8877',
@@ -28,9 +104,19 @@ class ConnectionSettings {
     this.downloadFolder = '',
     this.radioCountryCode = '',
     this.radioSearchScope = 'country',
+    this.servers = const [],
+    this.activeServerId = '',
   });
 
   bool get isConfigured => baseUrl.trim().isNotEmpty && username.trim().isNotEmpty;
+
+  ServerProfile? get activeServer {
+    if (activeServerId.isEmpty) return null;
+    for (final s in servers) {
+      if (s.id == activeServerId) return s;
+    }
+    return null;
+  }
 
   ConnectionSettings copyWith({
     String? baseUrl,
@@ -43,6 +129,8 @@ class ConnectionSettings {
     String? downloadFolder,
     String? radioCountryCode,
     String? radioSearchScope,
+    List<ServerProfile>? servers,
+    String? activeServerId,
   }) {
     return ConnectionSettings(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -55,6 +143,8 @@ class ConnectionSettings {
       downloadFolder: downloadFolder ?? this.downloadFolder,
       radioCountryCode: radioCountryCode ?? this.radioCountryCode,
       radioSearchScope: radioSearchScope ?? this.radioSearchScope,
+      servers: servers ?? this.servers,
+      activeServerId: activeServerId ?? this.activeServerId,
     );
   }
 }
@@ -75,6 +165,8 @@ class SettingsService {
   static const _kLocalShaCache = 'dropdeck_local_sha_cache';
   static const _kRadioCountryCode = 'dropdeck_radio_country_code';
   static const _kRadioSearchScope = 'dropdeck_radio_search_scope';
+  static const _kServers = 'dropdeck_servers';
+  static const _kActiveServerId = 'dropdeck_active_server_id';
 
   static String get defaultBaseUrl =>
       kIsWeb ? Uri.base.origin : 'http://localhost:8877';
@@ -84,28 +176,83 @@ class SettingsService {
     final scopeStr = prefs.getString(_kRadioSearchScope);
     final scope = scopeStr == 'international' ? 'international' : 'country';
     final savedUrl = prefs.getString(_kBaseUrl);
+    final legacyUrl = (savedUrl != null && savedUrl.trim().isNotEmpty)
+        ? ServerProfile.normalizeUrl(savedUrl)
+        : defaultBaseUrl;
+    final legacyUser = (prefs.getString(_kUsername) ?? '').trim();
+    final legacyPassword = prefs.getString(_kPassword) ?? '';
+    final legacyToken = prefs.getString(_kToken) ?? '';
+
+    var servers = <ServerProfile>[];
+    var activeServerId = '';
+    if (!kIsWeb) {
+      final rawServers = prefs.getString(_kServers);
+      if (rawServers != null && rawServers.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawServers);
+          if (decoded is List) {
+            servers = decoded
+                .whereType<Map<String, dynamic>>()
+                .map(ServerProfile.fromJson)
+                .where((s) => s.id.isNotEmpty && s.normalizedUrl.isNotEmpty)
+                .toList();
+          }
+        } catch (_) {
+          servers = [];
+        }
+      }
+      activeServerId = prefs.getString(_kActiveServerId) ?? '';
+
+      // One-time migration from legacy single-server keys.
+      if (servers.isEmpty && legacyUser.isNotEmpty && legacyUrl.isNotEmpty) {
+        final migrated = ServerProfile(
+          id: 'default',
+          baseUrl: legacyUrl,
+          username: legacyUser,
+          password: legacyPassword,
+          token: legacyToken,
+        );
+        servers = [migrated];
+        activeServerId = migrated.id;
+      }
+    }
+
+    ServerProfile? active;
+    if (activeServerId.isNotEmpty) {
+      for (final s in servers) {
+        if (s.id == activeServerId) {
+          active = s;
+          break;
+        }
+      }
+    }
+
     final effectiveUrl = kIsWeb
         ? defaultBaseUrl
-        : ((savedUrl != null && savedUrl.trim().isNotEmpty)
-            ? savedUrl
-            : defaultBaseUrl);
+        : (active != null ? active.normalizedUrl : legacyUrl);
+    final effectiveUser = active != null ? active.username : legacyUser;
+    final effectivePassword = active != null ? active.password : legacyPassword;
+    final effectiveToken = active != null ? active.token : legacyToken;
+
     return ConnectionSettings(
       baseUrl: effectiveUrl,
-      username: prefs.getString(_kUsername) ?? '',
-      password: prefs.getString(_kPassword) ?? '',
-      token: prefs.getString(_kToken) ?? '',
+      username: effectiveUser,
+      password: effectivePassword,
+      token: effectiveToken,
       autoConnect: prefs.getBool(_kAutoConnect) ?? true,
       gaplessPlayback: prefs.getBool(_kGaplessPlayback) ?? false,
       customMusicFolders: prefs.getStringList(_kCustomFolders) ?? const [],
       downloadFolder: prefs.getString(_kDownloadFolder) ?? '',
       radioCountryCode: (prefs.getString(_kRadioCountryCode) ?? '').toUpperCase(),
       radioSearchScope: scope,
+      servers: servers,
+      activeServerId: active != null ? active.id : '',
     );
   }
 
   Future<void> save(ConnectionSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kBaseUrl, settings.baseUrl.trim().replaceAll(RegExp(r'/+$'), ''));
+    await prefs.setString(_kBaseUrl, ServerProfile.normalizeUrl(settings.baseUrl));
     await prefs.setString(_kUsername, settings.username.trim());
     await prefs.setString(_kPassword, settings.password);
     await prefs.setString(_kToken, settings.token);
@@ -118,6 +265,11 @@ class SettingsService {
       _kRadioSearchScope,
       settings.radioSearchScope == 'international' ? 'international' : 'country',
     );
+    if (!kIsWeb) {
+      final encoded = jsonEncode(settings.servers.map((s) => s.toJson()).toList());
+      await prefs.setString(_kServers, encoded);
+      await prefs.setString(_kActiveServerId, settings.activeServerId);
+    }
   }
 
   Future<({Set<String> sha256s, Set<String> localPaths})> loadStars() async {

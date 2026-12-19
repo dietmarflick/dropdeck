@@ -406,12 +406,176 @@ class DropDeckController extends ChangeNotifier {
     );
   }
 
+  ServerProfile? get activeServer => settings.activeServer;
+
+  String generateServerId() =>
+      'srv_${DateTime.now().microsecondsSinceEpoch}';
+
+  List<ServerProfile> _upsertServerInList(
+    List<ServerProfile> list,
+    ServerProfile profile,
+  ) {
+    final normalized = profile.copyWith(
+      name: profile.name.trim(),
+      baseUrl: ServerProfile.normalizeUrl(profile.baseUrl),
+      username: profile.username.trim(),
+    );
+    final idx = list.indexWhere((s) => s.id == normalized.id);
+    if (idx >= 0) {
+      final copy = [...list];
+      copy[idx] = normalized;
+      return copy;
+    }
+    return [...list, normalized];
+  }
+
+  /// Adds or updates a saved server profile without switching connections.
+  /// If updating the active server's display name only, changes apply live.
+  Future<void> saveServerProfile(ServerProfile profile) async {
+    final normalized = profile.copyWith(
+      name: profile.name.trim(),
+      baseUrl: ServerProfile.normalizeUrl(profile.baseUrl),
+      username: profile.username.trim(),
+    );
+    final existing = settings.servers.cast<ServerProfile?>().firstWhere(
+          (s) => s?.id == normalized.id,
+          orElse: () => null,
+        );
+    final isActive = settings.activeServerId == normalized.id;
+    final credsChanged = existing == null ||
+        existing.normalizedUrl != normalized.normalizedUrl ||
+        existing.username != normalized.username ||
+        existing.password != normalized.password;
+    final toSave = credsChanged
+        ? normalized.copyWith(token: '')
+        : normalized.copyWith(
+            token: normalized.token.isNotEmpty
+                ? normalized.token
+                : (existing?.token ?? ''),
+          );
+    final updatedServers = _upsertServerInList(settings.servers, toSave);
+    if (isActive) {
+      settings = settings.copyWith(
+        servers: updatedServers,
+        baseUrl: toSave.normalizedUrl,
+        username: toSave.username,
+        password: toSave.password,
+        token: toSave.token,
+      );
+    } else {
+      settings = settings.copyWith(servers: updatedServers);
+    }
+    await settingsService.save(settings);
+    notifyListeners();
+  }
+
+  /// Deletes a saved server profile. If it is currently active and connected
+  /// or reconnecting, disconnects cleanly first.
+  Future<void> deleteServerProfile(String serverId) async {
+    if (settings.activeServerId == serverId && (connected || reconnecting)) {
+      await disconnect();
+    }
+    final updatedServers =
+        settings.servers.where((s) => s.id != serverId).toList();
+    if (settings.activeServerId == serverId) {
+      settings = settings.copyWith(
+        servers: updatedServers,
+        activeServerId: '',
+        token: '',
+        autoConnect: false,
+      );
+    } else {
+      settings = settings.copyWith(servers: updatedServers);
+    }
+    await settingsService.save(settings);
+    notifyListeners();
+  }
+
+  /// Connects to a saved server profile, ensuring at most one server is active.
+  /// If currently connected to a different server, cleanly disconnects from it first.
+  Future<bool> connectToServer(
+    String serverId, {
+    bool stopRemotePlayback = false,
+  }) async {
+    final profile = settings.servers.cast<ServerProfile?>().firstWhere(
+          (s) => s?.id == serverId,
+          orElse: () => null,
+        );
+    if (profile == null) return false;
+
+    final switchingFromOther =
+        settings.activeServerId.isNotEmpty && settings.activeServerId != serverId;
+    if (switchingFromOther && (connected || reconnecting)) {
+      if (stopRemotePlayback && connected) {
+        try {
+          await api.stop();
+        } catch (_) {}
+      }
+      try {
+        await api.logout();
+      } catch (_) {}
+      ws.disconnect();
+      // Clear token on previous active profile so it won't hold a stale token.
+      final oldId = settings.activeServerId;
+      final cleanedServers = settings.servers
+          .map((s) => s.id == oldId ? s.copyWith(token: '') : s)
+          .toList();
+      settings = settings.copyWith(servers: cleanedServers);
+      connected = false;
+      reconnecting = false;
+      _clearRemoteContextQueue();
+    } else if (stopRemotePlayback && connected) {
+      try {
+        await api.stop();
+      } catch (_) {}
+    }
+
+    return connectWithSettings(
+      settings.copyWith(
+        activeServerId: profile.id,
+        baseUrl: profile.normalizedUrl,
+        username: profile.username,
+        password: profile.password,
+        token: '',
+        autoConnect: true,
+      ),
+    );
+  }
+
   Future<bool> connectWithSettings(ConnectionSettings next) async {
-    final prevBaseUrl = settings.baseUrl;
+    final prevBaseUrl = ServerProfile.normalizeUrl(settings.baseUrl);
     final prevUsername = settings.username.trim();
-    final effective = isWeb
-        ? next.copyWith(username: next.username.trim(), autoConnect: true)
-        : next.copyWith(autoConnect: true);
+    final normalizedNextUrl = ServerProfile.normalizeUrl(next.baseUrl);
+    var effective = isWeb
+        ? next.copyWith(
+            baseUrl: normalizedNextUrl,
+            username: next.username.trim(),
+            autoConnect: true,
+          )
+        : next.copyWith(
+            baseUrl: normalizedNextUrl,
+            username: next.username.trim(),
+            autoConnect: true,
+          );
+    if (!isWeb && effective.activeServerId.isNotEmpty) {
+      final existing = effective.servers.cast<ServerProfile?>().firstWhere(
+            (s) => s?.id == effective.activeServerId,
+            orElse: () => null,
+          );
+      if (existing != null) {
+        effective = effective.copyWith(
+          servers: _upsertServerInList(
+            effective.servers,
+            existing.copyWith(
+              baseUrl: effective.baseUrl,
+              username: effective.username,
+              password: effective.password,
+              token: effective.token,
+            ),
+          ),
+        );
+      }
+    }
     if (!isWeb) {
       settings = effective;
       await settingsService.save(effective);
@@ -424,6 +588,10 @@ class DropDeckController extends ChangeNotifier {
       hiddenItems = hiddenItems.where((it) => it.isLocalOnly).toList();
       _rebuildHiddenIndexes();
       unawaited(settingsService.saveHiddenItems(hiddenItems));
+      starredSha256s = {};
+      remoteStarredTracks = const [];
+      unawaited(settingsService.saveStars(const {}, starredLocalPaths));
+      cdSettings = null;
     }
     if (prevBaseUrl != effective.baseUrl) {
       backgroundSync.reset();
@@ -438,9 +606,26 @@ class DropDeckController extends ChangeNotifier {
     try {
       await _ensureCompatibleServerVersion();
       final token = await api.login(effective.username, effective.password);
+      var syncedServers = effective.servers;
+      if (!isWeb && effective.activeServerId.isNotEmpty) {
+        syncedServers = effective.servers
+            .map((s) => s.id == effective.activeServerId
+                ? s.copyWith(
+                    baseUrl: effective.baseUrl,
+                    username: effective.username,
+                    password: effective.password,
+                    token: token,
+                  )
+                : s)
+            .toList();
+      }
       settings = isWeb
           ? effective.copyWith(token: token, password: '', autoConnect: true)
-          : effective.copyWith(token: token, autoConnect: true);
+          : effective.copyWith(
+              token: token,
+              autoConnect: true,
+              servers: syncedServers,
+            );
       await settingsService.save(settings);
       if (localPlayer.state.isPlaying) {
         await localPlayer.pause();
@@ -504,14 +689,30 @@ class DropDeckController extends ChangeNotifier {
     } catch (_) {}
 
     ws.disconnect();
+    final updatedServers = (!isWeb && settings.activeServerId.isNotEmpty)
+        ? settings.servers
+            .map((s) => s.id == settings.activeServerId
+                ? s.copyWith(
+                    token: '',
+                    username: clearCredentials ? '' : s.username,
+                    password: clearCredentials ? '' : s.password,
+                  )
+                : s)
+            .toList()
+        : settings.servers;
     settings = clearCredentials
         ? settings.copyWith(
             username: '',
             password: '',
             token: '',
             autoConnect: false,
+            servers: updatedServers,
           )
-        : settings.copyWith(token: '', autoConnect: false);
+        : settings.copyWith(
+            token: '',
+            autoConnect: false,
+            servers: updatedServers,
+          );
     await settingsService.save(settings);
 
     connected = false;

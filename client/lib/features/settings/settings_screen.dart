@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import '../../core/controller.dart';
 import '../../core/discovery_service.dart';
 import '../../core/models.dart';
+import '../../core/settings_service.dart';
 import '../../widgets/local_folders_dialog.dart';
+import '../../widgets/server_profile_dialog.dart';
 import 'hidden_items_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -22,9 +24,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  late final TextEditingController _urlCtrl;
-  late final TextEditingController _userCtrl;
-  late final TextEditingController _passCtrl;
   final DiscoveryService _discovery = DiscoveryService();
   late final TextEditingController _tagCtrl;
   late final TextEditingController _deviceCtrl;
@@ -33,16 +32,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _cdDirty = false;
   bool _savingCd = false;
   bool _saving = false;
-  bool _dirty = false;
   bool _scanningLan = false;
   List<DiscoveredServer> _discovered = const [];
 
   @override
   void initState() {
     super.initState();
-    _urlCtrl = TextEditingController(text: widget.controller.settings.baseUrl);
-    _userCtrl = TextEditingController(text: widget.controller.settings.username);
-    _passCtrl = TextEditingController(text: widget.controller.settings.password);
     final cdSet = widget.controller.cdSettings ?? const CdImportSettings();
     _cdFormat = cdSet.format;
     _cdBitrate = cdSet.bitrateKbps;
@@ -73,12 +68,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void didUpdateWidget(covariant SettingsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_dirty) {
-      final s = widget.controller.settings;
-      if (_urlCtrl.text != s.baseUrl) _urlCtrl.text = s.baseUrl;
-      if (_userCtrl.text != s.username) _userCtrl.text = s.username;
-      if (_passCtrl.text != s.password) _passCtrl.text = s.password;
-    }
     if (!_cdDirty && widget.controller.cdSettings != null) {
       final cdSet = widget.controller.cdSettings!;
       _cdFormat = cdSet.format;
@@ -90,9 +79,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    _urlCtrl.dispose();
-    _userCtrl.dispose();
-    _passCtrl.dispose();
     _tagCtrl.dispose();
     _deviceCtrl.dispose();
     super.dispose();
@@ -135,26 +121,118 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _connect() async {
-    setState(() => _saving = true);
-    final ok = await widget.controller.connectWithSettings(
-      widget.controller.settings.copyWith(
-        baseUrl: _urlCtrl.text,
-        username: _userCtrl.text,
-        password: _passCtrl.text,
-        token: '',
-        autoConnect: true,
+  Future<bool?> _confirmStopPlayback({required String confirmLabel}) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Stop remote playback?'),
+        content: const Text(
+          'Music is currently playing on the remote server. Do you want to stop it before disconnecting?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep Playing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
       ),
     );
+  }
+
+  Future<void> _connectToProfile(ServerProfile profile) async {
+    final c = widget.controller;
+    var stopPlayback = false;
+    final switchingFromOther =
+        c.connected && c.settings.activeServerId != profile.id;
+    if (switchingFromOther && c.remotePlayerState.isPlaying) {
+      final choice = await _confirmStopPlayback(confirmLabel: 'Stop & Switch');
+      if (choice == null || !mounted) return;
+      stopPlayback = choice;
+    }
+
+    setState(() => _saving = true);
+    final ok = await c.connectToServer(
+      profile.id,
+      stopRemotePlayback: stopPlayback,
+    );
     if (!mounted) return;
-    setState(() {
-      _saving = false;
-      _dirty = false;
-    });
+    setState(() => _saving = false);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(ok ? 'Connected to DropDeck server' : 'Connection failed: ${widget.controller.lastError ?? "unknown"}'),
+        content: Text(
+          ok
+              ? 'Connected to ${profile.displayName}'
+              : 'Connection failed: ${c.lastError ?? "unknown"}',
+        ),
       ),
+    );
+  }
+
+  Future<void> _openAddServerDialog({String? prefillName, String? prefillUrl}) async {
+    final c = widget.controller;
+    final result = await showServerProfileDialog(
+      context,
+      generateId: c.generateServerId,
+      prefillName: prefillName,
+      prefillUrl: prefillUrl,
+    );
+    if (result == null || !mounted) return;
+    await c.saveServerProfile(result.profile);
+    if (result.connectNow && mounted) {
+      await _connectToProfile(result.profile);
+    }
+  }
+
+  Future<void> _openEditServerDialog(ServerProfile profile) async {
+    final c = widget.controller;
+    final isActiveConnected =
+        c.connected && c.settings.activeServerId == profile.id;
+    final result = await showServerProfileDialog(
+      context,
+      initial: profile,
+      generateId: c.generateServerId,
+      isActiveConnected: isActiveConnected,
+    );
+    if (result == null || !mounted) return;
+    await c.saveServerProfile(result.profile);
+    if (result.connectNow && mounted) {
+      await _connectToProfile(result.profile);
+    }
+  }
+
+  Future<void> _deleteProfile(ServerProfile profile) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove server?'),
+        content: Text('Remove "${profile.displayName}" from saved servers?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _saving = true);
+    await widget.controller.deleteServerProfile(profile.id);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Removed ${profile.displayName}')),
     );
   }
 
@@ -162,29 +240,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final c = widget.controller;
     var stopPlayback = false;
     if (c.connected && c.remotePlayerState.isPlaying) {
-      final choice = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Stop remote playback?'),
-          content: const Text(
-            'Music is currently playing on the remote server. Do you want to stop it before disconnecting?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            OutlinedButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep Playing'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Stop & Disconnect'),
-            ),
-          ],
-        ),
-      );
+      final choice = await _confirmStopPlayback(confirmLabel: 'Stop & Disconnect');
       if (choice == null || !mounted) return;
       stopPlayback = choice;
     }
@@ -192,10 +248,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _saving = true);
     await c.disconnect(stopRemotePlayback: stopPlayback);
     if (!mounted) return;
-    setState(() {
-      _saving = false;
-      _dirty = false;
-    });
+    setState(() => _saving = false);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Disconnected from DropDeck server')),
     );
@@ -208,10 +261,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       clearCredentials: true,
     );
     if (!mounted) return;
-    setState(() {
-      _saving = false;
-      _dirty = false;
-    });
+    setState(() => _saving = false);
   }
 
   @override
@@ -222,6 +272,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (context, _) {
         final defaultDirs = c.localLibrary.defaultMusicDirectories();
         final customDirs = c.settings.customMusicFolders;
+        final servers = c.settings.servers;
+        final active = c.settings.activeServer;
+        final savedUrls = servers.map((s) => s.normalizedUrl).toSet();
 
         return ListView(
           padding: const EdgeInsets.all(20),
@@ -266,7 +319,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ] else ...[
-              Text('Connection Settings', style: Theme.of(context).textTheme.headlineSmall),
+              Text('Servers', style: Theme.of(context).textTheme.headlineSmall),
               const SizedBox(height: 12),
               Card(
                 child: Padding(
@@ -285,14 +338,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Expanded(
                         child: Text(
                           c.connected
-                              ? 'Connected as ${c.settings.username}'
-                              : (c.reconnecting ? 'Reconnecting...' : (c.lastError ?? 'Disconnected')),
+                              ? 'Connected to ${active?.displayName ?? c.settings.baseUrl} as ${c.settings.username}'
+                              : (c.reconnecting
+                                  ? 'Reconnecting to ${active?.displayName ?? c.settings.baseUrl}...'
+                                  : (c.lastError ?? 'Disconnected (local playback active)')),
                         ),
                       ),
+                      if (c.connected || c.reconnecting)
+                        OutlinedButton.icon(
+                          onPressed: _saving ? null : _disconnect,
+                          icon: _saving
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.link_off, size: 18),
+                          label: const Text('Disconnect'),
+                        ),
                     ],
                   ),
                 ),
               ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Text('Saved Servers', style: Theme.of(context).textTheme.titleSmall),
+                  const Spacer(),
+                  FilledButton.tonalIcon(
+                    onPressed: _saving ? null : () => _openAddServerDialog(),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('Add Server'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (servers.isEmpty)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      'No servers saved yet. Tap Add Server or select a discovered server below.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
+                    ),
+                  ),
+                )
+              else
+                Card(
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < servers.length; i++) ...[
+                        if (i > 0) const Divider(height: 1),
+                        _buildServerTile(c, servers[i]),
+                      ],
+                    ],
+                  ),
+                ),
               const SizedBox(height: 16),
               Row(
                 children: [
@@ -314,340 +415,336 @@ class _SettingsScreenState extends State<SettingsScreen> {
               if (_discovered.isNotEmpty)
                 Card(
                   child: Column(
-                    children: _discovered
-                        .map(
-                          (srv) => ListTile(
-                            dense: true,
-                            leading: const Icon(Icons.dns),
-                            title: Text(srv.name),
-                            subtitle: Text('${srv.baseUrl} • audio: ${srv.audioMode}'),
-                            trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                            onTap: () {
-                              setState(() {
-                                _urlCtrl.text = srv.baseUrl;
-                                _dirty = true;
-                              });
-                            },
-                          ),
-                        )
-                        .toList(),
+                    children: _discovered.map((srv) {
+                      final isSaved = savedUrls.contains(
+                        ServerProfile.normalizeUrl(srv.baseUrl),
+                      );
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.dns),
+                        title: Row(
+                          children: [
+                            Flexible(child: Text(srv.name)),
+                            if (isSaved) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.white12,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  'Saved',
+                                  style: Theme.of(context).textTheme.labelSmall,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        subtitle: Text('${srv.baseUrl} • audio: ${srv.audioMode}'),
+                        trailing: const Icon(Icons.add_circle_outline, size: 18),
+                        onTap: () => _openAddServerDialog(
+                          prefillName: srv.name,
+                          prefillUrl: srv.baseUrl,
+                        ),
+                      );
+                    }).toList(),
                   ),
                 )
               else if (!_scanningLan)
                 Text(
-                  'No DropDeck servers discovered yet. Tap Scan LAN or enter URL manually.',
+                  'No DropDeck servers discovered yet. Tap Scan LAN or tap Add Server to enter a URL manually.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white54),
                 ),
+            ],
+            if (!c.isWeb) ...[
+              const SizedBox(height: 28),
+              const Divider(),
               const SizedBox(height: 16),
-              TextField(
-                controller: _urlCtrl,
-                onChanged: (_) => _dirty = true,
-                decoration: const InputDecoration(
-                  labelText: 'Backend URL',
-                  hintText: 'http://192.168.1.50:8877',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _userCtrl,
-                onChanged: (_) => _dirty = true,
-                decoration: const InputDecoration(
-                  labelText: 'Username',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _passCtrl,
-                obscureText: true,
-                onChanged: (_) => _dirty = true,
-                decoration: const InputDecoration(
-                  labelText: 'Password (optional)',
-                  helperText: 'Leave blank for passwordless user accounts',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 20),
-              if (!c.connected && !c.reconnecting)
-                FilledButton.icon(
-                  onPressed: _saving ? null : _connect,
-                  icon: _saving
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.link),
-                  label: const Text('Save & Connect'),
-                )
-              else
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 8,
+              Text('Local Music Library', style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 10),
+              Card(
+                child: Column(
                   children: [
-                    OutlinedButton.icon(
-                      onPressed: _saving ? null : _disconnect,
-                      icon: _saving
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.link_off),
-                      label: const Text('Disconnect'),
-                    ),
-                    if (_dirty)
-                      FilledButton.icon(
-                        onPressed: _saving ? null : _connect,
-                        icon: const Icon(Icons.link),
-                        label: const Text('Save & Reconnect'),
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.library_music_outlined),
+                      title: Text(
+                        c.scanningLocal
+                            ? 'Scanning local library...'
+                            : '${c.localTracks.length} local tracks',
                       ),
+                      subtitle: Text(
+                        '${defaultDirs.length} default • ${customDirs.length} custom folders',
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.folder_open),
+                      title: const Text('Local Music Folders'),
+                      subtitle: Text(
+                        customDirs.isEmpty
+                            ? 'Using default music folders'
+                            : customDirs.join(', '),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => showLocalFoldersDialog(context, c),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.visibility_off_outlined),
+                      title: const Text('Hidden items'),
+                      subtitle: Text(
+                        c.hiddenItems.isEmpty
+                            ? 'None'
+                            : '${c.hiddenItems.length} hidden ${c.hiddenItems.length == 1 ? 'rule' : 'rules'}',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => HiddenItemsScreen(controller: c),
+                        ),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.download_for_offline_outlined),
+                      title: const Text('Download Folder'),
+                      subtitle: Text(
+                        c.effectiveDownloadFolder.isNotEmpty
+                            ? (c.settings.downloadFolder.trim().isEmpty
+                                ? '${c.effectiveDownloadFolder} (default)'
+                                : c.effectiveDownloadFolder)
+                            : 'Default app music folder',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (c.settings.downloadFolder.trim().isNotEmpty)
+                            IconButton(
+                              tooltip: 'Reset download folder',
+                              icon: const Icon(Icons.restore, size: 18),
+                              onPressed: () => c.setDownloadFolder(''),
+                            ),
+                          const Icon(Icons.chevron_right),
+                        ],
+                      ),
+                      onTap: () async {
+                        final picked = await FilePicker.platform.getDirectoryPath(
+                          dialogTitle: 'Select Download Folder',
+                        );
+                        if (picked != null && picked.trim().isNotEmpty) {
+                          await c.setDownloadFolder(picked);
+                        }
+                      },
+                    ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: () => showLocalFoldersDialog(context, c),
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('Manage Folders'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: c.scanningLocal ? null : c.scanLocalLibrary,
+                    icon: c.scanningLocal
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.sync),
+                    label: Text(c.scanningLocal ? 'Scanning...' : 'Rescan Library'),
+                  ),
+                ],
+              ),
             ],
-        if (!c.isWeb) ...[
-          const SizedBox(height: 28),
-          const Divider(),
-          const SizedBox(height: 16),
-          Text('Local Music Library', style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 10),
-          Card(
-            child: Column(
-              children: [
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.library_music_outlined),
-                  title: Text(
-                    c.scanningLocal
-                        ? 'Scanning local library...'
-                        : '${c.localTracks.length} local tracks',
-                  ),
-                  subtitle: Text(
-                    '${defaultDirs.length} default • ${customDirs.length} custom folders',
-                  ),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.folder_open),
-                  title: const Text('Local Music Folders'),
-                  subtitle: Text(
-                    customDirs.isEmpty
-                        ? 'Using default music folders'
-                        : customDirs.join(', '),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => showLocalFoldersDialog(context, c),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.visibility_off_outlined),
-                  title: const Text('Hidden items'),
-                  subtitle: Text(
-                    c.hiddenItems.isEmpty
-                        ? 'None'
-                        : '${c.hiddenItems.length} hidden ${c.hiddenItems.length == 1 ? 'rule' : 'rules'}',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => HiddenItemsScreen(controller: c),
+            if (c.connected) ...[
+              const SizedBox(height: 28),
+              const Divider(),
+              const SizedBox(height: 16),
+              Text('CD Import Settings', style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 8),
+              Card(
+                child: Column(
+                  children: [
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        c.cdState.error.isNotEmpty
+                            ? Icons.error_outline
+                            : (c.cdState.driveAvailable ? Icons.album : Icons.disc_full_outlined),
+                        color: c.cdState.error.isNotEmpty
+                            ? Colors.redAccent
+                            : (c.cdState.driveAvailable ? Colors.greenAccent : Colors.white54),
+                      ),
+                      title: Text(
+                        c.cdState.error.isNotEmpty
+                            ? 'CD Drive Error (${c.cdState.device.isNotEmpty ? c.cdState.device : "unknown"})'
+                            : (c.cdState.driveAvailable
+                                ? 'CD Drive: ${c.cdState.device} (${c.cdState.discPresent ? "disc ready" : c.cdState.status})'
+                                : 'No CD drive detected on server'),
+                      ),
+                      subtitle: c.cdState.error.isNotEmpty ? Text(c.cdState.error) : null,
                     ),
-                  ),
+                    const Divider(height: 1),
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                            ? Icons.check_circle
+                            : Icons.warning_amber,
+                        color: (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                            ? Colors.greenAccent
+                            : Colors.amberAccent,
+                      ),
+                      title: Text(
+                        (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
+                            ? 'ffmpeg detected on server'
+                            : 'ffmpeg not found on server',
+                      ),
+                      subtitle: const Text('Required for converting Audio CD tracks during import'),
+                    ),
+                  ],
                 ),
-                const Divider(height: 1),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.download_for_offline_outlined),
-                  title: const Text('Download Folder'),
-                  subtitle: Text(
-                    c.effectiveDownloadFolder.isNotEmpty
-                        ? (c.settings.downloadFolder.trim().isEmpty
-                            ? '${c.effectiveDownloadFolder} (default)'
-                            : c.effectiveDownloadFolder)
-                        : 'Default app music folder',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (c.settings.downloadFolder.trim().isNotEmpty)
-                        IconButton(
-                          tooltip: 'Reset download folder',
-                          icon: const Icon(Icons.restore, size: 18),
-                          onPressed: () => c.setDownloadFolder(''),
-                        ),
-                      const Icon(Icons.chevron_right),
-                    ],
-                  ),
-                  onTap: () async {
-                    final picked = await FilePicker.platform.getDirectoryPath(
-                      dialogTitle: 'Select Download Folder',
-                    );
-                    if (picked != null && picked.trim().isNotEmpty) {
-                      await c.setDownloadFolder(picked);
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _cdFormat,
+                decoration: const InputDecoration(
+                  labelText: 'Import Format',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'opus', child: Text('Opus — Best quality/size (Recommended)')),
+                  DropdownMenuItem(value: 'ogg', child: Text('Ogg Vorbis')),
+                  DropdownMenuItem(value: 'mp3', child: Text('MP3')),
+                  DropdownMenuItem(value: 'm4a', child: Text('AAC (M4A)')),
+                ],
+                onChanged: (val) {
+                  if (val == null) return;
+                  final allowed = _bitratesForFormat(val);
+                  setState(() {
+                    _cdFormat = val;
+                    if (!allowed.contains(_cdBitrate)) {
+                      _cdBitrate = val == 'opus' ? 160 : 192;
                     }
-                  },
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: () => showLocalFoldersDialog(context, c),
-                icon: const Icon(Icons.folder_open),
-                label: const Text('Manage Folders'),
+                    _cdDirty = true;
+                  });
+                },
               ),
-              OutlinedButton.icon(
-                onPressed: c.scanningLocal ? null : c.scanLocalLibrary,
-                icon: c.scanningLocal
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.sync),
-                label: Text(c.scanningLocal ? 'Scanning...' : 'Rescan Library'),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                value: _bitratesForFormat(_cdFormat).contains(_cdBitrate)
+                    ? _cdBitrate
+                    : _bitratesForFormat(_cdFormat).first,
+                decoration: const InputDecoration(
+                  labelText: 'Audio Quality (Bitrate)',
+                  border: OutlineInputBorder(),
+                ),
+                items: _bitratesForFormat(_cdFormat)
+                    .map((b) => DropdownMenuItem(value: b, child: Text('$b kbps')))
+                    .toList(),
+                onChanged: (val) {
+                  if (val == null) return;
+                  setState(() {
+                    _cdBitrate = val;
+                    _cdDirty = true;
+                  });
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _tagCtrl,
+                onChanged: (_) => _cdDirty = true,
+                decoration: const InputDecoration(
+                  labelText: 'Default Metadata Tag',
+                  helperText: 'Written to imported audio files so you can find them in search',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _deviceCtrl,
+                onChanged: (_) => _cdDirty = true,
+                decoration: const InputDecoration(
+                  labelText: 'CD Drive Path',
+                  hintText: 'auto',
+                  helperText: 'Use "auto" or a specific device (e.g., /dev/sr0 or D:)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _savingCd ? null : _saveCdSettings,
+                icon: _savingCd
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.save),
+                label: const Text('Save CD Settings'),
               ),
             ],
-          ),
-        ],
-        if (c.connected) ...[
-          const SizedBox(height: 28),
-          const Divider(),
-          const SizedBox(height: 16),
-          Text('CD Import Settings', style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 8),
-          Card(
-            child: Column(
-              children: [
-                ListTile(
-                  dense: true,
-                  leading: Icon(
-                    c.cdState.error.isNotEmpty
-                        ? Icons.error_outline
-                        : (c.cdState.driveAvailable ? Icons.album : Icons.disc_full_outlined),
-                    color: c.cdState.error.isNotEmpty
-                        ? Colors.redAccent
-                        : (c.cdState.driveAvailable ? Colors.greenAccent : Colors.white54),
-                  ),
-                  title: Text(
-                    c.cdState.error.isNotEmpty
-                        ? 'CD Drive Error (${c.cdState.device.isNotEmpty ? c.cdState.device : "unknown"})'
-                        : (c.cdState.driveAvailable
-                            ? 'CD Drive: ${c.cdState.device} (${c.cdState.discPresent ? "disc ready" : c.cdState.status})'
-                            : 'No CD drive detected on server'),
-                  ),
-                  subtitle: c.cdState.error.isNotEmpty ? Text(c.cdState.error) : null,
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  dense: true,
-                  leading: Icon(
-                    (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
-                        ? Icons.check_circle
-                        : Icons.warning_amber,
-                    color: (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
-                        ? Colors.greenAccent
-                        : Colors.amberAccent,
-                  ),
-                  title: Text(
-                    (c.cdSettings?.ffmpegAvailable ?? c.cdState.ffmpegAvailable)
-                        ? 'ffmpeg detected on server'
-                        : 'ffmpeg not found on server',
-                  ),
-                  subtitle: const Text('Required for converting Audio CD tracks during import'),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            value: _cdFormat,
-            decoration: const InputDecoration(
-              labelText: 'Import Format',
-              border: OutlineInputBorder(),
-            ),
-            items: const [
-              DropdownMenuItem(value: 'opus', child: Text('Opus — Best quality/size (Recommended)')),
-              DropdownMenuItem(value: 'ogg', child: Text('Ogg Vorbis')),
-              DropdownMenuItem(value: 'mp3', child: Text('MP3')),
-              DropdownMenuItem(value: 'm4a', child: Text('AAC (M4A)')),
-            ],
-            onChanged: (val) {
-              if (val == null) return;
-              final allowed = _bitratesForFormat(val);
-              setState(() {
-                _cdFormat = val;
-                if (!allowed.contains(_cdBitrate)) {
-                  _cdBitrate = val == 'opus' ? 160 : 192;
-                }
-                _cdDirty = true;
-              });
-            },
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<int>(
-            value: _bitratesForFormat(_cdFormat).contains(_cdBitrate)
-                ? _cdBitrate
-                : _bitratesForFormat(_cdFormat).first,
-            decoration: const InputDecoration(
-              labelText: 'Audio Quality (Bitrate)',
-              border: OutlineInputBorder(),
-            ),
-            items: _bitratesForFormat(_cdFormat)
-                .map((b) => DropdownMenuItem(value: b, child: Text('$b kbps')))
-                .toList(),
-            onChanged: (val) {
-              if (val == null) return;
-              setState(() {
-                _cdBitrate = val;
-                _cdDirty = true;
-              });
-            },
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _tagCtrl,
-            onChanged: (_) => _cdDirty = true,
-            decoration: const InputDecoration(
-              labelText: 'Default Metadata Tag',
-              helperText: 'Written to imported audio files so you can find them in search',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _deviceCtrl,
-            onChanged: (_) => _cdDirty = true,
-            decoration: const InputDecoration(
-              labelText: 'CD Drive Path',
-              hintText: 'auto',
-              helperText: 'Use "auto" or a specific device (e.g., /dev/sr0 or D:)',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _savingCd ? null : _saveCdSettings,
-            icon: _savingCd
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.save),
-            label: const Text('Save CD Settings'),
-          ),
-        ],
           ],
         );
       },
+    );
+  }
+
+  Widget _buildServerTile(DropDeckController c, ServerProfile profile) {
+    final isActive = c.settings.activeServerId == profile.id;
+    final isConnected = isActive && c.connected;
+    final isReconnecting = isActive && c.reconnecting;
+    final statusSuffix = isConnected
+        ? ' • Connected'
+        : (isReconnecting ? ' • Reconnecting...' : '');
+
+    return ListTile(
+      leading: Icon(
+        isConnected
+            ? Icons.cloud_done
+            : (isReconnecting ? Icons.sync : Icons.dns),
+        color: isConnected
+            ? Colors.greenAccent
+            : (isReconnecting ? Colors.amberAccent : null),
+      ),
+      title: Text(profile.displayName),
+      subtitle: Text('${profile.username} • ${profile.normalizedUrl}$statusSuffix'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!isConnected && !isReconnecting)
+            TextButton(
+              onPressed: _saving ? null : () => _connectToProfile(profile),
+              child: const Text('Connect'),
+            ),
+          PopupMenuButton<String>(
+            enabled: !_saving,
+            onSelected: (action) {
+              if (action == 'edit') {
+                _openEditServerDialog(profile);
+              } else if (action == 'delete') {
+                _deleteProfile(profile);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'edit', child: Text('Edit')),
+              PopupMenuItem(value: 'delete', child: Text('Remove')),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
