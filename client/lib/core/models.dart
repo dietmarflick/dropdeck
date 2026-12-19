@@ -926,3 +926,166 @@ class RadioCountry {
     );
   }
 }
+
+enum HiddenItemKind { track, album, artist }
+
+class HiddenItem {
+  final HiddenItemKind kind;
+  final String key;
+  final String label;
+  final String subLabel;
+  final String album;
+  final String albumArtist;
+  final String artist;
+  final String sha256;
+  final String localPath;
+  final bool pendingSync;
+
+  const HiddenItem({
+    required this.kind,
+    required this.key,
+    this.label = '',
+    this.subLabel = '',
+    this.album = '',
+    this.albumArtist = '',
+    this.artist = '',
+    this.sha256 = '',
+    this.localPath = '',
+    this.pendingSync = false,
+  });
+
+  bool get isLocalOnly => kind == HiddenItemKind.track && sha256.isEmpty && localPath.isNotEmpty;
+
+  static String normalize(String value) => value.trim().toLowerCase();
+
+  static String albumKey(String album, String albumArtist) =>
+      '${normalize(album)}\u0000${normalize(albumArtist)}';
+
+  static String artistKey(String artist) => normalize(artist);
+
+  static HiddenItem forTrack({
+    String sha256 = '',
+    String localPath = '',
+    required String label,
+    String subLabel = '',
+    bool pendingSync = false,
+  }) {
+    final normSha = normalize(sha256);
+    final key = normSha.isNotEmpty ? normSha : localPath;
+    return HiddenItem(
+      kind: HiddenItemKind.track,
+      key: key,
+      label: label,
+      subLabel: subLabel,
+      sha256: normSha,
+      localPath: localPath,
+      pendingSync: pendingSync,
+    );
+  }
+
+  static HiddenItem forAlbum({
+    required String album,
+    String albumArtist = '',
+    String? label,
+    String? subLabel,
+    bool pendingSync = false,
+  }) {
+    final cleanAlbum = album.trim();
+    final cleanAa = albumArtist.trim();
+    return HiddenItem(
+      kind: HiddenItemKind.album,
+      key: albumKey(cleanAlbum, cleanAa),
+      label: (label != null && label.trim().isNotEmpty) ? label.trim() : cleanAlbum,
+      subLabel: (subLabel != null && subLabel.trim().isNotEmpty) ? subLabel.trim() : cleanAa,
+      album: cleanAlbum,
+      albumArtist: cleanAa,
+      pendingSync: pendingSync,
+    );
+  }
+
+  static HiddenItem forArtist({
+    required String artist,
+    bool pendingSync = false,
+  }) {
+    final cleanArtist = artist.trim();
+    return HiddenItem(
+      kind: HiddenItemKind.artist,
+      key: artistKey(cleanArtist),
+      label: cleanArtist,
+      artist: cleanArtist,
+      pendingSync: pendingSync,
+    );
+  }
+
+  HiddenItem copyWith({
+    String? sha256,
+    String? key,
+    String? localPath,
+    String? label,
+    String? subLabel,
+    bool? pendingSync,
+  }) {
+    return HiddenItem(
+      kind: kind,
+      key: key ?? this.key,
+      label: label ?? this.label,
+      subLabel: subLabel ?? this.subLabel,
+      album: album,
+      albumArtist: albumArtist,
+      artist: artist,
+      sha256: sha256 ?? this.sha256,
+      localPath: localPath ?? this.localPath,
+      pendingSync: pendingSync ?? this.pendingSync,
+    );
+  }
+
+  String get kindString => kind.name;
+
+  factory HiddenItem.fromJson(Map<String, dynamic> json) {
+    final kindStr = (json['kind'] as String? ?? 'track').toLowerCase();
+    final kind = switch (kindStr) {
+      'album' => HiddenItemKind.album,
+      'artist' => HiddenItemKind.artist,
+      _ => HiddenItemKind.track,
+    };
+    final sha = normalize(json['sha256'] as String? ?? '');
+    final localPath = json['local_path'] as String? ?? '';
+    final album = (json['album'] as String? ?? '').trim();
+    final albumArtist = (json['album_artist'] as String? ?? '').trim();
+    final artist = (json['artist'] as String? ?? '').trim();
+    final rawKey = json['key'] as String? ?? '';
+    final key = rawKey.isNotEmpty
+        ? rawKey
+        : switch (kind) {
+            HiddenItemKind.track => sha.isNotEmpty ? sha : localPath,
+            HiddenItemKind.album => albumKey(album, albumArtist),
+            HiddenItemKind.artist => artistKey(artist),
+          };
+    return HiddenItem(
+      kind: kind,
+      key: key,
+      label: json['label'] as String? ?? '',
+      subLabel: json['sub_label'] as String? ?? '',
+      album: album,
+      albumArtist: albumArtist,
+      artist: artist,
+      sha256: sha,
+      localPath: localPath,
+      pendingSync: json['pending_sync'] as bool? ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson({bool includeLocalFields = true}) => {
+        'kind': kindString,
+        'key': key,
+        if (label.isNotEmpty) 'label': label,
+        if (subLabel.isNotEmpty) 'sub_label': subLabel,
+        if (kind == HiddenItemKind.album) 'album': album,
+        if (kind == HiddenItemKind.album && albumArtist.isNotEmpty)
+          'album_artist': albumArtist,
+        if (kind == HiddenItemKind.artist) 'artist': artist,
+        if (kind == HiddenItemKind.track && sha256.isNotEmpty) 'sha256': sha256,
+        if (includeLocalFields && localPath.isNotEmpty) 'local_path': localPath,
+        if (includeLocalFields && pendingSync) 'pending_sync': true,
+      };
+}

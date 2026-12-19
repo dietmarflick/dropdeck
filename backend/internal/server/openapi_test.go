@@ -61,6 +61,7 @@ func TestOpenAPISpecAndSwaggerUI(t *testing.T) {
 			"/api/playlists/{id}/play",
 			"/api/stars",
 			"/api/stars/{sha256}",
+			"/api/hidden",
 			"/api/player/state",
 			"/api/player/play",
 			"/api/player/pause",

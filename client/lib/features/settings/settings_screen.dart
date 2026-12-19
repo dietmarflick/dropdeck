@@ -5,6 +5,7 @@ import '../../core/controller.dart';
 import '../../core/discovery_service.dart';
 import '../../core/models.dart';
 import '../../widgets/local_folders_dialog.dart';
+import 'hidden_items_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final DropDeckController controller;
@@ -440,6 +441,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => showLocalFoldersDialog(context, c),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.visibility_off_outlined),
+                  title: const Text('Hidden items'),
+                  subtitle: Text(
+                    c.hiddenItems.isEmpty
+                        ? 'None'
+                        : '${c.hiddenItems.length} hidden ${c.hiddenItems.length == 1 ? 'rule' : 'rules'}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => HiddenItemsScreen(controller: c),
+                    ),
+                  ),
                 ),
                 const Divider(height: 1),
                 ListTile(
