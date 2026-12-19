@@ -204,9 +204,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // No Local/Remote SegmentedButton, no funnel icon, no cloud icons.
+    // No Local/Remote SegmentedButton and no cloud icons; filter icon remains for Show hidden.
     expect(find.byType(SegmentedButton<PlaybackTarget>), findsNothing);
-    expect(find.byIcon(Icons.filter_alt_outlined), findsNothing);
+    expect(find.byIcon(Icons.filter_alt_outlined), findsOneWidget);
     expect(find.byIcon(Icons.filter_alt), findsNothing);
     expect(find.byIcon(Icons.cloud_done), findsNothing);
     expect(find.byIcon(Icons.cloud_outlined), findsNothing);
@@ -402,7 +402,7 @@ void main() {
     await tester.tap(
       find.ancestor(
         of: find.text('My music'),
-        matching: find.byType(CheckedPopupMenuItem<LibraryFilter>),
+        matching: find.byType(CheckedPopupMenuItem<String>),
       ),
     );
     await tester.pumpAndSettle();
