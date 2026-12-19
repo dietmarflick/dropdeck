@@ -141,6 +141,7 @@ class LocalLibraryService {
     required String currentUsername,
     bool showHidden = false,
     bool Function(LibraryTrack)? isHidden,
+    Map<String, LocalMetadataOverride> localOverrides = const {},
   }) {
     final supportedLocal =
         localTracks.where((t) => isSupportedAudioExt(t.ext)).toList();
@@ -154,7 +155,10 @@ class LocalLibraryService {
         if (sha != null && sha.isNotEmpty && !seenLocalShas.add(sha)) {
           continue;
         }
-        final entry = LibraryTrack(localTrack: lt);
+        final entry = LibraryTrack(
+          localTrack: lt,
+          override: localOverrides[lt.filePath],
+        );
         if (!showHidden && isHidden != null && isHidden(entry)) continue;
         list.add(entry);
       }
@@ -203,7 +207,10 @@ class LocalLibraryService {
         }
         merged.add(LibraryTrack(localTrack: lt, remoteTrack: matched));
       } else {
-        merged.add(LibraryTrack(localTrack: lt));
+        merged.add(LibraryTrack(
+          localTrack: lt,
+          override: localOverrides[lt.filePath],
+        ));
       }
     }
 

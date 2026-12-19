@@ -22,6 +22,7 @@ import (
 	"github.com/gopxl/beep/v2/mp3"
 	"github.com/gopxl/beep/v2/vorbis"
 	"github.com/gopxl/beep/v2/wav"
+	"go.senan.xyz/taglib"
 )
 
 var ErrUnsupportedFormat = errors.New("unsupported audio format (supported: .flac, .mp3, .wav, .ogg, .opus, .m4a)")
@@ -90,6 +91,140 @@ func (s *Service) DeleteTrackFiles(sha256Hex, ext string) error {
 		}
 	}
 	return nil
+}
+
+// UpdateTrackMetadata copies the track to a temp file, rewrites embedded tags using
+// go.senan.xyz/taglib (pure-Go Wasm / CGO-free), computes the new SHA-256, atomically
+// swaps the audio and cover cache files, and re-keys the database transaction.
+func (s *Service) UpdateTrackMetadata(ctx context.Context, oldSHA string, upd db.TrackMetadataUpdate) (db.Track, db.Track, error) {
+	oldSHA = strings.ToLower(strings.TrimSpace(oldSHA))
+	if oldSHA == "" {
+		return db.Track{}, db.Track{}, db.ErrNotFound
+	}
+	oldTrack, err := s.store.GetTrack(ctx, oldSHA)
+	if err != nil {
+		return db.Track{}, db.Track{}, err
+	}
+
+	if upd.Title != nil && strings.TrimSpace(*upd.Title) == "" {
+		return db.Track{}, db.Track{}, fmt.Errorf("title is required")
+	}
+
+	// Build normalized overlay matching DB semantics.
+	normalized := db.TrackMetadataUpdate{}
+	tagOverlay := make(map[string][]string)
+	if upd.Title != nil {
+		v := strings.TrimSpace(*upd.Title)
+		normalized.Title = &v
+		tagOverlay[taglib.Title] = []string{v}
+	}
+	if upd.Artist != nil {
+		v := strings.TrimSpace(*upd.Artist)
+		if v == "" {
+			v = "Unknown Artist"
+		}
+		normalized.Artist = &v
+		tagOverlay[taglib.Artist] = []string{v}
+	}
+	if upd.Album != nil {
+		v := strings.TrimSpace(*upd.Album)
+		if v == "" {
+			v = "Unknown Album"
+		}
+		normalized.Album = &v
+		tagOverlay[taglib.Album] = []string{v}
+	}
+	if upd.AlbumArtist != nil {
+		v := strings.TrimSpace(*upd.AlbumArtist)
+		normalized.AlbumArtist = &v
+		if v == "" {
+			tagOverlay[taglib.AlbumArtist] = nil
+		} else {
+			tagOverlay[taglib.AlbumArtist] = []string{v}
+		}
+	}
+	if len(tagOverlay) == 0 {
+		return oldTrack, oldTrack, nil
+	}
+
+	oldPath := s.TrackFilePath(oldTrack.SHA256, oldTrack.Ext)
+	src, err := os.Open(oldPath)
+	if err != nil {
+		return db.Track{}, db.Track{}, fmt.Errorf("open track file: %w", err)
+	}
+	tmp, err := os.CreateTemp(s.tracksDir, "retag-*"+oldTrack.Ext)
+	if err != nil {
+		_ = src.Close()
+		return db.Track{}, db.Track{}, fmt.Errorf("create temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = src.Close()
+		_ = tmp.Close()
+		return db.Track{}, db.Track{}, fmt.Errorf("copy track file: %w", err)
+	}
+	_ = src.Close()
+	if err := tmp.Close(); err != nil {
+		return db.Track{}, db.Track{}, fmt.Errorf("close temp file: %w", err)
+	}
+
+	if err := taglib.WriteTags(tmpPath, tagOverlay, 0); err != nil {
+		return db.Track{}, db.Track{}, fmt.Errorf("write tags: %w", err)
+	}
+
+	// Stream-hash rewritten file.
+	retagged, err := os.Open(tmpPath)
+	if err != nil {
+		return db.Track{}, db.Track{}, fmt.Errorf("open retagged file: %w", err)
+	}
+	h := sha256.New()
+	newSize, err := io.Copy(h, retagged)
+	_ = retagged.Close()
+	if err != nil {
+		return db.Track{}, db.Track{}, fmt.Errorf("hash retagged file: %w", err)
+	}
+	newSHA := hex.EncodeToString(h.Sum(nil))
+	newPath := s.TrackFilePath(newSHA, oldTrack.Ext)
+
+	if newSHA != oldSHA {
+		if _, err := s.store.GetTrack(ctx, newSHA); err == nil {
+			return db.Track{}, db.Track{}, db.ErrConflict
+		}
+		if err := os.Rename(tmpPath, newPath); err != nil {
+			return db.Track{}, db.Track{}, fmt.Errorf("move retagged file: %w", err)
+		}
+		cleanupTmp = false
+	}
+
+	updated, err := s.store.RekeyAndUpdateTrack(ctx, oldSHA, newSHA, newSize, normalized)
+	if err != nil {
+		if newSHA != oldSHA {
+			_ = os.Remove(newPath)
+		}
+		return db.Track{}, db.Track{}, err
+	}
+
+	if newSHA != oldSHA {
+		if s.coversDir != "" {
+			for _, coverExt := range []string{".jpg", ".png", ".webp", ".none"} {
+				oldCover := filepath.Join(s.coversDir, oldSHA+coverExt)
+				newCover := filepath.Join(s.coversDir, newSHA+coverExt)
+				if _, err := os.Stat(oldCover); err == nil {
+					_ = os.Rename(oldCover, newCover)
+				}
+			}
+		}
+		_ = os.Remove(oldPath)
+	}
+
+	return oldTrack, updated, nil
 }
 
 // CheckAndClaim checks if a SHA-256 already exists globally; if so, claims uploader attribution.

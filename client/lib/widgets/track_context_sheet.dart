@@ -7,6 +7,7 @@ import '../core/controller.dart';
 import '../core/models.dart';
 import 'cover_art.dart';
 import 'delete_scope_dialog.dart';
+import 'edit_metadata_dialog.dart';
 
 /// Prompts the user to pick a remote playlist and appends either [localTrack]
 /// (syncing it first) or [remoteTrack] to that playlist.
@@ -290,6 +291,19 @@ class _TrackContextSheetContentState extends State<_TrackContextSheetContent> {
                     ),
                     title: Text(isStarred ? 'Unstar' : 'Star'),
                     onTap: () => c.toggleTrackStar(starTrack),
+                  ),
+                if (!starTrack.isCdTrack && !starTrack.isRadioTrack)
+                  ListTile(
+                    leading: const Icon(Icons.edit_outlined),
+                    title: const Text('Edit info…'),
+                    onTap: () {
+                      final hostContext = Navigator.of(context).context;
+                      final libTrack = LibraryTrack(localTrack: lt, remoteTrack: rt);
+                      Navigator.pop(context);
+                      if (hostContext.mounted) {
+                        showEditTrackMetadataDialog(hostContext, c, libTrack);
+                      }
+                    },
                   ),
                 if (!starTrack.isCdTrack && !starTrack.isRadioTrack)
                   Builder(

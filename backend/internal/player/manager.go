@@ -658,6 +658,30 @@ func (m *Manager) RemoveTracksBySHA256(shas []string) {
 	m.notify()
 }
 
+// ReplaceTrackInQueue updates any queued track matching oldSHA with newTrack metadata/SHA
+// in place without interrupting an active audio stream.
+func (m *Manager) ReplaceTrackInQueue(oldSHA string, newTrack db.Track) {
+	target := strings.ToLower(strings.TrimSpace(oldSHA))
+	if target == "" {
+		return
+	}
+	m.mu.Lock()
+	changed := false
+	for i := range m.queue {
+		if strings.ToLower(m.queue[i].SHA256) == target {
+			m.queue[i] = newTrack
+			changed = true
+		}
+	}
+	if !changed {
+		m.mu.Unlock()
+		return
+	}
+	m.syncPreparedNextLocked()
+	m.mu.Unlock()
+	m.notify()
+}
+
 func (m *Manager) QueueClear() error {
 	m.mu.Lock()
 	m.playGen++

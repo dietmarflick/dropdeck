@@ -105,6 +105,8 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/tracks/check", s.handleCheckTrack)
 	protected.HandleFunc("POST /api/tracks/upload", s.handleUploadTrack)
 	protected.HandleFunc("GET /api/tracks", s.handleListTracks)
+	protected.HandleFunc("PATCH /api/tracks/{sha256}", s.handleUpdateTrackMetadata)
+	protected.HandleFunc("POST /api/tracks/metadata", s.handleBatchUpdateTrackMetadata)
 	protected.HandleFunc("DELETE /api/tracks/{sha256}", s.handleDeleteTrack)
 	protected.HandleFunc("POST /api/tracks/delete", s.handleDeleteTracks)
 	protected.HandleFunc("GET /api/tracks/{sha256}/download", s.handleDownloadTrack)
@@ -560,6 +562,124 @@ func (s *Server) handleListAlbums(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"albums": albums})
+}
+
+func (s *Server) handleUpdateTrackMetadata(w http.ResponseWriter, r *http.Request) {
+	oldSHA := strings.ToLower(strings.TrimSpace(r.PathValue("sha256")))
+	if oldSHA == "" {
+		writeError(w, http.StatusBadRequest, "sha256 is required")
+		return
+	}
+	var upd db.TrackMetadataUpdate
+	if err := json.NewDecoder(r.Body).Decode(&upd); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if upd.Title == nil && upd.Artist == nil && upd.Album == nil && upd.AlbumArtist == nil {
+		writeError(w, http.StatusBadRequest, "at least one metadata field is required")
+		return
+	}
+	if upd.Title != nil && strings.TrimSpace(*upd.Title) == "" {
+		writeError(w, http.StatusBadRequest, "title is required")
+		return
+	}
+
+	_, updated, err := s.library.UpdateTrackMetadata(r.Context(), oldSHA, upd)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "track not found")
+		return
+	}
+	if errors.Is(err, db.ErrConflict) {
+		writeError(w, http.StatusConflict, "another track with the same content already exists")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if updated.SHA256 != oldSHA {
+		_ = s.playlists.ReplaceTrackSHA256s(r.Context(), map[string]string{oldSHA: updated.SHA256})
+	}
+	s.player.ReplaceTrackInQueue(oldSHA, updated)
+	s.hub.BroadcastLibraryUpdated(updated.SHA256)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"old_sha256": oldSHA,
+		"new_sha256": updated.SHA256,
+		"track":      updated,
+	})
+}
+
+func (s *Server) handleBatchUpdateTrackMetadata(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SHA256s     []string `json:"sha256s"`
+		Artist      *string  `json:"artist,omitempty"`
+		Album       *string  `json:"album,omitempty"`
+		AlbumArtist *string  `json:"album_artist,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if len(req.SHA256s) == 0 {
+		writeError(w, http.StatusBadRequest, "sha256s is required")
+		return
+	}
+	if req.Artist == nil && req.Album == nil && req.AlbumArtist == nil {
+		writeError(w, http.StatusBadRequest, "at least one metadata field is required")
+		return
+	}
+
+	upd := db.TrackMetadataUpdate{
+		Artist:      req.Artist,
+		Album:       req.Album,
+		AlbumArtist: req.AlbumArtist,
+	}
+
+	type failedEntry struct {
+		SHA256 string `json:"sha256"`
+		Error  string `json:"error"`
+	}
+	updated := make([]db.Track, 0, len(req.SHA256s))
+	replacements := make(map[string]string)
+	failed := []failedEntry{}
+
+	seen := make(map[string]struct{}, len(req.SHA256s))
+	for _, raw := range req.SHA256s {
+		sha := strings.ToLower(strings.TrimSpace(raw))
+		if sha == "" {
+			continue
+		}
+		if _, dup := seen[sha]; dup {
+			continue
+		}
+		seen[sha] = struct{}{}
+
+		_, next, err := s.library.UpdateTrackMetadata(r.Context(), sha, upd)
+		if err != nil {
+			failed = append(failed, failedEntry{SHA256: sha, Error: err.Error()})
+			continue
+		}
+		updated = append(updated, next)
+		if next.SHA256 != sha {
+			replacements[sha] = next.SHA256
+		}
+		s.player.ReplaceTrackInQueue(sha, next)
+	}
+
+	if len(replacements) > 0 {
+		_ = s.playlists.ReplaceTrackSHA256s(r.Context(), replacements)
+	}
+	if len(updated) > 0 {
+		s.hub.BroadcastLibraryUpdated("")
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated":      updated,
+		"replacements": replacements,
+		"failed":       failed,
+	})
 }
 
 func (s *Server) handleDeleteTrack(w http.ResponseWriter, r *http.Request) {

@@ -13,7 +13,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("conflict")
+)
 
 // Store wraps the SQLite database connection and provides library/user queries.
 type Store struct {
@@ -493,6 +496,140 @@ func (s *Store) InsertTrack(ctx context.Context, t Track) (Track, error) {
 		return Track{}, err
 	}
 	return s.GetTrack(ctx, t.SHA256)
+}
+
+type TrackMetadataUpdate struct {
+	Title       *string `json:"title,omitempty"`
+	Artist      *string `json:"artist,omitempty"`
+	Album       *string `json:"album,omitempty"`
+	AlbumArtist *string `json:"album_artist,omitempty"`
+}
+
+// RekeyAndUpdateTrack updates a track's metadata (and optionally re-keys its SHA-256 primary key)
+// inside a single SQLite transaction, preserving uploaders, stars, lyrics, and hidden track rules.
+func (s *Store) RekeyAndUpdateTrack(ctx context.Context, oldSHA, newSHA string, newFileSize int64, upd TrackMetadataUpdate) (Track, error) {
+	oldSHA = strings.ToLower(strings.TrimSpace(oldSHA))
+	newSHA = strings.ToLower(strings.TrimSpace(newSHA))
+	if oldSHA == "" || newSHA == "" {
+		return Track{}, ErrNotFound
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Track{}, err
+	}
+	defer tx.Rollback()
+
+	var (
+		t            Track
+		lastPlayedAt sql.NullTime
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT sha256, ext, original_filename, title, artist, album, album_artist, comment,
+		       track_number, duration_ms, file_size, uploaded_by, uploaded_at, last_played_at
+		FROM tracks WHERE sha256 = ?`, oldSHA,
+	).Scan(
+		&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist, &t.Comment,
+		&t.TrackNumber, &t.DurationMs, &t.FileSize, &t.UploadedBy, &t.UploadedAt, &lastPlayedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Track{}, ErrNotFound
+	}
+	if err != nil {
+		return Track{}, err
+	}
+
+	if upd.Title != nil {
+		title := strings.TrimSpace(*upd.Title)
+		if title == "" {
+			return Track{}, fmt.Errorf("title is required")
+		}
+		t.Title = title
+	}
+	if upd.Artist != nil {
+		artist := strings.TrimSpace(*upd.Artist)
+		if artist == "" {
+			artist = "Unknown Artist"
+		}
+		t.Artist = artist
+	}
+	if upd.Album != nil {
+		album := strings.TrimSpace(*upd.Album)
+		if album == "" {
+			album = "Unknown Album"
+		}
+		t.Album = album
+	}
+	if upd.AlbumArtist != nil {
+		t.AlbumArtist = strings.TrimSpace(*upd.AlbumArtist)
+	}
+	if newFileSize > 0 {
+		t.FileSize = newFileSize
+	}
+
+	if newSHA == oldSHA {
+		_, err = tx.ExecContext(ctx, `
+			UPDATE tracks SET title = ?, artist = ?, album = ?, album_artist = ?, file_size = ?
+			WHERE sha256 = ?`,
+			t.Title, t.Artist, t.Album, t.AlbumArtist, t.FileSize, oldSHA,
+		)
+		if err != nil {
+			return Track{}, err
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE user_hidden_items SET label = ?, sub_label = ?
+			WHERE kind = 'track' AND item_key = ?`,
+			t.Title, t.Artist, oldSHA,
+		)
+		if err != nil {
+			return Track{}, err
+		}
+	} else {
+		var exists int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM tracks WHERE sha256 = ?`, newSHA).Scan(&exists)
+		if err == nil {
+			return Track{}, ErrConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Track{}, err
+		}
+
+		// Insert new row first so dependent rows can be moved without triggering ON DELETE CASCADE.
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO tracks(sha256, ext, original_filename, title, artist, album, album_artist, comment,
+			                   track_number, duration_ms, file_size, uploaded_by, uploaded_at, last_played_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			newSHA, t.Ext, t.OriginalFilename, t.Title, t.Artist, t.Album, t.AlbumArtist, t.Comment,
+			t.TrackNumber, t.DurationMs, t.FileSize, t.UploadedBy, t.UploadedAt, lastPlayedAt,
+		)
+		if err != nil {
+			return Track{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE track_uploaders SET track_sha256 = ? WHERE track_sha256 = ?`, newSHA, oldSHA); err != nil {
+			return Track{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE user_stars SET track_sha256 = ? WHERE track_sha256 = ?`, newSHA, oldSHA); err != nil {
+			return Track{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE track_lyrics SET track_sha256 = ? WHERE track_sha256 = ?`, newSHA, oldSHA); err != nil {
+			return Track{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `
+			UPDATE OR REPLACE user_hidden_items SET item_key = ?, label = ?, sub_label = ?
+			WHERE kind = 'track' AND item_key = ?`,
+			newSHA, t.Title, t.Artist, oldSHA,
+		); err != nil {
+			return Track{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM tracks WHERE sha256 = ?`, oldSHA); err != nil {
+			return Track{}, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Track{}, err
+	}
+	return s.GetTrack(ctx, newSHA)
 }
 
 func (s *Store) AddTrackUploader(ctx context.Context, sha256, username string) (Track, error) {

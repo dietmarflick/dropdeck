@@ -71,6 +71,7 @@ class SettingsService {
   static const _kStarredSha256s = 'dropdeck_starred_sha256s';
   static const _kStarredLocalPaths = 'dropdeck_starred_local_paths';
   static const _kHiddenItems = 'dropdeck_hidden_items';
+  static const _kLocalMetadataOverrides = 'dropdeck_local_metadata_overrides';
   static const _kLocalShaCache = 'dropdeck_local_sha_cache';
   static const _kRadioCountryCode = 'dropdeck_radio_country_code';
   static const _kRadioSearchScope = 'dropdeck_radio_search_scope';
@@ -155,6 +156,33 @@ class SettingsService {
     final prefs = await SharedPreferences.getInstance();
     final encoded = jsonEncode(items.map((e) => e.toJson()).toList());
     await prefs.setString(_kHiddenItems, encoded);
+  }
+
+  Future<Map<String, LocalMetadataOverride>> loadLocalMetadataOverrides() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kLocalMetadataOverrides);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return {};
+      final result = <String, LocalMetadataOverride>{};
+      for (final entry in decoded.entries) {
+        if (entry.value is Map<String, dynamic>) {
+          result[entry.key] = LocalMetadataOverride.fromJson(entry.value as Map<String, dynamic>);
+        }
+      }
+      return result;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveLocalMetadataOverrides(Map<String, LocalMetadataOverride> overrides) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode({
+      for (final entry in overrides.entries) entry.key: entry.value.toJson(),
+    });
+    await prefs.setString(_kLocalMetadataOverrides, encoded);
   }
 
   Future<Map<String, CachedFileHash>> loadLocalShaCache() async {

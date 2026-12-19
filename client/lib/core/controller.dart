@@ -111,6 +111,9 @@ class DropDeckController extends ChangeNotifier {
   final Map<String, HiddenItem> _hiddenByLocalPath = {};
   final Map<String, HiddenItem> _hiddenByAlbumKey = {};
   final Map<String, HiddenItem> _hiddenByArtistKey = {};
+
+  // Local-only track metadata overrides (persisted in SharedPreferences)
+  Map<String, LocalMetadataOverride> localMetadataOverrides = {};
   final Map<String, String> _localShaCache = {};
   Map<String, CachedFileHash> _shaCacheEntries = {};
   bool _indexingHashes = false;
@@ -241,6 +244,7 @@ class DropDeckController extends ChangeNotifier {
       currentUsername: settings.username,
       showHidden: showHidden,
       isHidden: isLibraryTrackHidden,
+      localOverrides: localMetadataOverrides,
     );
   }
 
@@ -322,6 +326,7 @@ class DropDeckController extends ChangeNotifier {
       starredLocalPaths = savedStars.localPaths;
       hiddenItems = await settingsService.loadHiddenItems();
       _rebuildHiddenIndexes();
+      localMetadataOverrides = await settingsService.loadLocalMetadataOverrides();
       _shaCacheEntries = await settingsService.loadLocalShaCache();
       for (final entry in _shaCacheEntries.entries) {
         _localShaCache[entry.key] = entry.value.sha256;
@@ -1719,6 +1724,170 @@ class DropDeckController extends ChangeNotifier {
     } on ApiException catch (e) {
       if (e.statusCode == 404) return;
     } catch (_) {}
+  }
+
+  void _applyShaReplacements(Map<String, String> replacements) {
+    if (replacements.isEmpty) return;
+
+    var starsChanged = false;
+    final nextStars = <String>{};
+    for (final sha in starredSha256s) {
+      final rep = replacements[sha.toLowerCase()];
+      if (rep != null) {
+        nextStars.add(rep);
+        starsChanged = true;
+      } else {
+        nextStars.add(sha);
+      }
+    }
+    if (starsChanged) {
+      starredSha256s = nextStars;
+      unawaited(settingsService.saveStars(starredSha256s, starredLocalPaths));
+    }
+
+    var hiddenChanged = false;
+    hiddenItems = hiddenItems.map((it) {
+      if (it.kind == HiddenItemKind.track && it.sha256.isNotEmpty) {
+        final rep = replacements[it.sha256.toLowerCase()];
+        if (rep != null) {
+          hiddenChanged = true;
+          return it.copyWith(sha256: rep, key: rep);
+        }
+      }
+      return it;
+    }).toList();
+    if (hiddenChanged) {
+      _rebuildHiddenIndexes();
+      unawaited(settingsService.saveHiddenItems(hiddenItems));
+    }
+
+    for (final entry in _localShaCache.entries.toList()) {
+      final rep = replacements[entry.value.toLowerCase()];
+      if (rep != null) {
+        _localShaCache[entry.key] = rep;
+      }
+    }
+  }
+
+  Future<Track?> editTrackMetadata(
+    LibraryTrack track, {
+    String? title,
+    String? artist,
+    String? album,
+    String? albumArtist,
+  }) async {
+    final rt = track.remoteTrack;
+    if (rt != null && connected) {
+      final res = await api.updateTrackMetadata(
+        rt.sha256,
+        title: title,
+        artist: artist,
+        album: album,
+        albumArtist: albumArtist,
+      );
+      if (res.oldSha256 != res.newSha256) {
+        _applyShaReplacements({res.oldSha256: res.newSha256});
+      }
+      remoteTracks = remoteTracks
+          .map((t) => t.sha256.toLowerCase() == res.oldSha256 ? res.track : t)
+          .toList();
+      if (track.localTrack != null) {
+        localMetadataOverrides.remove(track.localTrack!.filePath);
+        await settingsService.saveLocalMetadataOverrides(localMetadataOverrides);
+      }
+      notifyListeners();
+      return res.track;
+    }
+
+    final lt = track.localTrack;
+    if (lt == null) return null;
+    final prev = localMetadataOverrides[lt.filePath] ?? const LocalMetadataOverride();
+    localMetadataOverrides[lt.filePath] = prev.merge(
+      title: title,
+      artist: artist,
+      album: album,
+      albumArtist: albumArtist,
+    );
+    await settingsService.saveLocalMetadataOverrides(localMetadataOverrides);
+    notifyListeners();
+    return null;
+  }
+
+  Future<({int updated, int failed, String? firstError})> batchEditTrackMetadata(
+    List<LibraryTrack> tracks, {
+    String? artist,
+    String? album,
+    String? albumArtist,
+  }) async {
+    var updatedCount = 0;
+    var failedCount = 0;
+    String? firstError;
+
+    final remoteShas = <String>[];
+    final localOnly = <LocalTrack>[];
+    final localForRemote = <String, String>{};
+
+    for (final t in tracks) {
+      final rt = t.remoteTrack;
+      if (rt != null && connected) {
+        final sha = rt.sha256.toLowerCase();
+        remoteShas.add(sha);
+        if (t.localTrack != null) {
+          localForRemote[sha] = t.localTrack!.filePath;
+        }
+      } else if (t.localTrack != null) {
+        localOnly.add(t.localTrack!);
+      }
+    }
+
+    if (remoteShas.isNotEmpty) {
+      final res = await api.batchUpdateTrackMetadata(
+        remoteShas,
+        artist: artist,
+        album: album,
+        albumArtist: albumArtist,
+      );
+      if (res.replacements.isNotEmpty) {
+        _applyShaReplacements(res.replacements);
+      }
+      final byNewSha = {for (final tr in res.updated) tr.sha256.toLowerCase(): tr};
+      final oldByNew = {
+        for (final entry in res.replacements.entries) entry.value: entry.key,
+      };
+      final updatedByOld = <String, Track>{};
+      for (final entry in byNewSha.entries) {
+        final old = oldByNew[entry.key] ?? entry.key;
+        updatedByOld[old] = entry.value;
+        final lp = localForRemote[old];
+        if (lp != null) {
+          localMetadataOverrides.remove(lp);
+        }
+      }
+      remoteTracks = remoteTracks
+          .map((t) => updatedByOld[t.sha256.toLowerCase()] ?? t)
+          .toList();
+      updatedCount += res.updated.length;
+      failedCount += res.failed.length;
+      if (res.failed.isNotEmpty) {
+        firstError = res.failed.first;
+      }
+    }
+
+    for (final lt in localOnly) {
+      final prev = localMetadataOverrides[lt.filePath] ?? const LocalMetadataOverride();
+      localMetadataOverrides[lt.filePath] = prev.merge(
+        artist: artist,
+        album: album,
+        albumArtist: albumArtist,
+      );
+      updatedCount++;
+    }
+
+    if (localOnly.isNotEmpty || localForRemote.isNotEmpty) {
+      await settingsService.saveLocalMetadataOverrides(localMetadataOverrides);
+    }
+    notifyListeners();
+    return (updated: updatedCount, failed: failedCount, firstError: firstError);
   }
 
   /// Dynamic list of starred tracks for the active mode.

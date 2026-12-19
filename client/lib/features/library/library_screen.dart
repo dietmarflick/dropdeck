@@ -9,6 +9,7 @@ import '../../core/local_library_service.dart';
 import '../../core/models.dart';
 import '../../widgets/cover_art.dart';
 import '../../widgets/delete_scope_dialog.dart';
+import '../../widgets/edit_metadata_dialog.dart';
 import '../../widgets/local_folders_dialog.dart';
 import '../../widgets/track_context_sheet.dart';
 
@@ -722,6 +723,10 @@ class _LibraryScreenState extends State<LibraryScreen>
                 _batchAddToPlaylist(selectedTracks);
               } else if (action == 'hide') {
                 _batchHideTracks(selectedTracks);
+              } else if (action == 'edit') {
+                showBatchEditMetadataDialog(context, c, selectedTracks).then((saved) {
+                  if (saved && mounted) _exitSelectionMode();
+                });
               }
             },
             itemBuilder: (_) => [
@@ -734,6 +739,10 @@ class _LibraryScreenState extends State<LibraryScreen>
                   value: 'playlist',
                   child: Text('Add to Playlist'),
                 ),
+              const PopupMenuItem<String>(
+                value: 'edit',
+                child: Text('Edit info…'),
+              ),
               const PopupMenuItem<String>(
                 value: 'hide',
                 child: Text('Hide selected'),
@@ -1063,6 +1072,16 @@ class _LibraryScreenState extends State<LibraryScreen>
                             }
                           } else if (action == 'unhide' && artistRule != null) {
                             await widget.controller.unhideItem(artistRule);
+                          } else if (action == 'edit') {
+                            if (context.mounted) {
+                              await showBatchEditMetadataDialog(
+                                context,
+                                widget.controller,
+                                artistTracks,
+                                initialArtist: a.artist,
+                                checkArtistByDefault: true,
+                              );
+                            }
                           } else if (action == 'delete') {
                             confirmAndDeleteTracks(
                               context,
@@ -1083,6 +1102,10 @@ class _LibraryScreenState extends State<LibraryScreen>
                               value: 'hide',
                               child: Text('Hide artist'),
                             ),
+                          const PopupMenuItem<String>(
+                            value: 'edit',
+                            child: Text('Edit artist name…'),
+                          ),
                           if (canSync)
                             const PopupMenuItem<String>(
                               value: 'sync',
@@ -1189,6 +1212,18 @@ class _LibraryScreenState extends State<LibraryScreen>
                             }
                           } else if (action == 'unhide' && albumRule != null) {
                             await widget.controller.unhideItem(albumRule);
+                          } else if (action == 'edit') {
+                            if (context.mounted) {
+                              await showBatchEditMetadataDialog(
+                                context,
+                                widget.controller,
+                                al.tracks,
+                                initialArtist: al.artist == 'Various Artists' ? '' : al.artist,
+                                initialAlbum: al.album,
+                                initialAlbumArtist: aa,
+                                checkAlbumByDefault: true,
+                              );
+                            }
                           } else if (action == 'delete') {
                             confirmAndDeleteTracks(
                               context,
@@ -1210,6 +1245,10 @@ class _LibraryScreenState extends State<LibraryScreen>
                               value: 'hide',
                               child: Text('Hide album'),
                             ),
+                          const PopupMenuItem<String>(
+                            value: 'edit',
+                            child: Text('Edit album info…'),
+                          ),
                           if (canSync)
                             const PopupMenuItem<String>(
                               value: 'sync',

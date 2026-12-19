@@ -49,6 +49,7 @@ type Player interface {
 	QueuePlayNext(track db.Track) error
 	QueueRemove(index int) error
 	RemoveTracksBySHA256(shas []string)
+	ReplaceTrackInQueue(oldSHA string, newTrack db.Track)
 	QueueClear() error
 	ReplaceQueueAndPlay(tracks []db.Track) error
 	ReplaceQueueAndPlayAt(tracks []db.Track, startIndex int) error
