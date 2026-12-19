@@ -70,6 +70,7 @@ class SettingsService {
   static const _kDownloadFolder = 'dropdeck_download_folder';
   static const _kStarredSha256s = 'dropdeck_starred_sha256s';
   static const _kStarredLocalPaths = 'dropdeck_starred_local_paths';
+  static const _kHiddenItems = 'dropdeck_hidden_items';
   static const _kLocalShaCache = 'dropdeck_local_sha_cache';
   static const _kRadioCountryCode = 'dropdeck_radio_country_code';
   static const _kRadioSearchScope = 'dropdeck_radio_search_scope';
@@ -132,6 +133,28 @@ class SettingsService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_kStarredSha256s, sha256s.toList()..sort());
     await prefs.setStringList(_kStarredLocalPaths, localPaths.toSet().toList()..sort());
+  }
+
+  Future<List<HiddenItem>> loadHiddenItems() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kHiddenItems);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(HiddenItem.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveHiddenItems(List<HiddenItem> items) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(items.map((e) => e.toJson()).toList());
+    await prefs.setString(_kHiddenItems, encoded);
   }
 
   Future<Map<String, CachedFileHash>> loadLocalShaCache() async {

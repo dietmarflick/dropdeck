@@ -291,6 +291,55 @@ class _TrackContextSheetContentState extends State<_TrackContextSheetContent> {
                     title: Text(isStarred ? 'Unstar' : 'Star'),
                     onTap: () => c.toggleTrackStar(starTrack),
                   ),
+                if (!starTrack.isCdTrack && !starTrack.isRadioTrack)
+                  Builder(
+                    builder: (ctx) {
+                      final libTrack = LibraryTrack(localTrack: lt, remoteTrack: rt);
+                      final rule = c.hiddenRuleForTrack(libTrack);
+                      if (rule == null) {
+                        return ListTile(
+                          leading: const Icon(Icons.visibility_off_outlined),
+                          title: const Text('Hide'),
+                          onTap: () async {
+                            final hostContext = Navigator.of(context).context;
+                            Navigator.pop(context);
+                            final created = await c.hideTrack(libTrack);
+                            if (hostContext.mounted) {
+                              ScaffoldMessenger.of(hostContext).showSnackBar(
+                                SnackBar(
+                                  content: Text('Hid "$title"'),
+                                  action: SnackBarAction(
+                                    label: 'Undo',
+                                    onPressed: () => c.unhideItem(created),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        );
+                      }
+                      final isIndirect = rule.kind != HiddenItemKind.track;
+                      final actionLabel = switch (rule.kind) {
+                        HiddenItemKind.album => 'Unhide album',
+                        HiddenItemKind.artist => 'Unhide artist',
+                        HiddenItemKind.track => 'Unhide',
+                      };
+                      final subLabel = switch (rule.kind) {
+                        HiddenItemKind.album => 'Hidden by album rule',
+                        HiddenItemKind.artist => 'Hidden by artist rule',
+                        HiddenItemKind.track => null,
+                      };
+                      return ListTile(
+                        leading: const Icon(Icons.visibility_outlined),
+                        title: Text(actionLabel),
+                        subtitle: isIndirect && subLabel != null ? Text(subLabel) : null,
+                        onTap: () async {
+                          Navigator.pop(context);
+                          await c.unhideItem(rule);
+                        },
+                      );
+                    },
+                  ),
                 if (widget.onAddToPlaylist != null)
                   ListTile(
                     leading: const Icon(Icons.playlist_add_rounded),

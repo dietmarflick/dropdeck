@@ -125,6 +125,10 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("GET /api/stars", s.handleListStars)
 	protected.HandleFunc("PUT /api/stars/{sha256}", s.handleSetStar)
 
+	protected.HandleFunc("GET /api/hidden", s.handleListHidden)
+	protected.HandleFunc("PUT /api/hidden", s.handleAddHidden)
+	protected.HandleFunc("DELETE /api/hidden", s.handleDeleteHidden)
+
 	protected.HandleFunc("GET /api/player/state", s.handlePlayerState)
 	protected.HandleFunc("POST /api/player/play", s.handlePlayerPlay)
 	protected.HandleFunc("POST /api/player/pause", s.handlePlayerPause)
@@ -370,18 +374,24 @@ func (s *Server) handleUploadTrack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListTracks(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	hiddenForUser := username
+	if strings.EqualFold(q.Get("include_hidden"), "true") {
+		hiddenForUser = ""
+	}
 
 	tracks, err := s.store.ListTracks(r.Context(), db.TrackFilter{
-		Sort:       q.Get("sort"),
-		Order:      q.Get("order"),
-		UploadedBy: q.Get("uploaded_by"),
-		Artist:     q.Get("artist"),
-		Album:      q.Get("album"),
-		Limit:      limit,
-		Offset:     offset,
+		Sort:          q.Get("sort"),
+		Order:         q.Get("order"),
+		UploadedBy:    q.Get("uploaded_by"),
+		Artist:        q.Get("artist"),
+		Album:         q.Get("album"),
+		HiddenForUser: hiddenForUser,
+		Limit:         limit,
+		Offset:        offset,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -527,7 +537,11 @@ func (s *Server) handleGetTrackLyrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListArtists(w http.ResponseWriter, r *http.Request) {
-	artists, err := s.store.ListArtists(r.Context())
+	hiddenForUser := auth.UsernameFromContext(r.Context())
+	if strings.EqualFold(r.URL.Query().Get("include_hidden"), "true") {
+		hiddenForUser = ""
+	}
+	artists, err := s.store.ListArtistsForUser(r.Context(), hiddenForUser)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -536,7 +550,11 @@ func (s *Server) handleListArtists(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListAlbums(w http.ResponseWriter, r *http.Request) {
-	albums, err := s.store.ListAlbums(r.Context(), r.URL.Query().Get("artist"))
+	hiddenForUser := auth.UsernameFromContext(r.Context())
+	if strings.EqualFold(r.URL.Query().Get("include_hidden"), "true") {
+		hiddenForUser = ""
+	}
+	albums, err := s.store.ListAlbumsForUser(r.Context(), r.URL.Query().Get("artist"), hiddenForUser)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -644,13 +662,15 @@ func (s *Server) finalizeDeletedTracks(ctx context.Context, deleted []db.Track) 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	username := auth.UsernameFromContext(r.Context())
 	q := r.URL.Query()
-	res, err := s.store.Search(
+	includeHidden := strings.EqualFold(q.Get("include_hidden"), "true")
+	res, err := s.store.SearchWithOptions(
 		r.Context(),
 		username,
 		q.Get("q"),
 		q.Get("artist"),
 		q.Get("album"),
 		q.Get("uploaded_by"),
+		includeHidden,
 	)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -1021,6 +1041,62 @@ func (s *Server) handleSetStar(w http.ResponseWriter, r *http.Request) {
 		"sha256":  sha,
 		"starred": req.Starred,
 	})
+}
+
+func (s *Server) handleListHidden(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	items, err := s.store.ListHiddenItems(r.Context(), username)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAddHidden(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	var req db.HiddenItem
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := s.store.AddHiddenItem(r.Context(), username, req)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "track not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteHidden(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	var req db.HiddenItem
+	q := r.URL.Query()
+	if q.Get("kind") != "" {
+		req = db.HiddenItem{
+			Kind:        q.Get("kind"),
+			Key:         q.Get("key"),
+			SHA256:      q.Get("sha256"),
+			Album:       q.Get("album"),
+			AlbumArtist: q.Get("album_artist"),
+			Artist:      q.Get("artist"),
+		}
+	} else if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid json")
+			return
+		}
+	}
+	removed, err := s.store.DeleteHiddenItem(r.Context(), username, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
 
 func (s *Server) handleCDState(w http.ResponseWriter, r *http.Request) {

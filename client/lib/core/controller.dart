@@ -104,6 +104,13 @@ class DropDeckController extends ChangeNotifier {
   Set<String> starredSha256s = {};
   Set<String> starredLocalPaths = {};
   List<Track> remoteStarredTracks = const [];
+
+  // Hidden items state (rule-based, persisted locally + synced per-user on server)
+  List<HiddenItem> hiddenItems = const [];
+  final Map<String, HiddenItem> _hiddenBySha = {};
+  final Map<String, HiddenItem> _hiddenByLocalPath = {};
+  final Map<String, HiddenItem> _hiddenByAlbumKey = {};
+  final Map<String, HiddenItem> _hiddenByArtistKey = {};
   final Map<String, String> _localShaCache = {};
   Map<String, CachedFileHash> _shaCacheEntries = {};
   bool _indexingHashes = false;
@@ -166,6 +173,7 @@ class DropDeckController extends ChangeNotifier {
         unawaited(refreshRemotePlayerState());
         unawaited(refreshRemoteLibrary());
         unawaited(refreshStarredTracks());
+        unawaited(refreshHiddenItems());
         unawaited(refreshRadioFavorites());
         unawaited(refreshCdState());
         unawaited(loadCdSettings());
@@ -221,6 +229,7 @@ class DropDeckController extends ChangeNotifier {
 
   List<LibraryTrack> buildLibraryTracks({
     LibraryFilter filter = LibraryFilter.off,
+    bool showHidden = false,
   }) {
     return LocalLibraryService.mergeLibraryTracks(
       localTracks: localTracks,
@@ -230,6 +239,8 @@ class DropDeckController extends ChangeNotifier {
       connected: connected,
       filter: filter,
       currentUsername: settings.username,
+      showHidden: showHidden,
+      isHidden: isLibraryTrackHidden,
     );
   }
 
@@ -297,6 +308,7 @@ class DropDeckController extends ChangeNotifier {
     await refreshRemotePlayerState();
     if (connected) {
       unawaited(refreshRemoteLibrary());
+      unawaited(refreshHiddenItems());
     }
   }
 
@@ -308,6 +320,8 @@ class DropDeckController extends ChangeNotifier {
       final savedStars = await settingsService.loadStars();
       starredSha256s = savedStars.sha256s;
       starredLocalPaths = savedStars.localPaths;
+      hiddenItems = await settingsService.loadHiddenItems();
+      _rebuildHiddenIndexes();
       _shaCacheEntries = await settingsService.loadLocalShaCache();
       for (final entry in _shaCacheEntries.entries) {
         _localShaCache[entry.key] = entry.value.sha256;
@@ -347,6 +361,7 @@ class DropDeckController extends ChangeNotifier {
           _updateBackgroundSync();
           unawaited(refreshRemoteLibrary());
           unawaited(refreshStarredTracks());
+          unawaited(refreshHiddenItems());
           unawaited(refreshRadioFavorites());
           unawaited(refreshCdState());
           unawaited(loadCdSettings());
@@ -388,6 +403,7 @@ class DropDeckController extends ChangeNotifier {
 
   Future<bool> connectWithSettings(ConnectionSettings next) async {
     final prevBaseUrl = settings.baseUrl;
+    final prevUsername = settings.username.trim();
     final effective = isWeb
         ? next.copyWith(username: next.username.trim(), autoConnect: true)
         : next.copyWith(autoConnect: true);
@@ -397,6 +413,13 @@ class DropDeckController extends ChangeNotifier {
     }
     api.baseUrl = effective.baseUrl;
     lastError = null;
+    final switchedUserOrServer =
+        prevBaseUrl != effective.baseUrl || prevUsername != effective.username.trim();
+    if (switchedUserOrServer) {
+      hiddenItems = hiddenItems.where((it) => it.isLocalOnly).toList();
+      _rebuildHiddenIndexes();
+      unawaited(settingsService.saveHiddenItems(hiddenItems));
+    }
     if (prevBaseUrl != effective.baseUrl) {
       backgroundSync.reset();
       downloadService.reset();
@@ -427,6 +450,7 @@ class DropDeckController extends ChangeNotifier {
       );
       _updateBackgroundSync();
       unawaited(refreshStarredTracks());
+      unawaited(refreshHiddenItems());
       unawaited(refreshRadioFavorites());
       unawaited(refreshCdState());
       unawaited(loadCdSettings());
@@ -497,8 +521,11 @@ class DropDeckController extends ChangeNotifier {
     _radioFavoriteUuids = {};
     if (clearCredentials) {
       starredSha256s = {};
+      hiddenItems = hiddenItems.where((it) => it.isLocalOnly).toList();
+      _rebuildHiddenIndexes();
       cdSettings = null;
       await settingsService.saveStars(const {}, starredLocalPaths);
+      await settingsService.saveHiddenItems(hiddenItems);
     }
     _clearRemoteContextQueue();
     downloadService.reset();
@@ -1498,6 +1525,199 @@ class DropDeckController extends ChangeNotifier {
       starredSha256s = tracks.map((t) => t.sha256.toLowerCase()).toSet();
       await settingsService.saveStars(starredSha256s, starredLocalPaths);
       notifyListeners();
+    } catch (_) {}
+  }
+
+  void _rebuildHiddenIndexes() {
+    _hiddenBySha.clear();
+    _hiddenByLocalPath.clear();
+    _hiddenByAlbumKey.clear();
+    _hiddenByArtistKey.clear();
+    for (final it in hiddenItems) {
+      switch (it.kind) {
+        case HiddenItemKind.track:
+          if (it.sha256.isNotEmpty) _hiddenBySha[it.sha256] = it;
+          if (it.localPath.isNotEmpty) _hiddenByLocalPath[it.localPath] = it;
+        case HiddenItemKind.album:
+          _hiddenByAlbumKey[it.key] = it;
+        case HiddenItemKind.artist:
+          _hiddenByArtistKey[it.key] = it;
+      }
+    }
+  }
+
+  String _knownShaForLibraryTrack(LibraryTrack track) {
+    final remoteSha = track.remoteTrack?.sha256.trim().toLowerCase() ?? '';
+    if (_isRemoteSha(remoteSha)) return remoteSha;
+    final lp = track.localTrack?.filePath;
+    if (lp != null) {
+      final cached = localShaByPath[lp]?.trim().toLowerCase() ?? '';
+      if (_isRemoteSha(cached)) return cached;
+    }
+    return '';
+  }
+
+  /// Returns the rule currently hiding [track], checking track -> album -> artist.
+  HiddenItem? hiddenRuleForTrack(LibraryTrack track) {
+    final sha = _knownShaForLibraryTrack(track);
+    if (sha.isNotEmpty) {
+      final rule = _hiddenBySha[sha];
+      if (rule != null) return rule;
+    }
+    final lp = track.localTrack?.filePath;
+    if (lp != null && lp.isNotEmpty) {
+      final rule = _hiddenByLocalPath[lp];
+      if (rule != null) return rule;
+    }
+    final aKey = HiddenItem.albumKey(track.album, track.albumArtist);
+    final albumRule = _hiddenByAlbumKey[aKey];
+    if (albumRule != null) return albumRule;
+    final arKey = HiddenItem.artistKey(track.artist);
+    return _hiddenByArtistKey[arKey];
+  }
+
+  bool isLibraryTrackHidden(LibraryTrack track) => hiddenRuleForTrack(track) != null;
+
+  bool isAlbumHidden(LibraryAlbumSummary album) {
+    final aa = album.tracks.isNotEmpty ? album.tracks.first.albumArtist : '';
+    final key = HiddenItem.albumKey(album.album, aa);
+    return _hiddenByAlbumKey.containsKey(key);
+  }
+
+  HiddenItem? hiddenRuleForAlbum(String album, String albumArtist) =>
+      _hiddenByAlbumKey[HiddenItem.albumKey(album, albumArtist)];
+
+  HiddenItem? hiddenRuleForArtist(String artist) =>
+      _hiddenByArtistKey[HiddenItem.artistKey(artist)];
+
+  bool isArtistHidden(String artist) =>
+      _hiddenByArtistKey.containsKey(HiddenItem.artistKey(artist));
+
+  Future<void> _upsertHiddenLocal(HiddenItem item) async {
+    final next = hiddenItems
+        .where((it) => !(it.kind == item.kind && it.key == item.key))
+        .toList()
+      ..insert(0, item);
+    hiddenItems = next;
+    _rebuildHiddenIndexes();
+    await settingsService.saveHiddenItems(hiddenItems);
+    notifyListeners();
+  }
+
+  Future<void> _removeHiddenLocal(HiddenItem item) async {
+    hiddenItems = hiddenItems
+        .where((it) => !(it.kind == item.kind && it.key == item.key))
+        .toList();
+    _rebuildHiddenIndexes();
+    await settingsService.saveHiddenItems(hiddenItems);
+    notifyListeners();
+  }
+
+  Future<HiddenItem> hideTrack(LibraryTrack track) async {
+    final sha = _knownShaForLibraryTrack(track);
+    final lp = track.localTrack?.filePath ?? '';
+    final item = HiddenItem.forTrack(
+      sha256: sha,
+      localPath: sha.isEmpty ? lp : '',
+      label: track.title,
+      subLabel: track.artist,
+      pendingSync: sha.isNotEmpty,
+    );
+    await _upsertHiddenLocal(item);
+    if (connected && !item.isLocalOnly) {
+      try {
+        final stored = await api.addHiddenItem(item);
+        await _upsertHiddenLocal(stored.copyWith(pendingSync: false));
+        return stored;
+      } catch (_) {}
+    }
+    return item;
+  }
+
+  Future<HiddenItem> hideAlbum(LibraryAlbumSummary album) async {
+    final aa = album.tracks.isNotEmpty ? album.tracks.first.albumArtist : '';
+    final item = HiddenItem.forAlbum(
+      album: album.album,
+      albumArtist: aa,
+      label: album.album,
+      subLabel: album.artist,
+      pendingSync: true,
+    );
+    await _upsertHiddenLocal(item);
+    if (connected) {
+      try {
+        final stored = await api.addHiddenItem(item);
+        await _upsertHiddenLocal(stored.copyWith(pendingSync: false));
+        return stored;
+      } catch (_) {}
+    }
+    return item;
+  }
+
+  Future<HiddenItem> hideArtist(String artist) async {
+    final item = HiddenItem.forArtist(
+      artist: artist,
+      pendingSync: true,
+    );
+    await _upsertHiddenLocal(item);
+    if (connected) {
+      try {
+        final stored = await api.addHiddenItem(item);
+        await _upsertHiddenLocal(stored.copyWith(pendingSync: false));
+        return stored;
+      } catch (_) {}
+    }
+    return item;
+  }
+
+  Future<void> unhideItem(HiddenItem item) async {
+    await _removeHiddenLocal(item);
+    if (connected && !item.isLocalOnly) {
+      try {
+        await api.deleteHiddenItem(item);
+      } catch (_) {}
+    }
+  }
+
+  Future<List<HiddenItem>> hideTracksBatch(List<LibraryTrack> tracks) async {
+    final added = <HiddenItem>[];
+    for (final t in tracks) {
+      added.add(await hideTrack(t));
+    }
+    return added;
+  }
+
+  Future<void> refreshHiddenItems() async {
+    if (!connected) return;
+    final pendingFailed = <HiddenItem>[];
+    for (final it in hiddenItems.where((e) => e.pendingSync && !e.isLocalOnly).toList()) {
+      try {
+        await api.addHiddenItem(it);
+      } on ApiException catch (e) {
+        if (e.statusCode == 404) {
+          // Older server without /api/hidden — keep local rules silently.
+          return;
+        }
+        pendingFailed.add(it);
+      } catch (_) {
+        pendingFailed.add(it);
+      }
+    }
+    try {
+      final remote = await api.listHiddenItems();
+      final localOnly = hiddenItems.where((e) => e.isLocalOnly).toList();
+      final merged = <HiddenItem>[...remote];
+      for (final p in pendingFailed) {
+        final exists = merged.any((m) => m.kind == p.kind && m.key == p.key);
+        if (!exists) merged.add(p);
+      }
+      merged.addAll(localOnly);
+      hiddenItems = merged;
+      _rebuildHiddenIndexes();
+      await settingsService.saveHiddenItems(hiddenItems);
+      notifyListeners();
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return;
     } catch (_) {}
   }
 

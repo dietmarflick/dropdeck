@@ -168,11 +168,13 @@ class ApiClient {
     String? uploadedBy,
     int? limit,
     int? offset,
+    bool includeHidden = false,
   }) async {
     final q = <String, String>{'sort': sort, 'order': order};
     if (uploadedBy != null && uploadedBy.isNotEmpty) q['uploaded_by'] = uploadedBy;
     if (limit != null) q['limit'] = '$limit';
     if (offset != null) q['offset'] = '$offset';
+    if (includeHidden) q['include_hidden'] = 'true';
     final resp = await http.get(_uri('/api/tracks', q), headers: _headers);
     final data = _decode(resp);
     return (data['tracks'] as List<dynamic>? ?? const [])
@@ -183,6 +185,7 @@ class ApiClient {
   Future<List<Track>> listAllTracks({
     String sort = 'title',
     String order = 'asc',
+    bool includeHidden = true,
   }) async {
     const pageSize = 500;
     const maxPages = 200;
@@ -193,6 +196,7 @@ class ApiClient {
         order: order,
         limit: pageSize,
         offset: page * pageSize,
+        includeHidden: includeHidden,
       );
       all.addAll(batch);
       if (batch.length < pageSize) break;
@@ -380,6 +384,41 @@ class ApiClient {
       headers: _headers,
       body: jsonEncode({'starred': starred}),
     );
+    _decode(resp);
+  }
+
+  Future<List<HiddenItem>> listHiddenItems() async {
+    final resp = await http.get(_uri('/api/hidden'), headers: _headers);
+    final data = _decode(resp);
+    return (data['items'] as List<dynamic>? ?? const [])
+        .map((e) => HiddenItem.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<HiddenItem> addHiddenItem(HiddenItem item) async {
+    final resp = await http.put(
+      _uri('/api/hidden'),
+      headers: {
+        ..._headers,
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode(item.toJson(includeLocalFields: false)),
+    );
+    return HiddenItem.fromJson(_decode(resp));
+  }
+
+  Future<void> deleteHiddenItem(HiddenItem item) async {
+    final q = <String, String>{'kind': item.kindString};
+    switch (item.kind) {
+      case HiddenItemKind.track:
+        q['sha256'] = item.sha256.isNotEmpty ? item.sha256 : item.key;
+      case HiddenItemKind.album:
+        q['album'] = item.album;
+        if (item.albumArtist.isNotEmpty) q['album_artist'] = item.albumArtist;
+      case HiddenItemKind.artist:
+        q['artist'] = item.artist.isNotEmpty ? item.artist : item.label;
+    }
+    final resp = await http.delete(_uri('/api/hidden', q), headers: _headers);
     _decode(resp);
   }
 

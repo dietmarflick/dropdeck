@@ -139,6 +139,8 @@ class LocalLibraryService {
     required bool connected,
     required LibraryFilter filter,
     required String currentUsername,
+    bool showHidden = false,
+    bool Function(LibraryTrack)? isHidden,
   }) {
     final supportedLocal =
         localTracks.where((t) => isSupportedAudioExt(t.ext)).toList();
@@ -152,7 +154,9 @@ class LocalLibraryService {
         if (sha != null && sha.isNotEmpty && !seenLocalShas.add(sha)) {
           continue;
         }
-        list.add(LibraryTrack(localTrack: lt));
+        final entry = LibraryTrack(localTrack: lt);
+        if (!showHidden && isHidden != null && isHidden(entry)) continue;
+        list.add(entry);
       }
       _sortLibraryTracks(list);
       return list;
@@ -215,8 +219,11 @@ class LocalLibraryService {
       merged.add(LibraryTrack(remoteTrack: rt));
     }
 
-    _sortLibraryTracks(merged);
-    return merged;
+    final result = (!showHidden && isHidden != null)
+        ? merged.where((t) => !isHidden(t)).toList()
+        : merged;
+    _sortLibraryTracks(result);
+    return result;
   }
 
   static void _sortLibraryTracks(List<LibraryTrack> tracks) {

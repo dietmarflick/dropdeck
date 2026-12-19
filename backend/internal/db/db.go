@@ -71,6 +71,18 @@ type RadioStation struct {
 	CreatedAt   time.Time `json:"created_at,omitempty"`
 }
 
+type HiddenItem struct {
+	Kind        string    `json:"kind"` // "track" | "album" | "artist"
+	Key         string    `json:"key"`
+	Label       string    `json:"label,omitempty"`
+	SubLabel    string    `json:"sub_label,omitempty"`
+	Album       string    `json:"album,omitempty"`
+	AlbumArtist string    `json:"album_artist,omitempty"`
+	Artist      string    `json:"artist,omitempty"`
+	SHA256      string    `json:"sha256,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type ArtistSummary struct {
 	Artist     string `json:"artist"`
 	TrackCount int    `json:"track_count"`
@@ -213,6 +225,16 @@ CREATE TABLE IF NOT EXISTS user_stars (
 	PRIMARY KEY (username, track_sha256)
 );
 
+CREATE TABLE IF NOT EXISTS user_hidden_items (
+	username   TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+	kind       TEXT NOT NULL CHECK (kind IN ('track', 'album', 'artist')),
+	item_key   TEXT NOT NULL,
+	label      TEXT NOT NULL DEFAULT '',
+	sub_label  TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (username, kind, item_key)
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
 	key        TEXT PRIMARY KEY,
 	value      TEXT NOT NULL,
@@ -251,6 +273,7 @@ CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_by ON tracks(uploaded_by);
 CREATE INDEX IF NOT EXISTS idx_playlists_username ON playlists(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_user_stars_username ON user_stars(username);
+CREATE INDEX IF NOT EXISTS idx_user_hidden_items_username ON user_hidden_items(username);
 CREATE INDEX IF NOT EXISTS idx_user_radio_favorites_username ON user_radio_favorites(username);
 `
 	if _, err := s.db.Exec(schema); err != nil {
@@ -503,13 +526,14 @@ func (s *Store) getTrackUploaders(ctx context.Context, sha256 string) ([]string,
 }
 
 type TrackFilter struct {
-	Sort       string
-	Order      string
-	UploadedBy string
-	Artist     string
-	Album      string
-	Limit      int
-	Offset     int
+	Sort          string
+	Order         string
+	UploadedBy    string
+	Artist        string
+	Album         string
+	HiddenForUser string
+	Limit         int
+	Offset        int
 }
 
 func (s *Store) ListTracks(ctx context.Context, f TrackFilter) ([]Track, error) {
@@ -545,6 +569,11 @@ func (s *Store) ListTracks(ctx context.Context, f TrackFilter) ([]Track, error) 
 	if f.Album != "" {
 		where = append(where, `t.album = ?`)
 		args = append(args, f.Album)
+	}
+	if f.HiddenForUser != "" {
+		clause, hArgs := hiddenTrackPredicate("t", f.HiddenForUser)
+		where = append(where, clause)
+		args = append(args, hArgs...)
 	}
 
 	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.comment, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
@@ -590,11 +619,20 @@ func (s *Store) queryTracks(ctx context.Context, query string, args ...any) ([]T
 }
 
 func (s *Store) ListArtists(ctx context.Context) ([]ArtistSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT artist, COUNT(*) AS track_count, COUNT(DISTINCT album) AS album_count
-		FROM tracks
-		GROUP BY artist
-		ORDER BY artist COLLATE NOCASE ASC`)
+	return s.ListArtistsForUser(ctx, "")
+}
+
+func (s *Store) ListArtistsForUser(ctx context.Context, hiddenForUser string) ([]ArtistSummary, error) {
+	query := `SELECT t.artist, COUNT(*) AS track_count, COUNT(DISTINCT t.album) AS album_count FROM tracks t`
+	var args []any
+	if hiddenForUser != "" {
+		clause, hArgs := hiddenTrackPredicate("t", hiddenForUser)
+		query += ` WHERE ` + clause
+		args = append(args, hArgs...)
+	}
+	query += ` GROUP BY t.artist ORDER BY t.artist COLLATE NOCASE ASC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -612,14 +650,27 @@ func (s *Store) ListArtists(ctx context.Context) ([]ArtistSummary, error) {
 }
 
 func (s *Store) ListAlbums(ctx context.Context, artistFilter string) ([]AlbumSummary, error) {
+	return s.ListAlbumsForUser(ctx, artistFilter, "")
+}
+
+func (s *Store) ListAlbumsForUser(ctx context.Context, artistFilter, hiddenForUser string) ([]AlbumSummary, error) {
 	query := `
 		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.comment,
 		       t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at
 		FROM tracks t`
+	var where []string
 	var args []any
 	if artistFilter != "" {
-		query += ` WHERE t.artist = ?`
+		where = append(where, `t.artist = ?`)
 		args = append(args, artistFilter)
+	}
+	if hiddenForUser != "" {
+		clause, hArgs := hiddenTrackPredicate("t", hiddenForUser)
+		where = append(where, clause)
+		args = append(args, hArgs...)
+	}
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, " AND ")
 	}
 	query += ` ORDER BY t.album COLLATE NOCASE ASC, t.track_number ASC, t.title COLLATE NOCASE ASC`
 
@@ -709,6 +760,11 @@ func groupAlbums(tracks []Track) []AlbumSummary {
 
 // Search performs FTS5 + filtered search across tracks, artists, albums, and user playlists.
 func (s *Store) Search(ctx context.Context, username, q, artist, album, uploadedBy string) (SearchResult, error) {
+	return s.SearchWithOptions(ctx, username, q, artist, album, uploadedBy, false)
+}
+
+// SearchWithOptions performs FTS5 + filtered search with optional inclusion of hidden items.
+func (s *Store) SearchWithOptions(ctx context.Context, username, q, artist, album, uploadedBy string, includeHidden bool) (SearchResult, error) {
 	res := SearchResult{
 		Tracks:    []Track{},
 		Artists:   []ArtistSummary{},
@@ -739,6 +795,11 @@ func (s *Store) Search(ctx context.Context, username, q, artist, album, uploaded
 	if uploadedBy != "" {
 		where = append(where, `EXISTS (SELECT 1 FROM track_uploaders tu WHERE tu.track_sha256 = t.sha256 AND tu.username = ?)`)
 		args = append(args, uploadedBy)
+	}
+	if !includeHidden && username != "" {
+		clause, hArgs := hiddenTrackPredicate("t", username)
+		where = append(where, clause)
+		args = append(args, hArgs...)
 	}
 
 	query := `SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.comment, t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at FROM tracks t`
@@ -1002,6 +1063,217 @@ func (s *Store) ListStarredTracks(ctx context.Context, username string) ([]Track
 		WHERE us.username = ?
 		ORDER BY us.starred_at DESC, t.title COLLATE NOCASE ASC`
 	return s.queryTracks(ctx, query, username)
+}
+
+func hiddenTrackPredicate(alias, username string) (string, []any) {
+	pred := fmt.Sprintf(`NOT EXISTS (
+		SELECT 1 FROM user_hidden_items uhi
+		WHERE uhi.username = ?
+		  AND (
+			(uhi.kind = 'track' AND uhi.item_key = LOWER(%s.sha256))
+			OR (uhi.kind = 'artist' AND uhi.item_key = LOWER(TRIM(%s.artist)))
+			OR (uhi.kind = 'album' AND uhi.item_key = LOWER(TRIM(%s.album)) || CHAR(0) || LOWER(TRIM(%s.album_artist)))
+		  )
+	)`, alias, alias, alias, alias)
+	return pred, []any{username}
+}
+
+// NormalizeHiddenAlbumKey returns the canonical album rule key matching groupAlbums.
+func NormalizeHiddenAlbumKey(album, albumArtist string) string {
+	return strings.ToLower(strings.TrimSpace(album)) + "\x00" + strings.ToLower(strings.TrimSpace(albumArtist))
+}
+
+// NormalizeHiddenArtistKey returns the canonical artist rule key.
+func NormalizeHiddenArtistKey(artist string) string {
+	return strings.ToLower(strings.TrimSpace(artist))
+}
+
+// NormalizeHiddenItem computes the canonical kind and item_key for a HiddenItem.
+func NormalizeHiddenItem(item HiddenItem) (HiddenItem, error) {
+	kind := strings.ToLower(strings.TrimSpace(item.Kind))
+	item.Kind = kind
+	switch kind {
+	case "track":
+		sha := strings.ToLower(strings.TrimSpace(item.SHA256))
+		if sha == "" {
+			sha = strings.ToLower(strings.TrimSpace(item.Key))
+		}
+		if sha == "" {
+			return HiddenItem{}, fmt.Errorf("sha256 is required for track hidden item")
+		}
+		item.SHA256 = sha
+		item.Key = sha
+		item.Album = ""
+		item.AlbumArtist = ""
+		item.Artist = ""
+	case "album":
+		album := strings.TrimSpace(item.Album)
+		albumArtist := strings.TrimSpace(item.AlbumArtist)
+		if album == "" && strings.Contains(item.Key, "\x00") {
+			parts := strings.SplitN(item.Key, "\x00", 2)
+			album = strings.TrimSpace(parts[0])
+			albumArtist = strings.TrimSpace(parts[1])
+		}
+		if album == "" {
+			return HiddenItem{}, fmt.Errorf("album is required for album hidden item")
+		}
+		item.Album = album
+		item.AlbumArtist = albumArtist
+		item.Key = NormalizeHiddenAlbumKey(album, albumArtist)
+		item.SHA256 = ""
+		item.Artist = ""
+		if strings.TrimSpace(item.Label) == "" {
+			item.Label = album
+		}
+		if strings.TrimSpace(item.SubLabel) == "" && albumArtist != "" {
+			item.SubLabel = albumArtist
+		}
+	case "artist":
+		artist := strings.TrimSpace(item.Artist)
+		if artist == "" {
+			artist = strings.TrimSpace(item.Key)
+		}
+		if artist == "" {
+			return HiddenItem{}, fmt.Errorf("artist is required for artist hidden item")
+		}
+		item.Artist = artist
+		item.Key = NormalizeHiddenArtistKey(artist)
+		item.SHA256 = ""
+		item.Album = ""
+		item.AlbumArtist = ""
+		if strings.TrimSpace(item.Label) == "" {
+			item.Label = artist
+		}
+	default:
+		return HiddenItem{}, fmt.Errorf("invalid hidden item kind %q (must be track, album, or artist)", item.Kind)
+	}
+	return item, nil
+}
+
+func hydrateHiddenItemFields(item *HiddenItem) {
+	switch item.Kind {
+	case "track":
+		item.SHA256 = item.Key
+	case "album":
+		if item.Label != "" {
+			item.Album = item.Label
+		}
+		if item.SubLabel != "" {
+			item.AlbumArtist = item.SubLabel
+		}
+		if item.Album == "" {
+			parts := strings.SplitN(item.Key, "\x00", 2)
+			item.Album = parts[0]
+			if len(parts) > 1 {
+				item.AlbumArtist = parts[1]
+			}
+		}
+		// Ensure album_artist reflects the exact key if sub_label was a display name like "Various Artists".
+		if parts := strings.SplitN(item.Key, "\x00", 2); len(parts) == 2 {
+			if strings.ToLower(strings.TrimSpace(item.AlbumArtist)) != parts[1] {
+				item.AlbumArtist = parts[1]
+			}
+		}
+	case "artist":
+		if item.Label != "" {
+			item.Artist = item.Label
+		} else {
+			item.Artist = item.Key
+		}
+	}
+}
+
+// ListHiddenItems returns all hidden item rules for username.
+func (s *Store) ListHiddenItems(ctx context.Context, username string) ([]HiddenItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT kind, item_key, label, sub_label, created_at
+		FROM user_hidden_items
+		WHERE username = ?
+		ORDER BY kind ASC, created_at DESC, label COLLATE NOCASE ASC`,
+		username,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := []HiddenItem{}
+	for rows.Next() {
+		var it HiddenItem
+		if err := rows.Scan(&it.Kind, &it.Key, &it.Label, &it.SubLabel, &it.CreatedAt); err != nil {
+			return nil, err
+		}
+		hydrateHiddenItemFields(&it)
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+// AddHiddenItem inserts or updates a hidden item rule for username.
+func (s *Store) AddHiddenItem(ctx context.Context, username string, raw HiddenItem) (HiddenItem, error) {
+	it, err := NormalizeHiddenItem(raw)
+	if err != nil {
+		return HiddenItem{}, err
+	}
+	if it.Kind == "track" {
+		var title, artist string
+		err := s.db.QueryRowContext(ctx, `SELECT title, artist FROM tracks WHERE sha256 = ?`, it.Key).Scan(&title, &artist)
+		if errors.Is(err, sql.ErrNoRows) {
+			return HiddenItem{}, ErrNotFound
+		}
+		if err != nil {
+			return HiddenItem{}, err
+		}
+		if strings.TrimSpace(it.Label) == "" {
+			it.Label = title
+		}
+		if strings.TrimSpace(it.SubLabel) == "" {
+			it.SubLabel = artist
+		}
+	}
+
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO user_hidden_items(username, kind, item_key, label, sub_label, created_at)
+		VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(username, kind, item_key) DO UPDATE SET
+			label      = excluded.label,
+			sub_label  = excluded.sub_label,
+			created_at = CURRENT_TIMESTAMP`,
+		username, it.Kind, it.Key, strings.TrimSpace(it.Label), strings.TrimSpace(it.SubLabel),
+	)
+	if err != nil {
+		return HiddenItem{}, err
+	}
+
+	var stored HiddenItem
+	err = s.db.QueryRowContext(ctx, `
+		SELECT kind, item_key, label, sub_label, created_at
+		FROM user_hidden_items
+		WHERE username = ? AND kind = ? AND item_key = ?`,
+		username, it.Kind, it.Key,
+	).Scan(&stored.Kind, &stored.Key, &stored.Label, &stored.SubLabel, &stored.CreatedAt)
+	if err != nil {
+		return HiddenItem{}, err
+	}
+	hydrateHiddenItemFields(&stored)
+	return stored, nil
+}
+
+// DeleteHiddenItem removes a hidden item rule for username.
+func (s *Store) DeleteHiddenItem(ctx context.Context, username string, raw HiddenItem) (bool, error) {
+	it, err := NormalizeHiddenItem(raw)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM user_hidden_items WHERE username = ? AND kind = ? AND item_key = ?`,
+		username, it.Kind, it.Key,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // GetSetting retrieves a persisted application setting by key.

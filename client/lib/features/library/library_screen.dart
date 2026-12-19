@@ -26,6 +26,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   late final TabController _tabCtrl;
   final TextEditingController _searchCtrl = TextEditingController();
   LibraryFilter _filter = LibraryFilter.off;
+  bool _showHidden = false;
   bool _selectionMode = false;
   bool _uploading = false;
   final Set<String> _selectedIds = {};
@@ -351,6 +352,29 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
   }
 
+  Future<void> _batchHideTracks(List<LibraryTrack> selected) async {
+    if (selected.isEmpty) return;
+    final added = await widget.controller.hideTracksBatch(selected);
+    if (mounted) {
+      _exitSelectionMode();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Hid ${added.length} ${added.length == 1 ? 'track' : 'tracks'}',
+          ),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              for (final rule in added) {
+                await widget.controller.unhideItem(rule);
+              }
+            },
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _batchAddToQueue(List<LibraryTrack> selected) async {
     if (selected.isEmpty) return;
     var added = 0;
@@ -455,7 +479,10 @@ class _LibraryScreenState extends State<LibraryScreen>
       animation: c,
       builder: (context, _) {
         final activeFilter = c.connected ? _filter : LibraryFilter.off;
-        final mergedTracks = c.buildLibraryTracks(filter: activeFilter);
+        final mergedTracks = c.buildLibraryTracks(
+          filter: activeFilter,
+          showHidden: _showHidden,
+        );
         final filteredTracks =
             LocalLibraryService.filterLibraryTracks(mergedTracks, _searchCtrl.text);
         final artists = LocalLibraryService.groupLibraryArtists(filteredTracks);
@@ -520,32 +547,48 @@ class _LibraryScreenState extends State<LibraryScreen>
                         icon: const Icon(Icons.checklist),
                         onPressed: () => _enterSelectionMode(),
                       ),
-                      if (c.connected)
-                        PopupMenuButton<LibraryFilter>(
-                          tooltip: 'Filter music',
-                          initialValue: _filter,
-                          icon: Icon(
-                            _filter == LibraryFilter.myMusic
-                                ? Icons.filter_alt
-                                : Icons.filter_alt_outlined,
-                            color: _filter == LibraryFilter.myMusic
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
-                          ),
-                          onSelected: (val) => setState(() => _filter = val),
-                          itemBuilder: (_) => [
-                            CheckedPopupMenuItem<LibraryFilter>(
-                              value: LibraryFilter.off,
+                      PopupMenuButton<String>(
+                        tooltip: 'Filter music',
+                        icon: Icon(
+                          (_filter == LibraryFilter.myMusic || _showHidden)
+                              ? Icons.filter_alt
+                              : Icons.filter_alt_outlined,
+                          color: (_filter == LibraryFilter.myMusic || _showHidden)
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                        ),
+                        onSelected: (val) {
+                          setState(() {
+                            if (val == 'off') {
+                              _filter = LibraryFilter.off;
+                            } else if (val == 'myMusic') {
+                              _filter = LibraryFilter.myMusic;
+                            } else if (val == 'toggleHidden') {
+                              _showHidden = !_showHidden;
+                            }
+                          });
+                        },
+                        itemBuilder: (_) => [
+                          if (c.connected) ...[
+                            CheckedPopupMenuItem<String>(
+                              value: 'off',
                               checked: _filter == LibraryFilter.off,
                               child: const Text('Off'),
                             ),
-                            CheckedPopupMenuItem<LibraryFilter>(
-                              value: LibraryFilter.myMusic,
+                            CheckedPopupMenuItem<String>(
+                              value: 'myMusic',
                               checked: _filter == LibraryFilter.myMusic,
                               child: const Text('My music'),
                             ),
+                            const PopupMenuDivider(),
                           ],
-                        ),
+                          CheckedPopupMenuItem<String>(
+                            value: 'toggleHidden',
+                            checked: _showHidden,
+                            child: const Text('Show hidden'),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -677,6 +720,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                 _batchAddToQueue(selectedTracks);
               } else if (action == 'playlist') {
                 _batchAddToPlaylist(selectedTracks);
+              } else if (action == 'hide') {
+                _batchHideTracks(selectedTracks);
               }
             },
             itemBuilder: (_) => [
@@ -689,6 +734,10 @@ class _LibraryScreenState extends State<LibraryScreen>
                   value: 'playlist',
                   child: Text('Add to Playlist'),
                 ),
+              const PopupMenuItem<String>(
+                value: 'hide',
+                child: Text('Hide selected'),
+              ),
             ],
           ),
         ],
@@ -974,49 +1023,88 @@ class _LibraryScreenState extends State<LibraryScreen>
           final canSync = _hasSyncableTracks(artistTracks);
           final canDownload = _hasDownloadableTracks(artistTracks);
           final canDelete = _hasDeletableTracks(artistTracks);
+          final isHidden = widget.controller.isArtistHidden(a.artist);
+          final artistRule = widget.controller.hiddenRuleForArtist(a.artist);
 
-          return ListTile(
+          return Opacity(
+            opacity: (_showHidden && isHidden) ? 0.55 : 1.0,
+            child: ListTile(
             leading: const CircleAvatar(child: Icon(Icons.person)),
             title: Text(a.artist),
             subtitle: Text('${a.albumCount} albums • ${a.trackCount} tracks'),
-            trailing: (!_selectionMode && (canSync || canDownload || canDelete))
-                ? PopupMenuButton<String>(
-                    tooltip: 'Artist options',
-                    onSelected: (action) {
-                      if (action == 'sync') {
-                        _syncTracks(artistTracks);
-                      } else if (action == 'download') {
-                        _downloadTracks(artistTracks);
-                      } else if (action == 'delete') {
-                        confirmAndDeleteTracks(
-                          context,
-                          widget.controller,
-                          title: 'Delete all by "${a.artist}"',
-                          tracks: artistTracks,
-                        );
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      if (canSync)
-                        const PopupMenuItem<String>(
-                          value: 'sync',
-                          child: Text('Sync all tracks'),
+            trailing: (!_selectionMode)
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_showHidden && isHidden)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 4),
+                          child: Icon(Icons.visibility_off_outlined, size: 16),
                         ),
-                      if (canDownload)
-                        const PopupMenuItem<String>(
-                          value: 'download',
-                          child: Text('Download all tracks'),
-                        ),
-                      if (canDelete)
-                        PopupMenuItem<String>(
-                          value: 'delete',
-                          child: Text(
-                            'Delete all tracks…',
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
+                      PopupMenuButton<String>(
+                        tooltip: 'Artist options',
+                        onSelected: (action) async {
+                          if (action == 'sync') {
+                            _syncTracks(artistTracks);
+                          } else if (action == 'download') {
+                            _downloadTracks(artistTracks);
+                          } else if (action == 'hide') {
+                            final rule = await widget.controller.hideArtist(a.artist);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Hid artist "${a.artist}"'),
+                                  action: SnackBarAction(
+                                    label: 'Undo',
+                                    onPressed: () => widget.controller.unhideItem(rule),
+                                  ),
+                                ),
+                              );
+                            }
+                          } else if (action == 'unhide' && artistRule != null) {
+                            await widget.controller.unhideItem(artistRule);
+                          } else if (action == 'delete') {
+                            confirmAndDeleteTracks(
+                              context,
+                              widget.controller,
+                              title: 'Delete all by "${a.artist}"',
+                              tracks: artistTracks,
+                            );
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          if (isHidden && artistRule != null)
+                            const PopupMenuItem<String>(
+                              value: 'unhide',
+                              child: Text('Unhide artist'),
+                            )
+                          else
+                            const PopupMenuItem<String>(
+                              value: 'hide',
+                              child: Text('Hide artist'),
                             ),
-                          ),
-                        ),
+                          if (canSync)
+                            const PopupMenuItem<String>(
+                              value: 'sync',
+                              child: Text('Sync all tracks'),
+                            ),
+                          if (canDownload)
+                            const PopupMenuItem<String>(
+                              value: 'download',
+                              child: Text('Download all tracks'),
+                            ),
+                          if (canDelete)
+                            PopupMenuItem<String>(
+                              value: 'delete',
+                              child: Text(
+                                'Delete all tracks…',
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ],
                   )
                 : null,
@@ -1025,6 +1113,7 @@ class _LibraryScreenState extends State<LibraryScreen>
               _tabCtrl.animateTo(1);
               setState(() {});
             },
+            ),
           );
         },
       ),
@@ -1051,8 +1140,13 @@ class _LibraryScreenState extends State<LibraryScreen>
           final canSync = _hasSyncableTracks(al.tracks);
           final canDownload = _hasDownloadableTracks(al.tracks);
           final canDelete = _hasDeletableTracks(al.tracks);
+          final aa = al.tracks.isNotEmpty ? al.tracks.first.albumArtist : '';
+          final isAlbumHid = widget.controller.isAlbumHidden(al);
+          final albumRule = widget.controller.hiddenRuleForAlbum(al.album, aa);
 
-          return ExpansionTile(
+          return Opacity(
+            opacity: (_showHidden && isAlbumHid) ? 0.55 : 1.0,
+            child: ExpansionTile(
             leading: _selectionMode
                 ? Checkbox(
                     tristate: true,
@@ -1064,17 +1158,37 @@ class _LibraryScreenState extends State<LibraryScreen>
                     : const CircleAvatar(child: Icon(Icons.album))),
             title: Text(al.album),
             subtitle: Text('${al.artist} • ${al.trackCount} tracks'),
-            trailing: (!_selectionMode && (canSync || canDownload || canDelete))
+            trailing: (!_selectionMode)
                 ? Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (_showHidden && isAlbumHid)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 4),
+                          child: Icon(Icons.visibility_off_outlined, size: 16),
+                        ),
                       PopupMenuButton<String>(
                         tooltip: 'Album options',
-                        onSelected: (action) {
+                        onSelected: (action) async {
                           if (action == 'sync') {
                             _syncTracks(al.tracks);
                           } else if (action == 'download') {
                             _downloadTracks(al.tracks);
+                          } else if (action == 'hide') {
+                            final rule = await widget.controller.hideAlbum(al);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Hid album "${al.album}"'),
+                                  action: SnackBarAction(
+                                    label: 'Undo',
+                                    onPressed: () => widget.controller.unhideItem(rule),
+                                  ),
+                                ),
+                              );
+                            }
+                          } else if (action == 'unhide' && albumRule != null) {
+                            await widget.controller.unhideItem(albumRule);
                           } else if (action == 'delete') {
                             confirmAndDeleteTracks(
                               context,
@@ -1086,6 +1200,16 @@ class _LibraryScreenState extends State<LibraryScreen>
                           }
                         },
                         itemBuilder: (_) => [
+                          if (isAlbumHid && albumRule != null)
+                            const PopupMenuItem<String>(
+                              value: 'unhide',
+                              child: Text('Unhide album'),
+                            )
+                          else
+                            const PopupMenuItem<String>(
+                              value: 'hide',
+                              child: Text('Hide album'),
+                            ),
                           if (canSync)
                             const PopupMenuItem<String>(
                               value: 'sync',
@@ -1163,6 +1287,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                     : () => _enterSelectionMode(t),
               );
             }).toList(),
+            ),
           );
         },
       ),
@@ -1208,8 +1333,11 @@ class _LibraryScreenState extends State<LibraryScreen>
                   : '${t.artist} • ${t.album}');
           final statusIcon = _buildCloudStatusIcon(t);
           final isSelected = _selectedIds.contains(t.id);
+          final isHidden = c.isLibraryTrackHidden(t);
 
-          return ListTile(
+          return Opacity(
+            opacity: (_showHidden && isHidden) ? 0.55 : 1.0,
+            child: ListTile(
             leading: _selectionMode
                 ? Checkbox(
                     value: isSelected,
@@ -1226,6 +1354,10 @@ class _LibraryScreenState extends State<LibraryScreen>
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (_showHidden && isHidden) ...[
+                  const Icon(Icons.visibility_off_outlined, size: 16),
+                  const SizedBox(width: 6),
+                ],
                 if (statusIcon != null) ...[
                   statusIcon,
                   const SizedBox(width: 6),
@@ -1249,6 +1381,7 @@ class _LibraryScreenState extends State<LibraryScreen>
             onLongPress: _selectionMode
                 ? null
                 : () => _enterSelectionMode(t),
+            ),
           );
         },
       ),
