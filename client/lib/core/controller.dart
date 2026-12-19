@@ -451,7 +451,7 @@ class DropDeckController extends ChangeNotifier {
         : normalized.copyWith(
             token: normalized.token.isNotEmpty
                 ? normalized.token
-                : (existing?.token ?? ''),
+                : existing.token,
           );
     final updatedServers = _upsertServerInList(settings.servers, toSave);
     if (isActive) {
