@@ -304,6 +304,7 @@ func (m *Manager) onTrackFinished(gen uint64) {
 	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) && isRadioTrack(m.queue[m.queueIndex]) {
 		m.status = StatusStopped
 		m.mu.Unlock()
+		_ = m.backend.Stop()
 		m.notify()
 		return
 	}
@@ -317,6 +318,7 @@ func (m *Manager) onTrackFinished(gen uint64) {
 	if nextIdx == -1 {
 		m.status = StatusStopped
 		m.mu.Unlock()
+		_ = m.backend.Stop()
 		m.notify()
 		return
 	}
