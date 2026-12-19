@@ -271,6 +271,85 @@ func (s *Service) PruneMissingTracks(ctx context.Context, removedSHAs map[string
 	return nil
 }
 
+// ReplaceTrackSHA256s updates all users' playlist JSON files, replacing old SHA-256 keys
+// with new SHA-256 values in place while preserving entry order.
+func (s *Service) ReplaceTrackSHA256s(ctx context.Context, replacements map[string]string) error {
+	if len(replacements) == 0 {
+		return nil
+	}
+	norm := make(map[string]string, len(replacements))
+	for oldSHA, newSHA := range replacements {
+		o := strings.ToLower(strings.TrimSpace(oldSHA))
+		n := strings.ToLower(strings.TrimSpace(newSHA))
+		if o != "" && n != "" && o != n {
+			norm[o] = n
+		}
+	}
+	if len(norm) == 0 {
+		return nil
+	}
+
+	userEntries, err := os.ReadDir(s.usersDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	for _, ue := range userEntries {
+		if !ue.IsDir() {
+			continue
+		}
+		username := ue.Name()
+		plDir := s.userPlaylistsDir(username)
+		entries, err := os.ReadDir(plDir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
+				continue
+			}
+			fullPath := filepath.Join(plDir, entry.Name())
+			raw, err := os.ReadFile(fullPath)
+			if err != nil {
+				continue
+			}
+			var pl Playlist
+			if err := json.Unmarshal(raw, &pl); err != nil {
+				continue
+			}
+			changed := false
+			next := make([]string, len(pl.TrackSHA256s))
+			for i, sha := range pl.TrackSHA256s {
+				if replacement, ok := norm[strings.ToLower(strings.TrimSpace(sha))]; ok {
+					next[i] = replacement
+					changed = true
+				} else {
+					next[i] = sha
+				}
+			}
+			if !changed {
+				continue
+			}
+			pl.Username = username
+			pl.TrackSHA256s = next
+			pl.UpdatedAt = time.Now().UTC()
+			if err := s.saveFile(pl); err != nil {
+				return err
+			}
+			if err := s.syncIndex(ctx, pl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Service) saveFile(pl Playlist) error {
 	dir := s.userPlaylistsDir(pl.Username)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

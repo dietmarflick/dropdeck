@@ -1,5 +1,23 @@
 # Release Notes
 
+## v0.13.0
+
+### Highlights
+- **Per-User Rule-Based Hiding (Tracks, Albums & Artists)**:
+  - Added per-user rule-based hiding across both local and remote libraries, backed by the new `user_hidden_items` SQLite table and `GET`/`PUT`/`DELETE /api/hidden` endpoints (`backend/internal/db/db.go`, `backend/internal/server/server.go`, `backend/internal/openapi/openapi.yaml`).
+  - Excluded hidden tracks, albums (strict normalized `(album, album_artist)` pair), and artists from `GET /api/tracks`, `/api/artists`, `/api/albums`, and `/api/search` by default unless `?include_hidden=true` is passed; existing playlists, stars, and playback remain unaffected.
+  - Added offline-first client persistence (`SharedPreferences`) with `pendingSync` queue flushed on reconnect, account-switching isolation (clearing server-synced rules while preserving local-path hides), and silent fallback for older servers without `/api/hidden` (`client/lib/core/controller.dart`, `client/lib/core/settings_service.dart`).
+  - Added immediate hide actions with **Undo** SnackBars across the track context sheet, Artists tab, Albums tab, and batch selection bar, a **Show hidden** toggle in the Library filter menu (online and offline), dimmed styling for hidden items, and a dedicated **Hidden items** manager screen in **Settings** (`client/lib/features/settings/hidden_items_screen.dart`).
+- **Edit Track Info & Batch Change Album/Artist (CGO-Free TagLib)**:
+  - Added embedded audio tag rewriting in the Go backend using `go.senan.xyz/taglib` (pure-Go Wasm / `wazero` — 100% `CGO_ENABLED=0`, zero external `ffmpeg` dependency) via temp-file copy and atomic swap (`backend/internal/library/library.go`).
+  - Added transactional SHA-256 re-keying (`Store.RekeyAndUpdateTrack`) that preserves `track_uploaders`, `user_stars`, `track_lyrics`, `user_hidden_items`, cached cover art, and `tracks_fts`, returning `409 Conflict` if rewritten bytes collide with an existing track.
+  - Added `playlist.Service.ReplaceTrackSHA256s` and `player.Player.ReplaceTrackInQueue` so playlists and active queues stay synced when a track's SHA-256 changes.
+  - Added `PATCH /api/tracks/{sha256}` (single track edit) and `POST /api/tracks/metadata` (best-effort batch edit for `artist`, `album`, and/or `album_artist`), documented in `backend/internal/openapi/openapi.yaml`.
+  - Added local-only metadata overrides (`SharedPreferences`) and updated `LibraryTrack` precedence (`override > remoteTrack > localTrack`) so server edits always win over stale local tags (`client/lib/core/models.dart`).
+  - Added Material 3 **Edit track info** and **Batch edit** dialogs (with independent per-field checkboxes) accessible from the track context sheet, selection mode, Artists tab, and Albums tab (`client/lib/widgets/edit_metadata_dialog.dart`).
+
+---
+
 ## v0.12.1
 
 ### Fixes & Improvements

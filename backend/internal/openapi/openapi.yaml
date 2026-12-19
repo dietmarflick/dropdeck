@@ -314,6 +314,53 @@ paths:
           $ref: '#/components/responses/Unauthorized'
 
   /api/tracks/{sha256}:
+    patch:
+      tags: [Tracks]
+      summary: Edit embedded metadata tags for a single track (re-keys SHA-256)
+      parameters:
+        - $ref: '#/components/parameters/TrackSHA256'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                artist:
+                  type: string
+                album:
+                  type: string
+                album_artist:
+                  type: string
+      responses:
+        '200':
+          description: Updated track metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [old_sha256, new_sha256, track]
+                properties:
+                  old_sha256:
+                    type: string
+                  new_sha256:
+                    type: string
+                  track:
+                    $ref: '#/components/schemas/Track'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Resulting file content conflicts with an existing track
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     delete:
       tags: [Tracks]
       summary: Delete a track by SHA-256
@@ -332,6 +379,59 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/tracks/metadata:
+    post:
+      tags: [Tracks]
+      summary: Batch edit album, artist, and/or album_artist across tracks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sha256s]
+              properties:
+                sha256s:
+                  type: array
+                  items:
+                    type: string
+                artist:
+                  type: string
+                album:
+                  type: string
+                album_artist:
+                  type: string
+      responses:
+        '200':
+          description: Batch metadata update result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, replacements, failed]
+                properties:
+                  updated:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Track'
+                  replacements:
+                    type: object
+                    additionalProperties:
+                      type: string
+                  failed:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sha256:
+                          type: string
+                        error:
+                          type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /api/tracks/delete:
     post:

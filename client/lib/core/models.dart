@@ -314,13 +314,59 @@ class LocalTrack {
   }
 }
 
+class LocalMetadataOverride {
+  final String? title;
+  final String? artist;
+  final String? album;
+  final String? albumArtist;
+
+  const LocalMetadataOverride({
+    this.title,
+    this.artist,
+    this.album,
+    this.albumArtist,
+  });
+
+  LocalMetadataOverride merge({
+    String? title,
+    String? artist,
+    String? album,
+    String? albumArtist,
+  }) {
+    return LocalMetadataOverride(
+      title: title ?? this.title,
+      artist: artist ?? this.artist,
+      album: album ?? this.album,
+      albumArtist: albumArtist ?? this.albumArtist,
+    );
+  }
+
+  factory LocalMetadataOverride.fromJson(Map<String, dynamic> json) {
+    return LocalMetadataOverride(
+      title: json['title'] as String?,
+      artist: json['artist'] as String?,
+      album: json['album'] as String?,
+      albumArtist: json['album_artist'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (title != null) 'title': title,
+        if (artist != null) 'artist': artist,
+        if (album != null) 'album': album,
+        if (albumArtist != null) 'album_artist': albumArtist,
+      };
+}
+
 class LibraryTrack {
   final LocalTrack? localTrack;
   final Track? remoteTrack;
+  final LocalMetadataOverride? override;
 
   const LibraryTrack({
     this.localTrack,
     this.remoteTrack,
+    this.override,
   }) : assert(localTrack != null || remoteTrack != null);
 
   TrackPresence get presence {
@@ -338,28 +384,39 @@ class LibraryTrack {
 
   String get id => remoteTrack?.sha256 ?? localTrack!.filePath;
 
-  String get title => localTrack != null
-      ? (localTrack!.hasMetadata
-          ? localTrack!.title
-          : (remoteTrack?.title ?? localTrack!.title))
-      : remoteTrack!.title;
+  // Precedence: local override > remoteTrack (server edits win over stale local tags) > localTrack
+  String get title {
+    final ov = override?.title?.trim() ?? '';
+    if (ov.isNotEmpty) return ov;
+    if (remoteTrack != null && remoteTrack!.title.trim().isNotEmpty) {
+      return remoteTrack!.title;
+    }
+    return localTrack!.title;
+  }
 
-  String get artist => localTrack != null
-      ? (localTrack!.hasMetadata
-          ? localTrack!.artist
-          : (remoteTrack?.artist ?? localTrack!.artist))
-      : remoteTrack!.artist;
+  String get artist {
+    final ov = override?.artist;
+    if (ov != null) return ov.trim().isEmpty ? 'Unknown Artist' : ov.trim();
+    if (remoteTrack != null && remoteTrack!.artist.trim().isNotEmpty) {
+      return remoteTrack!.artist;
+    }
+    return localTrack!.artist;
+  }
 
-  String get album => localTrack != null
-      ? (localTrack!.hasMetadata
-          ? localTrack!.album
-          : (remoteTrack?.album ?? localTrack!.album))
-      : remoteTrack!.album;
+  String get album {
+    final ov = override?.album;
+    if (ov != null) return ov.trim().isEmpty ? 'Unknown Album' : ov.trim();
+    if (remoteTrack != null && remoteTrack!.album.trim().isNotEmpty) {
+      return remoteTrack!.album;
+    }
+    return localTrack!.album;
+  }
 
   String get albumArtist {
-    final localAa = localTrack?.albumArtist ?? '';
-    if (localAa.isNotEmpty) return localAa;
-    return remoteTrack?.albumArtist ?? '';
+    final ov = override?.albumArtist;
+    if (ov != null) return ov.trim();
+    if (remoteTrack != null) return remoteTrack!.albumArtist;
+    return localTrack?.albumArtist ?? '';
   }
 
   int get trackNumber =>

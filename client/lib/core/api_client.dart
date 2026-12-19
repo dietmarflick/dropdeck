@@ -422,6 +422,73 @@ class ApiClient {
     _decode(resp);
   }
 
+  Future<({String oldSha256, String newSha256, Track track})> updateTrackMetadata(
+    String sha256, {
+    String? title,
+    String? artist,
+    String? album,
+    String? albumArtist,
+  }) async {
+    final body = <String, dynamic>{
+      if (title != null) 'title': title,
+      if (artist != null) 'artist': artist,
+      if (album != null) 'album': album,
+      if (albumArtist != null) 'album_artist': albumArtist,
+    };
+    final resp = await http.patch(
+      _uri('/api/tracks/${sha256.trim().toLowerCase()}'),
+      headers: {
+        ..._headers,
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode(body),
+    );
+    final data = _decode(resp);
+    return (
+      oldSha256: (data['old_sha256'] as String? ?? sha256).toLowerCase(),
+      newSha256: (data['new_sha256'] as String? ?? sha256).toLowerCase(),
+      track: Track.fromJson(data['track'] as Map<String, dynamic>),
+    );
+  }
+
+  Future<({List<Track> updated, Map<String, String> replacements, List<String> failed})>
+      batchUpdateTrackMetadata(
+    List<String> sha256s, {
+    String? artist,
+    String? album,
+    String? albumArtist,
+  }) async {
+    final body = <String, dynamic>{
+      'sha256s': sha256s,
+      if (artist != null) 'artist': artist,
+      if (album != null) 'album': album,
+      if (albumArtist != null) 'album_artist': albumArtist,
+    };
+    final resp = await http.post(
+      _uri('/api/tracks/metadata'),
+      headers: {
+        ..._headers,
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode(body),
+    );
+    final data = _decode(resp);
+    final updated = (data['updated'] as List<dynamic>? ?? const [])
+        .map((e) => Track.fromJson(e as Map<String, dynamic>))
+        .toList();
+    final replacements = <String, String>{};
+    final rawRep = data['replacements'];
+    if (rawRep is Map<String, dynamic>) {
+      for (final entry in rawRep.entries) {
+        replacements[entry.key.toLowerCase()] = entry.value.toString().toLowerCase();
+      }
+    }
+    final failed = (data['failed'] as List<dynamic>? ?? const [])
+        .map((e) => (e is Map<String, dynamic> ? (e['error']?.toString() ?? 'error') : e.toString()))
+        .toList();
+    return (updated: updated, replacements: replacements, failed: failed);
+  }
+
   Future<CdState> getCdState() async {
     final resp = await http.get(_uri('/api/cd/state'), headers: _headers);
     return CdState.fromJson(_decode(resp));
