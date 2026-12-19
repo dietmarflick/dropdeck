@@ -35,6 +35,7 @@ class _FakeLibraryApiClient extends ApiClient {
     String? uploadedBy,
     int? limit,
     int? offset,
+    bool includeHidden = false,
   }) async {
     final start = offset ?? 0;
     if (start >= tracks.length) return const [];

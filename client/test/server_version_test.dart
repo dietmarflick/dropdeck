@@ -34,6 +34,7 @@ class _FakeVersionApiClient extends ApiClient {
     String? uploadedBy,
     int? limit,
     int? offset,
+    bool includeHidden = false,
   }) async =>
       const [];
 
