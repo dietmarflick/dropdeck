@@ -87,3 +87,63 @@ func TestFloatToInt16(t *testing.T) {
 		t.Fatalf("expected clamped -32767, got %d", got)
 	}
 }
+
+func TestStopReleasesAndReconfigureReopensPCM(t *testing.T) {
+	var nextHandle uintptr = 1
+	var opened, dropped, closed int
+
+	lib := &alsaLib{
+		sndPCMOpen: func(pcm *uintptr, _ string, _ int32, _ int32) int32 {
+			opened++
+			*pcm = nextHandle
+			nextHandle++
+			return 0
+		},
+		sndPCMSetPars: func(_ uintptr, _ int32, _ int32, _ uint32, _ uint32, _ int32, _ uint32) int32 {
+			return 0
+		},
+		sndPCMDrop: func(_ uintptr) int32 {
+			dropped++
+			return 0
+		},
+		sndPCMClose: func(_ uintptr) int32 {
+			closed++
+			return 0
+		},
+	}
+
+	b := &BeepBackend{
+		alsa:        lib,
+		device:      "hw:0,0",
+		defaultRate: 44100,
+	}
+
+	if err := b.reconfigurePCM(48000); err != nil {
+		t.Fatalf("reconfigurePCM(48000): %v", err)
+	}
+	if b.pcm == 0 || opened != 1 || closed != 0 {
+		t.Fatalf("expected open handle (pcm=%d opened=%d closed=%d)", b.pcm, opened, closed)
+	}
+
+	if err := b.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if b.pcm != 0 || dropped != 1 || closed != 1 {
+		t.Fatalf("expected released handle after Stop (pcm=%d dropped=%d closed=%d)", b.pcm, dropped, closed)
+	}
+
+	// Second Stop while idle should be a safe no-op.
+	if err := b.Stop(); err != nil {
+		t.Fatalf("second Stop: %v", err)
+	}
+	if dropped != 1 || closed != 1 {
+		t.Fatalf("expected no-op on idle Stop (dropped=%d closed=%d)", dropped, closed)
+	}
+
+	if err := b.reconfigurePCM(96000); err != nil {
+		t.Fatalf("reconfigurePCM(96000): %v", err)
+	}
+	if b.pcm == 0 || opened != 2 || b.sampleRate != 96000 {
+		t.Fatalf("expected reopened handle at 96000Hz (pcm=%d opened=%d rate=%d)", b.pcm, opened, b.sampleRate)
+	}
+}

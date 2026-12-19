@@ -124,11 +124,20 @@ func configurePCMParams(lib *alsaLib, pcm uintptr, targetRate, defaultRate uint3
 	return pcmCandidate{}, fmt.Errorf("snd_pcm_set_params failed: %d", lastErr)
 }
 
-func (b *BeepBackend) reconfigurePCM(targetRate uint32) error {
+func (b *BeepBackend) closePCM() {
 	if b.pcm != 0 {
-		b.alsa.sndPCMClose(b.pcm)
+		if b.alsa.sndPCMDrop != nil {
+			b.alsa.sndPCMDrop(b.pcm)
+		}
+		if b.alsa.sndPCMClose != nil {
+			b.alsa.sndPCMClose(b.pcm)
+		}
 		b.pcm = 0
 	}
+}
+
+func (b *BeepBackend) reconfigurePCM(targetRate uint32) error {
+	b.closePCM()
 	var pcm uintptr
 	if rc := b.alsa.sndPCMOpen(&pcm, b.device, sndPCMStreamPlayback, 0); rc < 0 {
 		return fmt.Errorf("snd_pcm_open(%q) failed: %d", b.device, rc)
@@ -162,9 +171,12 @@ func NewBeepBackend(sampleRate int, device, mixerName string) (*BeepBackend, err
 		defaultRate: beep.SampleRate(sampleRate),
 		mixer:       newALSAMixer(device, mixerName),
 	}
+	// Probe the ALSA device on startup, then immediately release it so other
+	// exclusive-mode players (e.g. Raspotify) can use the DAC while DropDeck is idle.
 	if err := b.reconfigurePCM(uint32(sampleRate)); err != nil {
 		return nil, err
 	}
+	b.closePCM()
 	return b, nil
 }
 
@@ -181,8 +193,12 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 		return 0, err
 	}
 
-	if format.SampleRate > 0 && format.SampleRate != b.sampleRate {
-		if err := b.reconfigurePCM(uint32(format.SampleRate)); err != nil {
+	if b.pcm == 0 || (format.SampleRate > 0 && format.SampleRate != b.sampleRate) {
+		targetRate := uint32(b.defaultRate)
+		if format.SampleRate > 0 {
+			targetRate = uint32(format.SampleRate)
+		}
+		if err := b.reconfigurePCM(targetRate); err != nil {
 			_ = streamer.Close()
 			if f != nil {
 				_ = f.Close()
@@ -429,10 +445,7 @@ func (b *BeepBackend) Stop() error {
 		<-doneCh
 	}
 
-	if b.pcm != 0 {
-		b.alsa.sndPCMDrop(b.pcm)
-		b.alsa.sndPCMPrepare(b.pcm)
-	}
+	b.closePCM()
 
 	b.mu.Lock()
 	b.clearNextLocked()
@@ -495,9 +508,6 @@ func (b *BeepBackend) PositionMs() int64 {
 
 func (b *BeepBackend) Close() error {
 	_ = b.Stop()
-	if b.pcm != 0 {
-		b.alsa.sndPCMClose(b.pcm)
-		b.pcm = 0
-	}
+	b.closePCM()
 	return nil
 }
