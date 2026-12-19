@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.12.1
+
+### Fixes & Improvements
+- **Release ALSA PCM Device When Idle or Stopped**:
+  - Updated the Linux ALSA backend (`backend/internal/player/beep_backend_linux.go`) to probe hardware on startup and immediately close the PCM handle (`closePCM()`), drop and close it on `Stop()`, and reopen/reconfigure it automatically on `Play()`—allowing exclusive-mode players (such as Raspotify on `hw:0,0`) to share the DAC without stopping the `dropdeck` service.
+  - Updated `Manager.onTrackFinished` (`backend/internal/player/manager.go`) to call `backend.Stop()` when a radio stream ends or the queue finishes naturally so ALSA is released automatically.
+  - Added unit test coverage in `backend/internal/player/beep_backend_linux_test.go` (`TestStopReleasesAndReconfigureReopensPCM`).
+
+---
+
 ## v0.12.0
 
 ### Highlights
