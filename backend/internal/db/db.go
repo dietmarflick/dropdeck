@@ -69,6 +69,11 @@ type TrackAnalysis struct {
 	AnalyzedAt  time.Time `json:"analyzed_at"`
 }
 
+type TrackAnalysisStats struct {
+	TotalTracks    int `json:"total_tracks"`
+	AnalyzedTracks int `json:"analyzed_tracks"`
+}
+
 type RadioStation struct {
 	StationUUID string    `json:"station_uuid"`
 	Name        string    `json:"name"`
@@ -1711,4 +1716,16 @@ func (s *Store) ListUnanalyzedTracks(ctx context.Context, minVersion int) ([]Tra
 		out = append(out, tr)
 	}
 	return out, rows.Err()
+}
+
+// GetTrackAnalysisStats returns total tracks and how many have analysis at >= minVersion.
+func (s *Store) GetTrackAnalysisStats(ctx context.Context, minVersion int) (TrackAnalysisStats, error) {
+	var stats TrackAnalysisStats
+	err := s.db.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM tracks),
+			(SELECT COUNT(*) FROM track_analysis a INNER JOIN tracks t ON t.sha256 = a.track_sha256 WHERE a.version >= ?)`,
+		minVersion,
+	).Scan(&stats.TotalTracks, &stats.AnalyzedTracks)
+	return stats, err
 }

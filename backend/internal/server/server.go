@@ -117,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/albums/delete", s.handleDeleteAlbum)
 	protected.HandleFunc("GET /api/search", s.handleSearch)
 
+	protected.HandleFunc("GET /api/library/stats", s.handleLibraryStats)
 	protected.HandleFunc("GET /api/playlists", s.handleListPlaylists)
 	protected.HandleFunc("POST /api/playlists", s.handleCreatePlaylist)
 	protected.HandleFunc("GET /api/playlists/{id}", s.handleGetPlaylist)
@@ -240,6 +241,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":     "ok",
 		"audio_mode": s.audioMode,
 		"version":    ServerVersion,
+	})
+}
+
+func (s *Server) handleLibraryStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := s.store.GetTrackAnalysisStats(r.Context(), player.AnalysisVersion)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total_tracks":     stats.TotalTracks,
+		"analyzed_tracks":  stats.AnalyzedTracks,
+		"analysis_version": player.AnalysisVersion,
+		"version":          ServerVersion,
+		"audio_mode":       s.audioMode,
 	})
 }
 

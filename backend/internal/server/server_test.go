@@ -1502,3 +1502,87 @@ func TestWebUIServingAndSPAFallback(t *testing.T) {
 		t.Fatalf("GET /api/does-not-exist expected 401 from auth middleware, got %d", unknownAPIRec.Code)
 	}
 }
+
+func TestLibraryStatsEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	defer pm.Close()
+	hub := ws.NewHub(pm)
+	defer hub.Close()
+	handler := server.New(store, authSvc, libSvc, plSvc, pm, hub, "noop").Handler()
+
+	tok := loginUser(t, handler, "alice", "")
+
+	// Upload two distinct tracks
+	wav1 := makeMinimalWAV()
+	wav2 := append(makeMinimalWAV(), 0x00, 0x00)
+	up1 := httptest.NewRequest(http.MethodPost, "/api/tracks/upload", bytes.NewReader(wav1))
+	up1.Header.Set("Authorization", "Bearer "+tok)
+	up1.Header.Set("X-Filename", "one.wav")
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, up1)
+	if rec1.Code != http.StatusCreated && rec1.Code != http.StatusOK {
+		t.Fatalf("upload 1 failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+	var upResp struct {
+		Track db.Track `json:"track"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &upResp); err != nil {
+		t.Fatalf("unmarshal t1: %v", err)
+	}
+	t1 := upResp.Track
+
+	up2 := httptest.NewRequest(http.MethodPost, "/api/tracks/upload", bytes.NewReader(wav2))
+	up2.Header.Set("Authorization", "Bearer "+tok)
+	up2.Header.Set("X-Filename", "two.wav")
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, up2)
+	if rec2.Code != http.StatusCreated && rec2.Code != http.StatusOK {
+		t.Fatalf("upload 2 failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	// Mark only track 1 as analyzed at the current version
+	if err := store.UpsertTrackAnalysis(context.Background(), db.TrackAnalysis{
+		TrackSHA256: t1.SHA256,
+		RMSDB:       -18.0,
+		PeakDB:      -1.0,
+		GainDB:      2.0,
+		Version:     player.AnalysisVersion,
+	}); err != nil {
+		t.Fatalf("UpsertTrackAnalysis: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/library/stats", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/library/stats failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var stats struct {
+		TotalTracks     int    `json:"total_tracks"`
+		AnalyzedTracks  int    `json:"analyzed_tracks"`
+		AnalysisVersion int    `json:"analysis_version"`
+		AudioMode       string `json:"audio_mode"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("unmarshal stats: %v", err)
+	}
+	if stats.TotalTracks != 2 || stats.AnalyzedTracks != 1 || stats.AnalysisVersion != player.AnalysisVersion {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}

@@ -61,6 +61,11 @@ class ApiClient {
     return _decode(resp);
   }
 
+  Future<LibraryStats> getLibraryStats() async {
+    final resp = await http.get(_uri('/api/library/stats'), headers: _headers);
+    return LibraryStats.fromJson(_decode(resp));
+  }
+
   Future<String> login(String username, String password) async {
     final resp = await http.post(
       _uri('/api/auth/login'),

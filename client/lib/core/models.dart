@@ -620,6 +620,37 @@ String formatDurationMs(int ms) {
   return '$minutes:${seconds.toString().padLeft(2, '0')}';
 }
 
+class LibraryStats {
+  final int totalTracks;
+  final int analyzedTracks;
+  final int analysisVersion;
+  final String version;
+  final String audioMode;
+
+  const LibraryStats({
+    this.totalTracks = 0,
+    this.analyzedTracks = 0,
+    this.analysisVersion = 0,
+    this.version = '',
+    this.audioMode = '',
+  });
+
+  double get progress =>
+      totalTracks <= 0 ? 0.0 : (analyzedTracks / totalTracks).clamp(0.0, 1.0);
+
+  int get percent => (progress * 100).round();
+
+  factory LibraryStats.fromJson(Map<String, dynamic> json) {
+    return LibraryStats(
+      totalTracks: (json['total_tracks'] as num?)?.toInt() ?? 0,
+      analyzedTracks: (json['analyzed_tracks'] as num?)?.toInt() ?? 0,
+      analysisVersion: (json['analysis_version'] as num?)?.toInt() ?? 0,
+      version: json['version'] as String? ?? '',
+      audioMode: json['audio_mode'] as String? ?? '',
+    );
+  }
+}
+
 String formatFileSize(int bytes) {
   if (bytes <= 0) return '0 B';
   const kb = 1024;
