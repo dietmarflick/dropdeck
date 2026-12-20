@@ -58,7 +58,12 @@ class _FakeSettingsApi extends ApiClient {
   Future<CdImportSettings> getCdSettings() async => const CdImportSettings();
 
   @override
-  Future<PlayerState> setMode({bool? shuffle, String? repeat, bool? gapless}) async =>
+  Future<PlayerState> setMode({
+    bool? shuffle,
+    String? repeat,
+    bool? gapless,
+    bool? optimize,
+  }) async =>
       const PlayerState(status: 'stopped');
 
   @override

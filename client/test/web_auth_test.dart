@@ -113,7 +113,12 @@ class _FakeWebAuthApi extends ApiClient {
   }
 
   @override
-  Future<PlayerState> setMode({bool? shuffle, String? repeat, bool? gapless}) async {
+  Future<PlayerState> setMode({
+    bool? shuffle,
+    String? repeat,
+    bool? gapless,
+    bool? optimize,
+  }) async {
     return playerStateToReturn;
   }
 
