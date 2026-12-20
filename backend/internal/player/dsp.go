@@ -9,17 +9,17 @@ import (
 
 const (
 	// Adaptive loudness normalization parameters.
-	normTargetRMS  = 0.2371 // ~ -12.5 dBFS target RMS (preserves modern CD punch)
+	normTargetRMS  = 0.2512 // ~ -12.0 dBFS target RMS (full, punchy modern level)
 	normGateRMS    = 0.005  // ~ -46 dBFS noise gate so silence/fade-outs aren't boosted
-	normMinGain    = 0.2512 // -12 dB max attenuation
-	normMaxGain    = 2.8184 // +9 dB max boost
+	normMinGain    = 0.7943 // -2 dB max attenuation so loud CDs don't feel quieter
+	normMaxGain    = 2.8184 // +9 dB max boost for quiet 80s/90s CDs
 	normRMSWindowS = 1.5    // RMS integration window (seconds)
 	normAttackS    = 0.25   // faster gain reduction on loud passages (seconds)
 	normReleaseS   = 0.80   // gentler gain increase on quiet passages (seconds)
 
 	// Soft-knee peak limiter parameters.
 	limiterCeiling   = 0.9661 // -0.3 dBFS ceiling
-	limiterThreshold = 0.85   // ~ -1.4 dBFS soft-knee start
+	limiterThreshold = 0.82   // soft-knee start
 	limiterReleaseS  = 0.12   // peak envelope release (seconds)
 )
 
@@ -122,21 +122,98 @@ func newPeakingBiquad(sampleRate, freq, gainDB, q float64) biquad {
 	}
 }
 
+// EQPreset identifies a musical equalizer voicing preset for Audio Optimize.
+type EQPreset string
+
+const (
+	EQPresetAuto   EQPreset = "auto"
+	EQPresetRock   EQPreset = "rock"
+	EQPresetBass   EQPreset = "bass"
+	EQPresetVocal  EQPreset = "vocal"
+	EQPresetJazz   EQPreset = "jazz"
+	EQPresetFlat   EQPreset = "flat"
+	EQPresetCustom EQPreset = "custom"
+)
+
+// EQBands holds user-adjustable gains (in dB, clamped to [-6, +6]) for the 4 EQ frequency bands.
+type EQBands struct {
+	LowDB      float64 `json:"low_db"`      // 95 Hz low shelf
+	MudDB      float64 `json:"mud_db"`      // 350 Hz peaking
+	PresenceDB float64 `json:"presence_db"` // 3.2 kHz peaking
+	HighDB     float64 `json:"high_db"`     // 9.5 kHz high shelf
+}
+
+// ClampEQBands clamps each band to [-6.0, +6.0] dB.
+func ClampEQBands(b EQBands) EQBands {
+	return EQBands{
+		LowDB:      clamp(b.LowDB, -6.0, 6.0),
+		MudDB:      clamp(b.MudDB, -6.0, 6.0),
+		PresenceDB: clamp(b.PresenceDB, -6.0, 6.0),
+		HighDB:     clamp(b.HighDB, -6.0, 6.0),
+	}
+}
+
+// NormalizeEQPreset returns a valid EQPreset (defaulting to EQPresetAuto).
+func NormalizeEQPreset(p EQPreset) EQPreset {
+	switch p {
+	case EQPresetAuto, EQPresetRock, EQPresetBass, EQPresetVocal, EQPresetJazz, EQPresetFlat, EQPresetCustom:
+		return p
+	default:
+		return EQPresetAuto
+	}
+}
+
+type eqCurve struct {
+	lowDB      float64 // 95 Hz low shelf
+	mudDB      float64 // 350 Hz peaking (boxiness cleanup)
+	presenceDB float64 // 3.2 kHz peaking (vocal / guitar presence)
+	highDB     float64 // 9.5 kHz high shelf (air / sparkle)
+}
+
+func presetCurve(preset EQPreset, p MasteringParams) eqCurve {
+	switch NormalizeEQPreset(preset) {
+	case EQPresetCustom:
+		b := ClampEQBands(p.CustomBands)
+		return eqCurve{lowDB: b.LowDB, mudDB: b.MudDB, presenceDB: b.PresenceDB, highDB: b.HighDB}
+	case EQPresetRock:
+		return eqCurve{lowDB: 3.5, mudDB: -1.5, presenceDB: 2.0, highDB: 3.0}
+	case EQPresetBass:
+		return eqCurve{lowDB: 5.0, mudDB: -1.0, presenceDB: 0.5, highDB: 1.5}
+	case EQPresetVocal:
+		return eqCurve{lowDB: 1.0, mudDB: -1.5, presenceDB: 3.0, highDB: 2.0}
+	case EQPresetJazz:
+		return eqCurve{lowDB: 2.5, mudDB: -0.8, presenceDB: 1.0, highDB: 3.0}
+	case EQPresetFlat:
+		return eqCurve{lowDB: 0.0, mudDB: 0.0, presenceDB: 0.0, highDB: 0.0}
+	default: // EQPresetAuto — rich hi-fi voicing (uses analyzed trims when available)
+		lowDB := 3.5
+		highDB := 3.0
+		if p.HasStatic {
+			// Boost analyzed warmth/air slightly so the enhancement is clearly audible even on loud CDs.
+			lowDB = clamp(p.EQLowDB+1.5, 1.5, 4.5)
+			highDB = clamp(p.EQHighDB+1.2, 1.2, 4.0)
+		}
+		return eqCurve{lowDB: lowDB, mudDB: -1.0, presenceDB: 0.8, highDB: highDB}
+	}
+}
+
 // MasteringParams holds optional per-track static optimization parameters from whole-track analysis.
 // When HasStatic is false, MasteringStreamer falls back to real-time adaptive normalization.
 type MasteringParams struct {
-	HasStatic bool
-	GainDB    float64
-	EQLowDB   float64
-	EQHighDB  float64
+	HasStatic   bool
+	GainDB      float64
+	EQLowDB     float64
+	EQHighDB    float64
+	Preset      EQPreset
+	CustomBands EQBands
 }
 
 // MasteringStreamer applies real-time, pure-Go playback optimization:
-//  1. Subtle mastering EQ (sub-rumble HPF, warm low shelf, gentle presence dip, air high shelf)
+//  1. 5-band mastering EQ (sub-rumble HPF + style preset or auto rich voicing)
 //  2. Loudness normalization:
 //     - Static per-track gain when whole-track analysis params are provided (zero pumping)
-//     - Real-time noise-gated RMS follower targeting ~-16 dBFS otherwise
-//  3. Soft-knee peak limiter (ceiling at -1.0 dBFS to prevent clipping)
+//     - Real-time noise-gated RMS follower otherwise
+//  3. Soft-knee peak limiter (ceiling at -0.3 dBFS to prevent clipping)
 //
 // When enabled is false, samples pass through completely unmodified (bit-perfect bypass).
 type MasteringStreamer struct {
@@ -146,9 +223,8 @@ type MasteringStreamer struct {
 	wasEnabled bool
 
 	sampleRate float64
-	filters    [4]biquad
-	lastLowDB  float64
-	lastHighDB float64
+	filters    [5]biquad
+	lastCurve  eqCurve
 
 	rmsCoeff     float64
 	attackCoeff  float64
@@ -167,8 +243,7 @@ func NewMasteringStreamer(src beep.Streamer, sampleRate beep.SampleRate, enabled
 		params:      params,
 		currentGain: 1.0,
 		rmsSq:       normTargetRMS * normTargetRMS,
-		lastLowDB:   2.0,
-		lastHighDB:  1.8,
+		lastCurve:   eqCurve{lowDB: 3.5, mudDB: -1.0, presenceDB: 0.8, highDB: 3.0},
 	}
 	m.SetSampleRate(sampleRate)
 	return m
@@ -184,15 +259,12 @@ func (m *MasteringStreamer) SetSampleRate(sr beep.SampleRate) {
 		return
 	}
 	m.sampleRate = rate
-	// Rich CD remastering EQ curve:
-	// - 28 Hz HPF (remove sub-rumble / DC offset)
-	// - 110 Hz +2.0 dB low shelf (warmth/body)
-	// - 3.2 kHz neutral (preserve vocal & piano presence)
-	// - 10.5 kHz +1.8 dB high shelf (air/clarity)
+	c := m.lastCurve
 	m.filters[0] = newHighPassBiquad(rate, 28, 0.707)
-	m.filters[1] = newLowShelfBiquad(rate, 110, 2.0, 0.707)
-	m.filters[2] = newPeakingBiquad(rate, 3200, 0.0, 1.4)
-	m.filters[3] = newHighShelfBiquad(rate, 10500, 1.8, 0.707)
+	m.filters[1] = newLowShelfBiquad(rate, 95, c.lowDB, 0.707)
+	m.filters[2] = newPeakingBiquad(rate, 350, c.mudDB, 1.2)
+	m.filters[3] = newPeakingBiquad(rate, 3200, c.presenceDB, 1.2)
+	m.filters[4] = newHighShelfBiquad(rate, 9500, c.highDB, 0.707)
 
 	m.rmsCoeff = 1 - math.Exp(-1/(rate*normRMSWindowS))
 	m.attackCoeff = 1 - math.Exp(-1/(rate*normAttackS))
@@ -233,25 +305,20 @@ func (m *MasteringStreamer) Stream(samples [][2]float64) (int, bool) {
 		}
 	}
 
-	// Update shelf EQ coefficients if per-track static curve changed.
-	lowDB := 2.0
-	highDB := 1.8
-	if p.HasStatic {
-		lowDB = p.EQLowDB
-		highDB = p.EQHighDB
-	}
-	if lowDB != m.lastLowDB {
-		m.filters[1] = newLowShelfBiquad(m.sampleRate, 110, lowDB, 0.707)
-		m.lastLowDB = lowDB
-	}
-	if highDB != m.lastHighDB {
-		m.filters[3] = newHighShelfBiquad(m.sampleRate, 10500, highDB, 0.707)
-		m.lastHighDB = highDB
+	// Update 5-band EQ coefficients if preset or per-track curve changed.
+	c := presetCurve(p.Preset, p)
+	if c != m.lastCurve {
+		m.filters[1] = newLowShelfBiquad(m.sampleRate, 95, c.lowDB, 0.707)
+		m.filters[2] = newPeakingBiquad(m.sampleRate, 350, c.mudDB, 1.2)
+		m.filters[3] = newPeakingBiquad(m.sampleRate, 3200, c.presenceDB, 1.2)
+		m.filters[4] = newHighShelfBiquad(m.sampleRate, 9500, c.highDB, 0.707)
+		m.lastCurve = c
 	}
 
 	staticGain := 1.0
 	if p.HasStatic {
-		staticGain = dbToLinear(clamp(p.GainDB, minGainDB, maxGainDB))
+		// Never attenuate heavily on already-loud CDs so Optimize stays full and punchy.
+		staticGain = dbToLinear(clamp(p.GainDB, -1.5, maxGainDB))
 	}
 
 	for i := 0; i < n; i++ {

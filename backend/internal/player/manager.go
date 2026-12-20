@@ -36,6 +36,8 @@ type Manager struct {
 	repeat     RepeatMode
 	gapless    bool
 	optimize   bool
+	eqPreset   EQPreset
+	eqBands    EQBands
 	durationMs int64
 	playGen    uint64
 
@@ -63,7 +65,9 @@ func NewManager(backend AudioBackend, resolvePath TrackPathResolver) *Manager {
 		queue:       []db.Track{},
 		queueIndex:  -1,
 		volume:      initialVol,
+		shuffle:     false,
 		repeat:      RepeatOff,
+		eqPreset:    EQPresetAuto,
 		subs:        make(map[chan State]struct{}),
 		stopTicker:  make(chan struct{}),
 	}
@@ -91,19 +95,21 @@ func (m *Manager) applyTrackAnalysisLocked(track db.Track) {
 		return
 	}
 	if m.analysisLookup == nil || strings.HasPrefix(track.SHA256, "cd:") || strings.HasPrefix(track.SHA256, "radio:") {
-		setter.SetMasteringParams(MasteringParams{})
+		setter.SetMasteringParams(MasteringParams{Preset: m.eqPreset, CustomBands: m.eqBands})
 		return
 	}
 	if a, found := m.analysisLookup(track.SHA256); found && a.Version >= AnalysisVersion {
 		setter.SetMasteringParams(MasteringParams{
-			HasStatic: true,
-			GainDB:    a.GainDB,
-			EQLowDB:   a.EQLowDB,
-			EQHighDB:  a.EQHighDB,
+			HasStatic:   true,
+			GainDB:      a.GainDB,
+			EQLowDB:     a.EQLowDB,
+			EQHighDB:    a.EQHighDB,
+			Preset:      m.eqPreset,
+			CustomBands: m.eqBands,
 		})
 		return
 	}
-	setter.SetMasteringParams(MasteringParams{})
+	setter.SetMasteringParams(MasteringParams{Preset: m.eqPreset, CustomBands: m.eqBands})
 }
 
 // UpdateTrackArtist updates the Artist field of the matching active track (e.g., live ICY StreamTitle)
@@ -179,6 +185,8 @@ func (m *Manager) snapshotLocked() State {
 		Repeat:       m.repeat,
 		Gapless:      m.gapless,
 		Optimize:     m.optimize,
+		EQPreset:     NormalizeEQPreset(m.eqPreset),
+		EQBands:      m.eqBands,
 		QueueIndex:   m.queueIndex,
 		Queue:        qCopy,
 	}
@@ -557,6 +565,35 @@ func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool, opti
 		}
 	}
 	m.syncPreparedNextLocked()
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+// SetEQPreset sets the active equalizer voicing preset and applies it immediately to the active track.
+func (m *Manager) SetEQPreset(preset EQPreset) error {
+	m.mu.Lock()
+	m.eqPreset = NormalizeEQPreset(preset)
+	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) {
+		m.applyTrackAnalysisLocked(m.queue[m.queueIndex])
+	} else if setter, ok := m.backend.(interface{ SetMasteringParams(MasteringParams) }); ok {
+		setter.SetMasteringParams(MasteringParams{Preset: m.eqPreset, CustomBands: m.eqBands})
+	}
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+// SetEQBands sets custom 4-band EQ gains, switches to EQPresetCustom, and applies them immediately.
+func (m *Manager) SetEQBands(bands EQBands) error {
+	m.mu.Lock()
+	m.eqBands = ClampEQBands(bands)
+	m.eqPreset = EQPresetCustom
+	if m.queueIndex >= 0 && m.queueIndex < len(m.queue) {
+		m.applyTrackAnalysisLocked(m.queue[m.queueIndex])
+	} else if setter, ok := m.backend.(interface{ SetMasteringParams(MasteringParams) }); ok {
+		setter.SetMasteringParams(MasteringParams{Preset: m.eqPreset, CustomBands: m.eqBands})
+	}
 	m.mu.Unlock()
 	m.notify()
 	return nil

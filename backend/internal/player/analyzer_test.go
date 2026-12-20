@@ -58,8 +58,7 @@ func TestMasteringStreamerStaticModePreservesExactGain(t *testing.T) {
 	params.Store(&MasteringParams{
 		HasStatic: true,
 		GainDB:    6.0, // ~2x linear
-		EQLowDB:   0.0,
-		EQHighDB:  0.0,
+		Preset:    EQPresetFlat,
 	})
 	m := NewMasteringStreamer(src, beep.SampleRate(sr), &enabled, &params)
 

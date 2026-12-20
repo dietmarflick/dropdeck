@@ -29,6 +29,8 @@ type State struct {
 	Repeat       RepeatMode `json:"repeat"`
 	Gapless      bool       `json:"gapless"`
 	Optimize     bool       `json:"optimize"`
+	EQPreset     EQPreset   `json:"eq_preset"`
+	EQBands      EQBands    `json:"eq_bands"`
 	QueueIndex   int        `json:"queue_index"`
 	Queue        []db.Track `json:"queue"`
 }
