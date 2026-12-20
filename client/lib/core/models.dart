@@ -541,6 +541,7 @@ class PlayerState {
   final bool shuffle;
   final String repeat; // off | one | all
   final bool gapless;
+  final bool optimize;
   final int queueIndex;
   final List<Track> queue;
 
@@ -553,6 +554,7 @@ class PlayerState {
     this.shuffle = false,
     this.repeat = 'off',
     this.gapless = false,
+    this.optimize = false,
     this.queueIndex = -1,
     this.queue = const [],
   });
@@ -570,6 +572,7 @@ class PlayerState {
     bool? shuffle,
     String? repeat,
     bool? gapless,
+    bool? optimize,
     int? queueIndex,
     List<Track>? queue,
   }) {
@@ -582,6 +585,7 @@ class PlayerState {
       shuffle: shuffle ?? this.shuffle,
       repeat: repeat ?? this.repeat,
       gapless: gapless ?? this.gapless,
+      optimize: optimize ?? this.optimize,
       queueIndex: queueIndex ?? this.queueIndex,
       queue: queue ?? this.queue,
     );
@@ -599,6 +603,7 @@ class PlayerState {
       shuffle: json['shuffle'] as bool? ?? false,
       repeat: json['repeat'] as String? ?? 'off',
       gapless: json['gapless'] as bool? ?? false,
+      optimize: json['optimize'] as bool? ?? false,
       queueIndex: (json['queue_index'] as num?)?.toInt() ?? -1,
       queue: (json['queue'] as List<dynamic>? ?? const [])
           .map((e) => Track.fromJson(e as Map<String, dynamic>))

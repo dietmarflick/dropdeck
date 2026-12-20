@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -102,6 +103,8 @@ type BeepBackend struct {
 	format   beep.Format
 	ctrl     *beep.Ctrl
 	volume   *effects.Volume
+	optimize atomic.Bool
+	mparams  atomic.Pointer[MasteringParams]
 	stopCh   chan struct{}
 	doneCh   chan struct{}
 
@@ -185,6 +188,17 @@ func (b *BeepBackend) InitialVolume() (float64, bool) {
 	return b.mixer.GetVolume()
 }
 
+// SetOptimize enables or disables real-time playback optimization (EQ + normalization + limiter).
+func (b *BeepBackend) SetOptimize(enabled bool) {
+	b.optimize.Store(enabled)
+}
+
+// SetMasteringParams updates optional static whole-track optimization parameters.
+func (b *BeepBackend) SetMasteringParams(params MasteringParams) {
+	p := params
+	b.mparams.Store(&p)
+}
+
 func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int64, error) {
 	_ = b.Stop()
 
@@ -213,9 +227,10 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 	}
 
 	ctrl := &beep.Ctrl{Streamer: src, Paused: false}
+	mastered := NewMasteringStreamer(ctrl, b.sampleRate, &b.optimize, &b.mparams)
 	gain, silent := b.effectiveGain(vol)
 	volFx := &effects.Volume{
-		Streamer: ctrl,
+		Streamer: mastered,
 		Base:     2,
 		Volume:   gain,
 		Silent:   silent,

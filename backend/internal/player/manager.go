@@ -35,6 +35,7 @@ type Manager struct {
 	shuffle    bool
 	repeat     RepeatMode
 	gapless    bool
+	optimize   bool
 	durationMs int64
 	playGen    uint64
 
@@ -45,6 +46,7 @@ type Manager struct {
 	closed     bool
 
 	onTrackStarted func(db.Track)
+	analysisLookup func(sha256 string) (db.TrackAnalysis, bool)
 }
 
 func NewManager(backend AudioBackend, resolvePath TrackPathResolver) *Manager {
@@ -73,6 +75,35 @@ func (m *Manager) SetOnTrackStarted(fn func(db.Track)) {
 	m.mu.Lock()
 	m.onTrackStarted = fn
 	m.mu.Unlock()
+}
+
+// SetAnalysisLookup registers an optional lookup function providing stored per-track
+// whole-track optimization parameters to the audio backend.
+func (m *Manager) SetAnalysisLookup(fn func(sha256 string) (db.TrackAnalysis, bool)) {
+	m.mu.Lock()
+	m.analysisLookup = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) applyTrackAnalysisLocked(track db.Track) {
+	setter, ok := m.backend.(interface{ SetMasteringParams(MasteringParams) })
+	if !ok {
+		return
+	}
+	if m.analysisLookup == nil || strings.HasPrefix(track.SHA256, "cd:") || strings.HasPrefix(track.SHA256, "radio:") {
+		setter.SetMasteringParams(MasteringParams{})
+		return
+	}
+	if a, found := m.analysisLookup(track.SHA256); found && a.Version >= AnalysisVersion {
+		setter.SetMasteringParams(MasteringParams{
+			HasStatic: true,
+			GainDB:    a.GainDB,
+			EQLowDB:   a.EQLowDB,
+			EQHighDB:  a.EQHighDB,
+		})
+		return
+	}
+	setter.SetMasteringParams(MasteringParams{})
 }
 
 // UpdateTrackArtist updates the Artist field of the matching active track (e.g., live ICY StreamTitle)
@@ -147,6 +178,7 @@ func (m *Manager) snapshotLocked() State {
 		Shuffle:      m.shuffle,
 		Repeat:       m.repeat,
 		Gapless:      m.gapless,
+		Optimize:     m.optimize,
 		QueueIndex:   m.queueIndex,
 		Queue:        qCopy,
 	}
@@ -221,6 +253,7 @@ func (m *Manager) startAtLocked(idx int) error {
 	m.queueIndex = idx
 	track := m.queue[idx]
 	path := m.resolvePath(track)
+	m.applyTrackAnalysisLocked(track)
 
 	durMs, err := m.backend.Play(path, m.volume, func() {
 		m.onTrackFinished(gen)
@@ -282,6 +315,7 @@ func (m *Manager) onGaplessAdvanced(gen uint64, nextIdx int, durMs int64) {
 		return
 	}
 	m.queueIndex = nextIdx
+	m.applyTrackAnalysisLocked(m.queue[nextIdx])
 	if durMs > 0 {
 		m.durationMs = durMs
 	} else {
@@ -502,7 +536,7 @@ func (m *Manager) SetVolume(vol float64) error {
 	return err
 }
 
-func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool) error {
+func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool, optimize *bool) error {
 	m.mu.Lock()
 	if shuffle != nil {
 		m.shuffle = *shuffle
@@ -515,6 +549,12 @@ func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool) erro
 	}
 	if gapless != nil {
 		m.gapless = *gapless
+	}
+	if optimize != nil {
+		m.optimize = *optimize
+		if opt, ok := m.backend.(interface{ SetOptimize(bool) }); ok {
+			opt.SetOptimize(m.optimize)
+		}
 	}
 	m.syncPreparedNextLocked()
 	m.mu.Unlock()

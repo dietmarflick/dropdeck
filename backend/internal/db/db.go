@@ -58,6 +58,17 @@ type TrackLyrics struct {
 	FetchedAt    time.Time `json:"fetched_at"`
 }
 
+type TrackAnalysis struct {
+	TrackSHA256 string    `json:"sha256"`
+	RMSDB       float64   `json:"rms_db"`
+	PeakDB      float64   `json:"peak_db"`
+	GainDB      float64   `json:"gain_db"`
+	EQLowDB     float64   `json:"eq_low_db"`
+	EQHighDB    float64   `json:"eq_high_db"`
+	Version     int       `json:"version"`
+	AnalyzedAt  time.Time `json:"analyzed_at"`
+}
+
 type RadioStation struct {
 	StationUUID string    `json:"station_uuid"`
 	Name        string    `json:"name"`
@@ -252,6 +263,17 @@ CREATE TABLE IF NOT EXISTS track_lyrics (
 	source        TEXT NOT NULL DEFAULT 'lrclib',
 	status        TEXT NOT NULL DEFAULT 'not_found',
 	fetched_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS track_analysis (
+	track_sha256 TEXT PRIMARY KEY REFERENCES tracks(sha256) ON DELETE CASCADE,
+	rms_db       REAL NOT NULL,
+	peak_db      REAL NOT NULL,
+	gain_db      REAL NOT NULL,
+	eq_low_db    REAL NOT NULL DEFAULT 0,
+	eq_high_db   REAL NOT NULL DEFAULT 0,
+	version      INTEGER NOT NULL DEFAULT 1,
+	analyzed_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS user_radio_favorites (
@@ -1613,4 +1635,80 @@ func (s *Store) FindRadioFavoriteByUUID(ctx context.Context, stationUUID string)
 		return RadioStation{}, err
 	}
 	return st, nil
+}
+
+// UpsertTrackAnalysis saves whole-track audio analysis parameters for a track.
+func (s *Store) UpsertTrackAnalysis(ctx context.Context, a TrackAnalysis) error {
+	if a.Version <= 0 {
+		a.Version = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO track_analysis (track_sha256, rms_db, peak_db, gain_db, eq_low_db, eq_high_db, version, analyzed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(track_sha256) DO UPDATE SET
+			rms_db      = excluded.rms_db,
+			peak_db     = excluded.peak_db,
+			gain_db     = excluded.gain_db,
+			eq_low_db   = excluded.eq_low_db,
+			eq_high_db  = excluded.eq_high_db,
+			version     = excluded.version,
+			analyzed_at = CURRENT_TIMESTAMP`,
+		a.TrackSHA256, a.RMSDB, a.PeakDB, a.GainDB, a.EQLowDB, a.EQHighDB, a.Version,
+	)
+	return err
+}
+
+// GetTrackAnalysis fetches stored whole-track analysis parameters for trackSHA256.
+func (s *Store) GetTrackAnalysis(ctx context.Context, trackSHA256 string) (TrackAnalysis, error) {
+	var a TrackAnalysis
+	err := s.db.QueryRowContext(ctx, `
+		SELECT track_sha256, rms_db, peak_db, gain_db, eq_low_db, eq_high_db, version, analyzed_at
+		FROM track_analysis
+		WHERE track_sha256 = ?`,
+		trackSHA256,
+	).Scan(&a.TrackSHA256, &a.RMSDB, &a.PeakDB, &a.GainDB, &a.EQLowDB, &a.EQHighDB, &a.Version, &a.AnalyzedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TrackAnalysis{}, ErrNotFound
+	}
+	if err != nil {
+		return TrackAnalysis{}, err
+	}
+	return a, nil
+}
+
+// ListUnanalyzedTracks returns tracks that do not yet have analysis at >= minVersion.
+func (s *Store) ListUnanalyzedTracks(ctx context.Context, minVersion int) ([]Track, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album,
+		       t.album_artist, t.comment, t.track_number, t.duration_ms, t.file_size,
+		       t.uploaded_by, t.uploaded_at, t.last_played_at
+		FROM tracks t
+		LEFT JOIN track_analysis a ON a.track_sha256 = t.sha256
+		WHERE a.track_sha256 IS NULL OR a.version < ?
+		ORDER BY t.uploaded_at DESC`,
+		minVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Track
+	for rows.Next() {
+		var tr Track
+		var lastPlayed sql.NullTime
+		if err := rows.Scan(
+			&tr.SHA256, &tr.Ext, &tr.OriginalFilename, &tr.Title, &tr.Artist, &tr.Album,
+			&tr.AlbumArtist, &tr.Comment, &tr.TrackNumber, &tr.DurationMs, &tr.FileSize,
+			&tr.UploadedBy, &tr.UploadedAt, &lastPlayed,
+		); err != nil {
+			return nil, err
+		}
+		if lastPlayed.Valid {
+			t := lastPlayed.Time
+			tr.LastPlayedAt = &t
+		}
+		out = append(out, tr)
+	}
+	return out, rows.Err()
 }

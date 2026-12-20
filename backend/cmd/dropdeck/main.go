@@ -84,8 +84,17 @@ func main() {
 	if cfg.LyricsEnabled {
 		lyricsSvc = lyrics.NewService(store, cfg.LyricsAPIBaseURL, libSvc.TrackFilePath, nil)
 		defer lyricsSvc.Close()
-		libSvc.SetOnTrackCreated(lyricsSvc.EnqueueTrack)
 	}
+
+	analyzerSvc := player.NewAnalyzerService(store, libSvc.TrackFilePath)
+	defer analyzerSvc.Close()
+	libSvc.SetOnTrackCreated(func(t db.Track) {
+		if lyricsSvc != nil {
+			lyricsSvc.EnqueueTrack(t)
+		}
+		analyzerSvc.EnqueueTrack(t)
+	})
+	analyzerSvc.StartBackfill(15 * time.Second)
 
 	var (
 		audioBackend player.AudioBackend
@@ -114,6 +123,13 @@ func main() {
 		}
 		return libSvc.TrackFilePath(t.SHA256, t.Ext)
 	})
+	pm.SetAnalysisLookup(func(sha string) (db.TrackAnalysis, bool) {
+		a, err := store.GetTrackAnalysis(context.Background(), sha)
+		if err != nil {
+			return db.TrackAnalysis{}, false
+		}
+		return a, true
+	})
 	pm.SetOnTrackStarted(func(t db.Track) {
 		if strings.HasPrefix(t.SHA256, "cd:") || strings.HasPrefix(t.SHA256, "radio:") {
 			return
@@ -121,6 +137,7 @@ func main() {
 		if err := store.MarkTrackPlayed(context.Background(), t.SHA256); err != nil {
 			log.Printf("warning: mark track played %s: %v", t.SHA256, err)
 		}
+		analyzerSvc.EnqueueTrack(t)
 	})
 	defer pm.Close()
 
@@ -134,7 +151,10 @@ func main() {
 	cdSvc := cd.NewService(store, libSvc, pm, cfg, nil, nil)
 	defer cdSvc.Close()
 	player.SetCDStreamOpener(cdSvc.OpenTrackStream)
-	cdSvc.SetOnTrackImported(hub.BroadcastLibraryUpdated)
+	cdSvc.SetOnTrackImported(func(sha256 string) {
+		hub.BroadcastLibraryUpdated(sha256)
+		analyzerSvc.EnqueueSHA(sha256)
+	})
 	hub.SetCDStateProvider(
 		func() any { return cdSvc.State() },
 		func() (<-chan any, func()) {

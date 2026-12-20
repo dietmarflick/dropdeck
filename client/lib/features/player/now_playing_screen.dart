@@ -279,6 +279,24 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   onPressed: () => widget.controller.toggleTrackStar(track),
                 ),
               IconButton(
+                tooltip: !widget.controller.connected
+                    ? 'Audio Optimize (Server playback only)'
+                    : widget.controller.remotePlayerState.optimize
+                        ? 'Audio Optimize: On (Norm + Limiter + EQ)'
+                        : 'Audio Optimize: Off (Bit-perfect)',
+                icon: Icon(
+                  Icons.auto_fix_high,
+                  color: widget.controller.connected && widget.controller.remotePlayerState.optimize
+                      ? Theme.of(context).colorScheme.primary
+                      : Colors.white54,
+                ),
+                onPressed: widget.controller.connected
+                    ? () => widget.controller.setOptimize(
+                          !widget.controller.remotePlayerState.optimize,
+                        )
+                    : null,
+              ),
+              IconButton(
                 tooltip: widget.controller.gapless ? 'Gapless: On' : 'Gapless: Off',
                 icon: Icon(
                   Icons.waves,

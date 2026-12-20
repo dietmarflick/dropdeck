@@ -335,8 +335,8 @@ func TestPlayerModeGaplessAndQueueReplace(t *testing.T) {
 
 	tok := loginUser(t, handler, "alice", "")
 
-	// Enable gapless mode via API
-	modeReq := httptest.NewRequest(http.MethodPost, "/api/player/mode", bytes.NewBufferString(`{"gapless":true}`))
+	// Enable gapless and optimize modes via API
+	modeReq := httptest.NewRequest(http.MethodPost, "/api/player/mode", bytes.NewBufferString(`{"gapless":true,"optimize":true}`))
 	modeReq.Header.Set("Authorization", "Bearer "+tok)
 	modeRec := httptest.NewRecorder()
 	handler.ServeHTTP(modeRec, modeReq)
@@ -347,8 +347,8 @@ func TestPlayerModeGaplessAndQueueReplace(t *testing.T) {
 	if err := json.Unmarshal(modeRec.Body.Bytes(), &st); err != nil {
 		t.Fatalf("unmarshal state: %v", err)
 	}
-	if !st.Gapless {
-		t.Fatalf("expected gapless=true, got %+v", st)
+	if !st.Gapless || !st.Optimize {
+		t.Fatalf("expected gapless=true and optimize=true, got %+v", st)
 	}
 
 	// Upload two tracks and replace queue starting at index 1
