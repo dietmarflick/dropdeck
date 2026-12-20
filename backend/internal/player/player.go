@@ -28,6 +28,7 @@ type State struct {
 	Shuffle      bool       `json:"shuffle"`
 	Repeat       RepeatMode `json:"repeat"`
 	Gapless      bool       `json:"gapless"`
+	Optimize     bool       `json:"optimize"`
 	QueueIndex   int        `json:"queue_index"`
 	Queue        []db.Track `json:"queue"`
 }
@@ -44,7 +45,7 @@ type Player interface {
 	Previous() error
 	SeekTo(positionMs int64) error
 	SetVolume(vol float64) error
-	SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool) error
+	SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool, optimize *bool) error
 	QueueAdd(tracks ...db.Track) error
 	QueuePlayNext(track db.Track) error
 	QueueRemove(index int) error

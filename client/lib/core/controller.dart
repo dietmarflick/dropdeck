@@ -846,6 +846,14 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setOptimize(bool enabled) async {
+    if (!connected) return;
+    try {
+      remotePlayerState = await api.setMode(optimize: enabled);
+      notifyListeners();
+    } catch (_) {}
+  }
+
   Track? _resolveRemoteTrack(LibraryTrack item) {
     if (item.remoteTrack != null) return item.remoteTrack;
     final lt = item.localTrack;
@@ -1288,9 +1296,17 @@ class DropDeckController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setMode({bool? shuffle, String? repeat, bool? gapless}) async {
+  Future<void> setMode({
+    bool? shuffle,
+    String? repeat,
+    bool? gapless,
+    bool? optimize,
+  }) async {
     if (gapless != null) {
       await setGapless(gapless);
+    }
+    if (optimize != null) {
+      await setOptimize(optimize);
     }
     if (shuffle == null && repeat == null) return;
     if (isLocalActive) {

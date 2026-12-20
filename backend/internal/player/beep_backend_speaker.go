@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopxl/beep/v2"
@@ -23,6 +24,8 @@ type BeepBackend struct {
 	format   beep.Format
 	ctrl     *beep.Ctrl
 	volume   *effects.Volume
+	optimize atomic.Bool
+	mparams  atomic.Pointer[MasteringParams]
 
 	nextFile       *os.File
 	nextStreamer   beep.StreamSeekCloser
@@ -102,6 +105,17 @@ func NewBeepBackend(sampleRate int, _, _ string) (*BeepBackend, error) {
 	return &BeepBackend{sampleRate: sr}, nil
 }
 
+// SetOptimize enables or disables real-time playback optimization (EQ + normalization + limiter).
+func (b *BeepBackend) SetOptimize(enabled bool) {
+	b.optimize.Store(enabled)
+}
+
+// SetMasteringParams updates optional static whole-track optimization parameters.
+func (b *BeepBackend) SetMasteringParams(params MasteringParams) {
+	p := params
+	b.mparams.Store(&p)
+}
+
 func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int64, error) {
 	b.Stop()
 
@@ -116,9 +130,10 @@ func (b *BeepBackend) Play(filePath string, vol float64, onFinished func()) (int
 	}
 
 	ctrl := &beep.Ctrl{Streamer: &gaplessStreamer{backend: b, active: src}, Paused: false}
+	mastered := NewMasteringStreamer(ctrl, b.sampleRate, &b.optimize, &b.mparams)
 	gain, silent := volumeToGain(vol)
 	volFx := &effects.Volume{
-		Streamer: ctrl,
+		Streamer: mastered,
 		Base:     2,
 		Volume:   gain,
 		Silent:   silent,

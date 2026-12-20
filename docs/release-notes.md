@@ -1,5 +1,23 @@
 # Release Notes
 
+## v0.15.0
+
+### Highlights
+- **Audio Optimize Playback DSP (Pure Go, CGO-Free)**:
+  - Added `MasteringStreamer` (`backend/internal/player/dsp.go`) applying non-destructive real-time playback optimization across all supported hardware and platforms (`linux/amd64`, `linux/arm64`, `windows/amd64`):
+    - **Subtle Mastering EQ:** 28 Hz sub-rumble high-pass, 110 Hz warm low shelf, 3.2 kHz gentle presence dip, and 10.5 kHz air high shelf.
+    - **Loudness Normalization:** Hybrid mode using exact static per-track gain when analyzed (zero pumping, original dynamics preserved) with automatic fallback to a noise-gated adaptive RMS follower targeting `-16 dBFS` for unanalyzed tracks, live `cdda://` CDs, and `radio://` streams.
+    - **Soft-Knee Peak Limiter:** Stereo-linked envelope with `tanh` soft saturation above `-2.5 dBFS` and a `-1.0 dBFS` ceiling.
+    - **Bit-Perfect Bypass:** Toggling off passes samples straight through unmodified without restarting playback.
+  - Added `optimize` mode to `player.State`, `player.Player.SetMode`, and `POST /api/player/mode`, synced across all clients over `/api/ws`.
+  - Added an **Audio Optimize** toggle button (`Icons.auto_fix_high`) in the **Now Playing** screen AppBar (`client/lib/features/player/now_playing_screen.dart`), disabled automatically during local offline playback.
+- **Whole-Track Audio Analysis & SQLite Persistence**:
+  - Added the `track_analysis` sidecar table (`ON DELETE CASCADE` on `tracks.sha256`) and query helpers (`UpsertTrackAnalysis`, `GetTrackAnalysis`, `ListUnanalyzedTracks`) in `backend/internal/db/db.go` storing `rms_db`, `peak_db`, `gain_db`, `eq_low_db`, `eq_high_db`, `version`, and `analyzed_at`.
+  - Added `AnalyzeStreamer`, `AnalyzeFile`, and `AnalyzerService` (`backend/internal/player/analyzer.go`) running a single low-priority background worker that gently analyzes tracks on upload, CD import, startup backfill (after 15s), and on-play for unanalyzed tracks.
+  - Added unit tests in `backend/internal/player/dsp_test.go` and `backend/internal/player/analyzer_test.go`, and updated `backend/internal/player/manager_test.go` and `backend/internal/server/server_test.go`.
+
+---
+
 ## v0.14.0
 
 ### Highlights

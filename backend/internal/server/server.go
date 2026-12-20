@@ -1045,15 +1045,16 @@ func (s *Server) handlePlayerVolume(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePlayerMode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Shuffle *bool              `json:"shuffle"`
-		Repeat  *player.RepeatMode `json:"repeat"`
-		Gapless *bool              `json:"gapless"`
+		Shuffle  *bool              `json:"shuffle"`
+		Repeat   *player.RepeatMode `json:"repeat"`
+		Gapless  *bool              `json:"gapless"`
+		Optimize *bool              `json:"optimize"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.player.SetMode(req.Shuffle, req.Repeat, req.Gapless); err != nil {
+	if err := s.player.SetMode(req.Shuffle, req.Repeat, req.Gapless, req.Optimize); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

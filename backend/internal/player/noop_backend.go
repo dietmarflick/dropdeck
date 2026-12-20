@@ -10,6 +10,8 @@ type NoopBackend struct {
 	mu             sync.Mutex
 	playing        bool
 	paused         bool
+	optimize       bool
+	mparams        MasteringParams
 	volume         float64
 	basePosMs      int64
 	startedAt      time.Time
@@ -117,6 +119,33 @@ func (n *NoopBackend) SeekTo(positionMs int64) error {
 	n.startedAt = time.Now()
 	n.seekHistory = append(n.seekHistory, positionMs)
 	return nil
+}
+
+func (n *NoopBackend) SetOptimize(enabled bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.optimize = enabled
+}
+
+// OptimizeEnabled returns whether playback optimization is enabled (for tests).
+func (n *NoopBackend) OptimizeEnabled() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.optimize
+}
+
+// SetMasteringParams stores static optimization parameters (for tests).
+func (n *NoopBackend) SetMasteringParams(p MasteringParams) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.mparams = p
+}
+
+// LastMasteringParams returns the last applied MasteringParams (for tests).
+func (n *NoopBackend) LastMasteringParams() MasteringParams {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.mparams
 }
 
 func (n *NoopBackend) SetVolume(volume float64) error {

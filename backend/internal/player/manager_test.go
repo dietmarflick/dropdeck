@@ -60,12 +60,16 @@ func TestManagerQueueAndControls(t *testing.T) {
 	repeatAll := player.RepeatAll
 	shuf := true
 	gapless := true
-	if err := pm.SetMode(&shuf, &repeatAll, &gapless); err != nil {
+	optimize := true
+	if err := pm.SetMode(&shuf, &repeatAll, &gapless, &optimize); err != nil {
 		t.Fatalf("SetMode: %v", err)
 	}
 	st = pm.State()
-	if !st.Shuffle || st.Repeat != player.RepeatAll || !st.Gapless {
+	if !st.Shuffle || st.Repeat != player.RepeatAll || !st.Gapless || !st.Optimize {
 		t.Fatalf("unexpected mode: %+v", st)
+	}
+	if !backend.OptimizeEnabled() {
+		t.Fatalf("expected backend optimize=true")
 	}
 }
 
@@ -86,7 +90,7 @@ func TestManagerGaplessPreloadAndAdvance(t *testing.T) {
 	}
 
 	gapless := true
-	if err := pm.SetMode(nil, nil, &gapless); err != nil {
+	if err := pm.SetMode(nil, nil, &gapless, nil); err != nil {
 		t.Fatalf("SetMode gapless: %v", err)
 	}
 	if backend.PreparedNextPath() != "/tmp/bbb.mp3" {
@@ -105,7 +109,7 @@ func TestManagerGaplessPreloadAndAdvance(t *testing.T) {
 	}
 
 	gapless = false
-	if err := pm.SetMode(nil, nil, &gapless); err != nil {
+	if err := pm.SetMode(nil, nil, &gapless, nil); err != nil {
 		t.Fatalf("SetMode gapless=false: %v", err)
 	}
 	if backend.PreparedNextPath() != "" {
@@ -159,7 +163,7 @@ func TestManagerRadioLiveBehavior(t *testing.T) {
 	r2 := db.Track{SHA256: "radio:uuid-2", Ext: ".radio", Title: "Radio Two", Artist: "Austria"}
 
 	gapless := true
-	if err := pm.SetMode(nil, nil, &gapless); err != nil {
+	if err := pm.SetMode(nil, nil, &gapless, nil); err != nil {
 		t.Fatalf("SetMode: %v", err)
 	}
 
