@@ -1065,6 +1065,8 @@ func (s *Server) handlePlayerMode(w http.ResponseWriter, r *http.Request) {
 		Repeat   *player.RepeatMode `json:"repeat"`
 		Gapless  *bool              `json:"gapless"`
 		Optimize *bool              `json:"optimize"`
+		EQPreset *player.EQPreset   `json:"eq_preset"`
+		EQBands  *player.EQBands    `json:"eq_bands"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
@@ -1073,6 +1075,22 @@ func (s *Server) handlePlayerMode(w http.ResponseWriter, r *http.Request) {
 	if err := s.player.SetMode(req.Shuffle, req.Repeat, req.Gapless, req.Optimize); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if req.EQPreset != nil {
+		if setter, ok := s.player.(interface{ SetEQPreset(player.EQPreset) error }); ok {
+			if err := setter.SetEQPreset(*req.EQPreset); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+	}
+	if req.EQBands != nil {
+		if setter, ok := s.player.(interface{ SetEQBands(player.EQBands) error }); ok {
+			if err := setter.SetEQBands(*req.EQBands); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, s.player.State())
 }

@@ -532,6 +532,70 @@ class LocalSyncItem {
   }
 }
 
+class EQBands {
+  final double lowDb;
+  final double mudDb;
+  final double presenceDb;
+  final double highDb;
+
+  const EQBands({
+    this.lowDb = 0.0,
+    this.mudDb = 0.0,
+    this.presenceDb = 0.0,
+    this.highDb = 0.0,
+  });
+
+  EQBands copyWith({
+    double? lowDb,
+    double? mudDb,
+    double? presenceDb,
+    double? highDb,
+  }) {
+    return EQBands(
+      lowDb: lowDb ?? this.lowDb,
+      mudDb: mudDb ?? this.mudDb,
+      presenceDb: presenceDb ?? this.presenceDb,
+      highDb: highDb ?? this.highDb,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'low_db': lowDb,
+        'mud_db': mudDb,
+        'presence_db': presenceDb,
+        'high_db': highDb,
+      };
+
+  factory EQBands.fromJson(Map<String, dynamic> json) {
+    return EQBands(
+      lowDb: (json['low_db'] as num?)?.toDouble() ?? 0.0,
+      mudDb: (json['mud_db'] as num?)?.toDouble() ?? 0.0,
+      presenceDb: (json['presence_db'] as num?)?.toDouble() ?? 0.0,
+      highDb: (json['high_db'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+
+  /// Default slider values mirroring the backend presets.
+  static EQBands forPreset(String preset, {EQBands? custom}) {
+    switch (preset) {
+      case 'rock':
+        return const EQBands(lowDb: 3.5, mudDb: -1.5, presenceDb: 2.0, highDb: 3.0);
+      case 'bass':
+        return const EQBands(lowDb: 5.0, mudDb: -1.0, presenceDb: 0.5, highDb: 1.5);
+      case 'vocal':
+        return const EQBands(lowDb: 1.0, mudDb: -1.5, presenceDb: 3.0, highDb: 2.0);
+      case 'jazz':
+        return const EQBands(lowDb: 2.5, mudDb: -0.8, presenceDb: 1.0, highDb: 3.0);
+      case 'flat':
+        return const EQBands();
+      case 'custom':
+        return custom ?? const EQBands();
+      default: // auto
+        return const EQBands(lowDb: 3.5, mudDb: -1.0, presenceDb: 0.8, highDb: 3.0);
+    }
+  }
+}
+
 class PlayerState {
   final String status; // stopped | playing | paused
   final Track? currentTrack;
@@ -542,6 +606,8 @@ class PlayerState {
   final String repeat; // off | one | all
   final bool gapless;
   final bool optimize;
+  final String eqPreset;
+  final EQBands eqBands;
   final int queueIndex;
   final List<Track> queue;
 
@@ -555,6 +621,8 @@ class PlayerState {
     this.repeat = 'off',
     this.gapless = false,
     this.optimize = false,
+    this.eqPreset = 'auto',
+    this.eqBands = const EQBands(),
     this.queueIndex = -1,
     this.queue = const [],
   });
@@ -573,6 +641,8 @@ class PlayerState {
     String? repeat,
     bool? gapless,
     bool? optimize,
+    String? eqPreset,
+    EQBands? eqBands,
     int? queueIndex,
     List<Track>? queue,
   }) {
@@ -586,6 +656,8 @@ class PlayerState {
       repeat: repeat ?? this.repeat,
       gapless: gapless ?? this.gapless,
       optimize: optimize ?? this.optimize,
+      eqPreset: eqPreset ?? this.eqPreset,
+      eqBands: eqBands ?? this.eqBands,
       queueIndex: queueIndex ?? this.queueIndex,
       queue: queue ?? this.queue,
     );
@@ -604,6 +676,10 @@ class PlayerState {
       repeat: json['repeat'] as String? ?? 'off',
       gapless: json['gapless'] as bool? ?? false,
       optimize: json['optimize'] as bool? ?? false,
+      eqPreset: json['eq_preset'] as String? ?? 'auto',
+      eqBands: json['eq_bands'] is Map<String, dynamic>
+          ? EQBands.fromJson(json['eq_bands'] as Map<String, dynamic>)
+          : const EQBands(),
       queueIndex: (json['queue_index'] as num?)?.toInt() ?? -1,
       queue: (json['queue'] as List<dynamic>? ?? const [])
           .map((e) => Track.fromJson(e as Map<String, dynamic>))

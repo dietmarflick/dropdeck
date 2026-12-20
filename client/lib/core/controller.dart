@@ -854,6 +854,22 @@ class DropDeckController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> setEQPreset(String preset, {bool enableOptimize = true}) async {
+    if (!connected) return;
+    try {
+      remotePlayerState = await api.setEQPreset(preset, enableOptimize: enableOptimize);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> setEQBands(EQBands bands, {bool enableOptimize = true}) async {
+    if (!connected) return;
+    try {
+      remotePlayerState = await api.setEQBands(bands, enableOptimize: enableOptimize);
+      notifyListeners();
+    } catch (_) {}
+  }
+
   Track? _resolveRemoteTrack(LibraryTrack item) {
     if (item.remoteTrack != null) return item.remoteTrack;
     final lt = item.localTrack;

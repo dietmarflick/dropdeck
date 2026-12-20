@@ -367,6 +367,19 @@ class ApiClient {
         if (optimize != null) 'optimize': optimize,
       });
 
+  Future<PlayerState> setEQPreset(String preset, {bool enableOptimize = true}) async =>
+      _playerAction('/api/player/mode', {
+        'eq_preset': preset,
+        if (enableOptimize) 'optimize': true,
+      });
+
+  Future<PlayerState> setEQBands(EQBands bands, {bool enableOptimize = true}) async =>
+      _playerAction('/api/player/mode', {
+        'eq_preset': 'custom',
+        'eq_bands': bands.toJson(),
+        if (enableOptimize) 'optimize': true,
+      });
+
   Future<PlayerState> queueAction(String action, {String? sha256, int? index}) async =>
       _playerAction('/api/player/queue', {
         'action': action,

@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.15.3
+
+### Fixes & Improvements
+- **5-Band Parametric Equalizer Modal with Presets & Custom Sliders**:
+  - Upgraded `MasteringStreamer` (`backend/internal/player/dsp.go`) to a 5-band parametric EQ (28 Hz sub-rumble HPF + 95 Hz Bass, 350 Hz Low-Mid, 3.2 kHz Presence, 9.5 kHz Air) with music-style presets (`auto`, `rock`, `bass`, `vocal`, `jazz`, `flat`, `custom`) and stronger rich `auto` voicing (`normMinGain` capped at `-2 dB` / static dip capped at `-1.5 dB` so loud CDs never feel quieter).
+  - Added `EQBands`, `ClampEQBands`, `eq_preset`, and `eq_bands` to `player.State`, `Manager.SetEQPreset`, `Manager.SetEQBands`, and `POST /api/player/mode`, synced live across all clients over `/api/ws`.
+  - Added an **Equalizer** button (`Icons.equalizer`) and Material 3 bottom sheet modal in the **Now Playing** screen (`client/lib/features/player/now_playing_screen.dart`) with **Off (Bit-perfect)**, preset chips, 4 live sliders (`-6.0` to `+6.0 dB` in `0.5 dB` steps), and a **Reset** action in Custom mode.
+  - Added unit tests for presets and custom band clamping in `backend/internal/player/dsp_test.go` and updated `backend/internal/player/analyzer_test.go`.
+
+---
+
 ## v0.15.2
 
 ### Fixes & Improvements

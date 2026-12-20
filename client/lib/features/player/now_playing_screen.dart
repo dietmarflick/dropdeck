@@ -282,7 +282,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 tooltip: !widget.controller.connected
                     ? 'Audio Optimize (Server playback only)'
                     : widget.controller.remotePlayerState.optimize
-                        ? 'Audio Optimize: On (Norm + Limiter + EQ)'
+                        ? 'Audio Optimize: On (${widget.controller.remotePlayerState.eqPreset})'
                         : 'Audio Optimize: Off (Bit-perfect)',
                 icon: Icon(
                   Icons.auto_fix_high,
@@ -294,6 +294,20 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     ? () => widget.controller.setOptimize(
                           !widget.controller.remotePlayerState.optimize,
                         )
+                    : null,
+              ),
+              IconButton(
+                tooltip: widget.controller.connected
+                    ? 'Equalizer preset: ${widget.controller.remotePlayerState.eqPreset}'
+                    : 'Equalizer (Server playback only)',
+                icon: Icon(
+                  Icons.equalizer,
+                  color: widget.controller.connected && widget.controller.remotePlayerState.optimize
+                      ? Theme.of(context).colorScheme.primary
+                      : Colors.white54,
+                ),
+                onPressed: widget.controller.connected
+                    ? () => _showEQPresetSheet(context)
                     : null,
               ),
               IconButton(
@@ -578,6 +592,15 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     );
   }
 
+  void _showEQPresetSheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => _EQModalSheet(controller: widget.controller),
+    );
+  }
+
   void _showQueueSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
@@ -635,6 +658,204 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+class _EQModalSheet extends StatefulWidget {
+  final DropDeckController controller;
+
+  const _EQModalSheet({required this.controller});
+
+  @override
+  State<_EQModalSheet> createState() => _EQModalSheetState();
+}
+
+class _EQModalSheetState extends State<_EQModalSheet> {
+  static const _presets = <(String, String)>[
+    ('auto', 'Auto'),
+    ('rock', 'Rock'),
+    ('bass', 'Bass'),
+    ('vocal', 'Vocal'),
+    ('jazz', 'Jazz'),
+    ('flat', 'Flat'),
+    ('custom', 'Custom'),
+  ];
+
+  late EQBands _bands;
+  late String _preset;
+  late bool _optimizeOn;
+
+  @override
+  void initState() {
+    super.initState();
+    final st = widget.controller.remotePlayerState;
+    _optimizeOn = st.optimize;
+    _preset = st.eqPreset;
+    _bands = EQBands.forPreset(st.eqPreset, custom: st.eqBands);
+  }
+
+  String _formatDb(double val) {
+    final rounded = (val * 2).round() / 2;
+    if (rounded == 0) return '0.0 dB';
+    final sign = rounded > 0 ? '+' : '';
+    return '$sign${rounded.toStringAsFixed(1)} dB';
+  }
+
+  void _selectOff() {
+    setState(() => _optimizeOn = false);
+    widget.controller.setOptimize(false);
+  }
+
+  void _selectPreset(String id) {
+    setState(() {
+      _optimizeOn = true;
+      _preset = id;
+      _bands = EQBands.forPreset(id, custom: widget.controller.remotePlayerState.eqBands);
+    });
+    if (id == 'custom') {
+      widget.controller.setEQBands(_bands, enableOptimize: true);
+    } else {
+      widget.controller.setEQPreset(id, enableOptimize: true);
+    }
+  }
+
+  void _updateBand(EQBands next, {bool commit = false}) {
+    setState(() {
+      _optimizeOn = true;
+      _preset = 'custom';
+      _bands = next;
+    });
+    if (commit) {
+      widget.controller.setEQBands(next, enableOptimize: true);
+    }
+  }
+
+  Widget _buildSlider({
+    required String label,
+    required String freq,
+    required double value,
+    required ValueChanged<double> onChanged,
+    required ValueChanged<double> onChangeEnd,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 82,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: Theme.of(context).textTheme.bodyMedium),
+                Text(
+                  freq,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Colors.white60,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Slider(
+              min: -6.0,
+              max: 6.0,
+              divisions: 24,
+              value: value.clamp(-6.0, 6.0),
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            ),
+          ),
+          SizedBox(
+            width: 62,
+            child: Text(
+              _formatDb(value),
+              textAlign: TextAlign.right,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: _optimizeOn ? Colors.white : Colors.white54,
+                  ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.equalizer, size: 22),
+                const SizedBox(width: 10),
+                Text('Equalizer', style: theme.textTheme.titleMedium),
+                const Spacer(),
+                if (_optimizeOn && _preset == 'custom')
+                  TextButton(
+                    onPressed: () => _updateBand(const EQBands(), commit: true),
+                    child: const Text('Reset'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Off'),
+                  selected: !_optimizeOn,
+                  onSelected: (_) => _selectOff(),
+                ),
+                for (final (id, label) in _presets)
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: _optimizeOn && _preset == id,
+                    onSelected: (_) => _selectPreset(id),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _buildSlider(
+              label: 'Bass',
+              freq: '95 Hz',
+              value: _bands.lowDb,
+              onChanged: (v) => _updateBand(_bands.copyWith(lowDb: v)),
+              onChangeEnd: (v) => _updateBand(_bands.copyWith(lowDb: v), commit: true),
+            ),
+            _buildSlider(
+              label: 'Low-Mid',
+              freq: '350 Hz',
+              value: _bands.mudDb,
+              onChanged: (v) => _updateBand(_bands.copyWith(mudDb: v)),
+              onChangeEnd: (v) => _updateBand(_bands.copyWith(mudDb: v), commit: true),
+            ),
+            _buildSlider(
+              label: 'Presence',
+              freq: '3.2 kHz',
+              value: _bands.presenceDb,
+              onChanged: (v) => _updateBand(_bands.copyWith(presenceDb: v)),
+              onChangeEnd: (v) => _updateBand(_bands.copyWith(presenceDb: v), commit: true),
+            ),
+            _buildSlider(
+              label: 'Air',
+              freq: '9.5 kHz',
+              value: _bands.highDb,
+              onChanged: (v) => _updateBand(_bands.copyWith(highDb: v)),
+              onChangeEnd: (v) => _updateBand(_bands.copyWith(highDb: v), commit: true),
+            ),
+          ],
+        ),
       ),
     );
   }

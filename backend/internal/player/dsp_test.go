@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/dropdeck/backend/internal/db"
 	"github.com/gopxl/beep/v2"
 )
 
@@ -65,7 +66,7 @@ func TestMasteringStreamerBypassIsBitPerfect(t *testing.T) {
 
 func TestMasteringStreamerNormalizesQuietSignal(t *testing.T) {
 	const sr = 44100
-	in := makeSine(sr, 440, 0.05, 3.0) // quiet (-26 dBFS peak, ~-29 dBFS RMS)
+	in := makeSine(sr, 1000, 0.05, 3.0) // quiet (-26 dBFS peak, ~-29 dBFS RMS)
 	src := &sliceStreamer{samples: in}
 	var enabled atomic.Bool
 	enabled.Store(true)
@@ -148,5 +149,66 @@ func TestMasteringStreamerEQAttenuatesSubRumble(t *testing.T) {
 	outRMS := rmsLevel(out[len(out)/2:])
 	if outRMS >= inRMS*0.5 {
 		t.Fatalf("expected sub-rumble HPF to attenuate 10 Hz: inRMS=%.4f outRMS=%.4f", inRMS, outRMS)
+	}
+}
+
+func TestMasteringStreamerEQPresets(t *testing.T) {
+	const sr = 44100
+	// Bass signal (60 Hz) should be noticeably louder with EQPresetBass than EQPresetFlat.
+	inBass := makeSine(sr, 60, 0.15, 0.5)
+
+	runPreset := func(preset EQPreset) float64 {
+		src := &sliceStreamer{samples: append([][2]float64(nil), inBass...)}
+		var enabled atomic.Bool
+		enabled.Store(true)
+		var params atomic.Pointer[MasteringParams]
+		params.Store(&MasteringParams{HasStatic: true, GainDB: 0, Preset: preset})
+		m := NewMasteringStreamer(src, beep.SampleRate(sr), &enabled, &params)
+		out := make([][2]float64, len(inBass))
+		n, _ := m.Stream(out)
+		return rmsLevel(out[n/2 : n])
+	}
+
+	flatRMS := runPreset(EQPresetFlat)
+	bassRMS := runPreset(EQPresetBass)
+	if bassRMS <= flatRMS*1.25 {
+		t.Fatalf("expected bass preset to boost 60 Hz over flat: flat=%.4f bass=%.4f", flatRMS, bassRMS)
+	}
+}
+
+func TestManagerSetEQPreset(t *testing.T) {
+	backend := NewNoopBackend()
+	pm := NewManager(backend, func(tr db.Track) string { return "/tmp/" + tr.SHA256 + tr.Ext })
+	defer pm.Close()
+
+	if err := pm.SetEQPreset(EQPresetRock); err != nil {
+		t.Fatalf("SetEQPreset: %v", err)
+	}
+	if pm.State().EQPreset != EQPresetRock {
+		t.Fatalf("expected eq_preset=rock, got %s", pm.State().EQPreset)
+	}
+	if backend.LastMasteringParams().Preset != EQPresetRock {
+		t.Fatalf("expected backend preset=rock, got %s", backend.LastMasteringParams().Preset)
+	}
+}
+
+func TestManagerSetEQBandsCustomClamps(t *testing.T) {
+	backend := NewNoopBackend()
+	pm := NewManager(backend, func(tr db.Track) string { return "/tmp/" + tr.SHA256 + tr.Ext })
+	defer pm.Close()
+
+	if err := pm.SetEQBands(EQBands{LowDB: 9.0, MudDB: -1.5, PresenceDB: 2.0, HighDB: -8.0}); err != nil {
+		t.Fatalf("SetEQBands: %v", err)
+	}
+	st := pm.State()
+	if st.EQPreset != EQPresetCustom {
+		t.Fatalf("expected eq_preset=custom, got %s", st.EQPreset)
+	}
+	if st.EQBands.LowDB != 6.0 || st.EQBands.HighDB != -6.0 || st.EQBands.MudDB != -1.5 || st.EQBands.PresenceDB != 2.0 {
+		t.Fatalf("unexpected clamped bands: %+v", st.EQBands)
+	}
+	got := backend.LastMasteringParams()
+	if got.Preset != EQPresetCustom || got.CustomBands.LowDB != 6.0 {
+		t.Fatalf("expected backend custom bands propagated, got %+v", got)
 	}
 }
