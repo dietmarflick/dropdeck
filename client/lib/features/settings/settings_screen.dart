@@ -34,6 +34,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _saving = false;
   bool _scanningLan = false;
   List<DiscoveredServer> _discovered = const [];
+  LibraryStats? _serverStats;
+  bool _loadingStats = false;
+  bool _lastConnected = false;
 
   @override
   void initState() {
@@ -43,13 +46,110 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _cdBitrate = cdSet.bitrateKbps;
     _tagCtrl = TextEditingController(text: cdSet.tag);
     _deviceCtrl = TextEditingController(text: cdSet.device);
+    _lastConnected = widget.controller.connected;
     if (!widget.controller.isWeb &&
         !widget.controller.connected &&
         widget.autoScanLan) {
       _scanLan();
-    } else if (widget.controller.connected && widget.controller.cdSettings == null) {
-      widget.controller.loadCdSettings();
+    } else if (widget.controller.connected) {
+      if (widget.controller.cdSettings == null) {
+        widget.controller.loadCdSettings();
+      }
+      _loadServerStats();
     }
+  }
+
+  Future<void> _loadServerStats() async {
+    if (!widget.controller.connected || _loadingStats) return;
+    setState(() => _loadingStats = true);
+    try {
+      final stats = await widget.controller.api.getLibraryStats();
+      if (mounted) {
+        setState(() {
+          _serverStats = stats;
+          _loadingStats = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loadingStats = false);
+      }
+    }
+  }
+
+  Widget _buildServerStatsSection(BuildContext context, DropDeckController c) {
+    final stats = _serverStats;
+    final metaParts = <String>[];
+    if (stats != null && stats.version.isNotEmpty) {
+      metaParts.add('v${stats.version}');
+    }
+    if (stats != null && stats.audioMode.isNotEmpty) {
+      metaParts.add('Audio: ${stats.audioMode}');
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Divider(height: 1),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const Icon(Icons.auto_fix_high, size: 18, color: Colors.white70),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      stats != null
+                          ? '${stats.totalTracks} audio files • ${stats.analyzedTracks} optimized (${stats.percent}%)'
+                          : (_loadingStats
+                              ? 'Loading server library info...'
+                              : 'Server library info unavailable'),
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                    if (metaParts.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        metaParts.join(' • '),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Colors.white60,
+                            ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Refresh server info',
+                iconSize: 18,
+                visualDensity: VisualDensity.compact,
+                onPressed: _loadingStats ? null : _loadServerStats,
+                icon: _loadingStats
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+          if (stats != null && stats.totalTracks > 0) ...[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: stats.progress,
+                minHeight: 4,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Future<void> _scanLan() async {
@@ -275,6 +375,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final servers = c.settings.servers;
         final active = c.settings.activeServer;
         final savedUrls = servers.map((s) => s.normalizedUrl).toSet();
+        if (c.connected && !_lastConnected) {
+          _lastConnected = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _loadServerStats();
+          });
+        } else if (!c.connected && _lastConnected) {
+          _lastConnected = false;
+          _serverStats = null;
+        }
 
         return ListView(
           padding: const EdgeInsets.all(20),
@@ -285,20 +394,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        c.connected ? Icons.account_circle : Icons.sync,
-                        color: c.connected ? Colors.greenAccent : Colors.amberAccent,
+                      Row(
+                        children: [
+                          Icon(
+                            c.connected ? Icons.account_circle : Icons.sync,
+                            color: c.connected ? Colors.greenAccent : Colors.amberAccent,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              c.connected
+                                  ? 'Signed in as ${c.settings.username}'
+                                  : (c.reconnecting ? 'Reconnecting...' : 'Signed out'),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          c.connected
-                              ? 'Signed in as ${c.settings.username}'
-                              : (c.reconnecting ? 'Reconnecting...' : 'Signed out'),
-                        ),
-                      ),
+                      if (c.connected) _buildServerStatsSection(context, c),
                     ],
                   ),
                 ),
@@ -324,38 +439,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        c.connected
-                            ? Icons.cloud_done
-                            : (c.reconnecting ? Icons.sync : Icons.cloud_off),
-                        color: c.connected
-                            ? Colors.greenAccent
-                            : (c.reconnecting ? Colors.amberAccent : Colors.redAccent),
+                      Row(
+                        children: [
+                          Icon(
+                            c.connected
+                                ? Icons.cloud_done
+                                : (c.reconnecting ? Icons.sync : Icons.cloud_off),
+                            color: c.connected
+                                ? Colors.greenAccent
+                                : (c.reconnecting ? Colors.amberAccent : Colors.redAccent),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              c.connected
+                                  ? 'Connected to ${active?.displayName ?? c.settings.baseUrl} as ${c.settings.username}'
+                                  : (c.reconnecting
+                                      ? 'Reconnecting to ${active?.displayName ?? c.settings.baseUrl}...'
+                                      : (c.lastError ?? 'Disconnected (local playback active)')),
+                            ),
+                          ),
+                          if (c.connected || c.reconnecting)
+                            OutlinedButton.icon(
+                              onPressed: _saving ? null : _disconnect,
+                              icon: _saving
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.link_off, size: 18),
+                              label: const Text('Disconnect'),
+                            ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          c.connected
-                              ? 'Connected to ${active?.displayName ?? c.settings.baseUrl} as ${c.settings.username}'
-                              : (c.reconnecting
-                                  ? 'Reconnecting to ${active?.displayName ?? c.settings.baseUrl}...'
-                                  : (c.lastError ?? 'Disconnected (local playback active)')),
-                        ),
-                      ),
-                      if (c.connected || c.reconnecting)
-                        OutlinedButton.icon(
-                          onPressed: _saving ? null : _disconnect,
-                          icon: _saving
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.link_off, size: 18),
-                          label: const Text('Disconnect'),
-                        ),
+                      if (c.connected) _buildServerStatsSection(context, c),
                     ],
                   ),
                 ),

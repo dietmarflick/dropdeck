@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.15.1
+
+### Fixes & Improvements
+- **Connected Server Info & Optimization Progress in Settings**:
+  - Added `TrackAnalysisStats` and `GetTrackAnalysisStats` in `backend/internal/db/db.go` returning total track count and tracks analyzed at `>= AnalysisVersion`.
+  - Added authenticated `GET /api/library/stats` endpoint (`backend/internal/server/server.go`) returning `total_tracks`, `analyzed_tracks`, `analysis_version`, `version`, and `audio_mode`, covered by `TestLibraryStatsEndpoint`.
+  - Added `LibraryStats` model (`client/lib/core/models.dart`) and `ApiClient.getLibraryStats()` (`client/lib/core/api_client.dart`).
+  - Updated the connected server card in **Settings** (`client/lib/features/settings/settings_screen.dart`, both Web and Native modes) to show total audio files, optimized count/percentage with a progress bar, server version, audio mode, and a manual refresh button.
+
+---
+
 ## v0.15.0
 
 ### Highlights
