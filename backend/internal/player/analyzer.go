@@ -13,15 +13,15 @@ import (
 )
 
 // AnalysisVersion is incremented when the analysis formula changes so older entries can be refreshed.
-const AnalysisVersion = 1
+const AnalysisVersion = 2
 
 const (
-	targetActiveRMSDB = -16.0
-	peakCeilingDB     = -1.0
+	targetActiveRMSDB = -12.5
+	peakCeilingDB     = -0.3
 	minGainDB         = -12.0
 	maxGainDB         = 9.0
-	minEQTrimDB       = -2.0
-	maxEQTrimDB       = 2.5
+	minEQTrimDB       = 0.0
+	maxEQTrimDB       = 3.5
 )
 
 func linearToDB(v float64) float64 {
@@ -53,11 +53,12 @@ func AnalyzeStreamer(src beep.Streamer, sampleRate beep.SampleRate) (db.TrackAna
 		rate = 44100
 	}
 
-	// Simple stereo band splitters for tonal balance estimation:
+	// Parallel stereo band filters for accurate tonal balance estimation (no phase-cancelled residual):
 	// - Low band:  < 250 Hz
+	// - Mid band:  bandpass centered at 1000 Hz
 	// - High band: > 4000 Hz
-	// - Mid band:  residual (total - low - high)
 	lowLP := newLowPassBiquad(rate, 250, 0.707)
+	midBP := newBandPassBiquad(rate, 1000, 0.707)
 	highHP := newHighPassBiquad(rate, 4000, 0.707)
 
 	const bufFrames = 4096
@@ -89,8 +90,8 @@ func AnalyzeStreamer(src beep.Streamer, sampleRate beep.SampleRate) (db.TrackAna
 				activeCount++
 
 				lowL, lowR := lowLP.process(l, r)
+				midL, midR := midBP.process(l, r)
 				hiL, hiR := highHP.process(l, r)
-				midL, midR := l-lowL-hiL, r-lowR-hiR
 
 				lowSum += 0.5 * (lowL*lowL + lowR*lowR)
 				midSum += 0.5 * (midL*midL + midR*midR)
@@ -126,13 +127,15 @@ func AnalyzeStreamer(src beep.Streamer, sampleRate beep.SampleRate) (db.TrackAna
 		}
 
 		// Estimate gentle tonal balance relative to mid energy.
-		// Typical balanced music has roughly -3 dB low vs mid and -10 dB high vs mid.
+		// Baselines add subtle warmth (+2.0 dB) and air (+1.8 dB), never cutting below neutral.
 		if midSum > 1e-12 {
 			lowRelDB := 10 * math.Log10(math.Max(lowSum, 1e-12)/midSum)
 			highRelDB := 10 * math.Log10(math.Max(highSum, 1e-12)/midSum)
-			// Apply a gentle 25% nudge toward balanced warmth/clarity, clamped tightly.
-			eqLowDB = clamp(1.0+(-3.0-lowRelDB)*0.25, minEQTrimDB, maxEQTrimDB)
-			eqHighDB = clamp(1.2+(-10.0-highRelDB)*0.25, minEQTrimDB, maxEQTrimDB)
+			eqLowDB = clamp(2.0+(-2.0-lowRelDB)*0.25, minEQTrimDB, maxEQTrimDB)
+			eqHighDB = clamp(1.8+(-8.0-highRelDB)*0.25, minEQTrimDB, maxEQTrimDB)
+		} else {
+			eqLowDB = 2.0
+			eqHighDB = 1.8
 		}
 	}
 
@@ -159,6 +162,23 @@ func AnalyzeFile(filePath string) (db.TrackAnalysis, error) {
 		}
 	}()
 	return AnalyzeStreamer(streamer, format.SampleRate)
+}
+
+func newBandPassBiquad(sampleRate, freq, q float64) biquad {
+	if sampleRate <= 0 || freq <= 0 || freq >= sampleRate*0.49 {
+		return biquad{b0: 1}
+	}
+	w0 := 2 * math.Pi * freq / sampleRate
+	cosW := math.Cos(w0)
+	alpha := math.Sin(w0) / (2 * q)
+	a0 := 1 + alpha
+	return biquad{
+		b0: alpha / a0,
+		b1: 0,
+		b2: -alpha / a0,
+		a1: (-2 * cosW) / a0,
+		a2: (1 - alpha) / a0,
+	}
 }
 
 func newLowPassBiquad(sampleRate, freq, q float64) biquad {

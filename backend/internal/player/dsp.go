@@ -9,17 +9,17 @@ import (
 
 const (
 	// Adaptive loudness normalization parameters.
-	normTargetRMS   = 0.1585 // ~ -16 dBFS target RMS (balanced for music)
-	normGateRMS     = 0.005  // ~ -46 dBFS noise gate so silence/fade-outs aren't boosted
-	normMinGain     = 0.2512 // -12 dB max attenuation
-	normMaxGain     = 2.8184 // +9 dB max boost
-	normRMSWindowS  = 1.5    // RMS integration window (seconds)
-	normAttackS     = 0.25   // faster gain reduction on loud passages (seconds)
-	normReleaseS    = 0.80   // gentler gain increase on quiet passages (seconds)
+	normTargetRMS  = 0.2371 // ~ -12.5 dBFS target RMS (preserves modern CD punch)
+	normGateRMS    = 0.005  // ~ -46 dBFS noise gate so silence/fade-outs aren't boosted
+	normMinGain    = 0.2512 // -12 dB max attenuation
+	normMaxGain    = 2.8184 // +9 dB max boost
+	normRMSWindowS = 1.5    // RMS integration window (seconds)
+	normAttackS    = 0.25   // faster gain reduction on loud passages (seconds)
+	normReleaseS   = 0.80   // gentler gain increase on quiet passages (seconds)
 
 	// Soft-knee peak limiter parameters.
-	limiterCeiling   = 0.8913 // -1.0 dBFS ceiling
-	limiterThreshold = 0.75   // ~ -2.5 dBFS soft-knee start
+	limiterCeiling   = 0.9661 // -0.3 dBFS ceiling
+	limiterThreshold = 0.85   // ~ -1.4 dBFS soft-knee start
 	limiterReleaseS  = 0.12   // peak envelope release (seconds)
 )
 
@@ -167,7 +167,7 @@ func NewMasteringStreamer(src beep.Streamer, sampleRate beep.SampleRate, enabled
 		params:      params,
 		currentGain: 1.0,
 		rmsSq:       normTargetRMS * normTargetRMS,
-		lastLowDB:   1.5,
+		lastLowDB:   2.0,
 		lastHighDB:  1.8,
 	}
 	m.SetSampleRate(sampleRate)
@@ -184,14 +184,14 @@ func (m *MasteringStreamer) SetSampleRate(sr beep.SampleRate) {
 		return
 	}
 	m.sampleRate = rate
-	// Subtle CD remastering EQ curve:
+	// Rich CD remastering EQ curve:
 	// - 28 Hz HPF (remove sub-rumble / DC offset)
-	// - 110 Hz +1.5 dB low shelf (subtle warmth/body)
-	// - 3.2 kHz -0.8 dB gentle dip (reduce digital harshness)
-	// - 10.5 kHz +1.8 dB high shelf (gentle air/clarity)
+	// - 110 Hz +2.0 dB low shelf (warmth/body)
+	// - 3.2 kHz neutral (preserve vocal & piano presence)
+	// - 10.5 kHz +1.8 dB high shelf (air/clarity)
 	m.filters[0] = newHighPassBiquad(rate, 28, 0.707)
-	m.filters[1] = newLowShelfBiquad(rate, 110, 1.5, 0.707)
-	m.filters[2] = newPeakingBiquad(rate, 3200, -0.8, 1.4)
+	m.filters[1] = newLowShelfBiquad(rate, 110, 2.0, 0.707)
+	m.filters[2] = newPeakingBiquad(rate, 3200, 0.0, 1.4)
 	m.filters[3] = newHighShelfBiquad(rate, 10500, 1.8, 0.707)
 
 	m.rmsCoeff = 1 - math.Exp(-1/(rate*normRMSWindowS))
@@ -234,7 +234,7 @@ func (m *MasteringStreamer) Stream(samples [][2]float64) (int, bool) {
 	}
 
 	// Update shelf EQ coefficients if per-track static curve changed.
-	lowDB := 1.5
+	lowDB := 2.0
 	highDB := 1.8
 	if p.HasStatic {
 		lowDB = p.EQLowDB
