@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.15.2
+
+### Fixes & Improvements
+- **Audio Optimize v2 Loudness & EQ Tuning**:
+  - Bumped `AnalysisVersion` from `1` to `2` in `backend/internal/player/analyzer.go` so existing servers automatically re-analyze their library in the background with updated parameters.
+  - Raised target active RMS loudness from `-16.0` to `-12.5 dBFS` and peak ceiling from `-1.0` to `-0.3 dBFS` (`analyzer.go` and `dsp.go`) so modern CD masters preserve their natural volume and punch instead of sounding quieter and thinner against bit-perfect playback.
+  - Replaced phase-shifted residual mid-band subtraction in `AnalyzeStreamer` with a parallel bandpass biquad centered at `1000 Hz` for accurate tonal balance estimation.
+  - Clamped per-track shelf EQ trims to `[0.0, +3.5] dB` (baselines `+2.0 dB` low warmth / `+1.8 dB` air) so bass and air are never cut below neutral, and removed the `-0.8 dB` dip at `3.2 kHz` in `dsp.go` to preserve vocal and piano presence.
+
+---
+
 ## v0.15.1
 
 ### Fixes & Improvements
