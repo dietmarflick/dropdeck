@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-line installer and updater for the DropDeck backend (Linux arm64 / amd64).
+# One-line installer and updater for the DropDeck backend (Linux arm64 / amd64 / armv7).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/dietmarflick/dropdeck/main/deploy/install-latest.sh | sudo bash
 # Optional env vars:
@@ -33,11 +33,14 @@ case "${ARCH_RAW}" in
   aarch64|arm64)
     ASSET_NAME="dropdeck-linux-arm64"
     ;;
+  armv7l|armv7)
+    ASSET_NAME="dropdeck-linux-armv7"
+    ;;
   x86_64|amd64)
     ASSET_NAME="dropdeck-linux-amd64"
     ;;
   *)
-    echo "Error: unsupported CPU architecture '${ARCH_RAW}' (supported: arm64/aarch64, x86_64/amd64)." >&2
+    echo "Error: unsupported CPU architecture '${ARCH_RAW}' (supported: arm64/aarch64, armv7l/armv7, x86_64/amd64)." >&2
     exit 1
     ;;
 esac

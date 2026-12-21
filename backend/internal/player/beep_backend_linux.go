@@ -66,7 +66,7 @@ type alsaLib struct {
 	handle        uintptr
 	sndPCMOpen    func(pcm *uintptr, name string, stream int32, mode int32) int32
 	sndPCMSetPars func(pcm uintptr, format int32, access int32, channels uint32, rate uint32, softResample int32, latency uint32) int32
-	sndPCMWritei  func(pcm uintptr, buffer unsafe.Pointer, size uint64) int64
+	sndPCMWritei  func(pcm uintptr, buffer unsafe.Pointer, size uint) int
 	sndPCMPrepare func(pcm uintptr) int32
 	sndPCMDrop    func(pcm uintptr) int32
 	sndPCMClose   func(pcm uintptr) int32
@@ -385,10 +385,10 @@ func (b *BeepBackend) streamLoop(src beep.Streamer, stopCh, doneCh chan struct{}
 				} else {
 					bufPtr = unsafe.Pointer(&pcmBuf16[offset*2])
 				}
-				written := b.alsa.sndPCMWritei(b.pcm, bufPtr, uint64(n-offset))
+				written := b.alsa.sndPCMWritei(b.pcm, bufPtr, uint(n-offset))
 				if written < 0 {
 					b.alsa.sndPCMPrepare(b.pcm)
-					written = b.alsa.sndPCMWritei(b.pcm, bufPtr, uint64(n-offset))
+					written = b.alsa.sndPCMWritei(b.pcm, bufPtr, uint(n-offset))
 					if written <= 0 {
 						break
 					}
