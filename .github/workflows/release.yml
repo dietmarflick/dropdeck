@@ -81,7 +81,7 @@ jobs:
           mkdir -p ../dist
           GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../dist/dropdeck-linux-arm64 ./cmd/dropdeck
           GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/dropdeck-linux-amd64 ./cmd/dropdeck
-          GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o ../dist/dropdeck-linux-armv7 ./cmd/dropdeck
+          GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w -I /lib/ld-linux-armhf.so.3" -o ../dist/dropdeck-linux-armv7 ./cmd/dropdeck
 
       - name: Upload backend artifacts
         uses: actions/upload-artifact@v4
