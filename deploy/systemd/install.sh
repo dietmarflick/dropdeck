@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Install or update DropDeck as a systemd service on Raspberry Pi / Debian Linux.
-# Usage: sudo ./install.sh [/path/to/dropdeck-linux-arm64]
+# Usage: sudo ./install.sh [/path/to/dropdeck-binary]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BINARY_SRC="${1:-}"
@@ -18,11 +18,33 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 if [[ -z "${BINARY_SRC}" ]]; then
-  for candidate in \
-    "${SCRIPT_DIR}/../../dist/dropdeck-linux-arm64" \
-    "${SCRIPT_DIR}/../../backend/bin/dropdeck-linux-arm64" \
-    "./dropdeck-linux-arm64" \
-    "./dropdeck"; do
+  ARCH_RAW="$(uname -m)"
+  case "${ARCH_RAW}" in
+    aarch64|arm64)
+      ASSET_NAME="dropdeck-linux-arm64"
+      ;;
+    armv7l|armv7)
+      ASSET_NAME="dropdeck-linux-armv7"
+      ;;
+    x86_64|amd64)
+      ASSET_NAME="dropdeck-linux-amd64"
+      ;;
+    *)
+      ASSET_NAME=""
+      ;;
+  esac
+
+  CANDIDATES=()
+  if [[ -n "${ASSET_NAME}" ]]; then
+    CANDIDATES+=(
+      "${SCRIPT_DIR}/../../dist/${ASSET_NAME}"
+      "${SCRIPT_DIR}/../../backend/bin/${ASSET_NAME}"
+      "./${ASSET_NAME}"
+    )
+  fi
+  CANDIDATES+=("./dropdeck")
+
+  for candidate in "${CANDIDATES[@]}"; do
     if [[ -f "${candidate}" ]]; then
       BINARY_SRC="${candidate}"
       break
@@ -32,7 +54,7 @@ fi
 
 if [[ -z "${BINARY_SRC}" || ! -f "${BINARY_SRC}" ]]; then
   echo "Error: DropDeck binary not found. Pass its path as the first argument:" >&2
-  echo "  sudo $0 /path/to/dropdeck-linux-arm64" >&2
+  echo "  sudo $0 /path/to/${ASSET_NAME:-dropdeck-binary}" >&2
   exit 1
 fi
 

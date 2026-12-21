@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.15.4
+
+### Fixes & Improvements
+- **Raspberry Pi 2 (`linux/armv7`) Release Support**:
+  - Extended `.github/workflows/release.yml` to build, upload, checksum, and publish `dropdeck-linux-armv7` (`CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7`).
+  - Fixed a 32-bit ALSA FFI ABI mismatch in `backend/internal/player/beep_backend_linux.go` by changing `sndPCMWritei` from `uint64`/`int64` to `uint`/`int` to match C `snd_pcm_uframes_t` / `snd_pcm_sframes_t` (`unsigned long` / `long`) on both 32-bit and 64-bit Linux.
+  - Updated `deploy/install-latest.sh` to map `armv7l`/`armv7` to `dropdeck-linux-armv7` automatically.
+  - Updated `deploy/systemd/install.sh` to auto-detect `arm64`, `armv7`, and `amd64` via `uname -m` when no binary path argument is passed.
+
+---
+
 ## v0.15.3
 
 ### Fixes & Improvements
