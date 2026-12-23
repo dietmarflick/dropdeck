@@ -33,6 +33,15 @@ type State struct {
 	EQBands      EQBands    `json:"eq_bands"`
 	QueueIndex   int        `json:"queue_index"`
 	Queue        []db.Track `json:"queue"`
+	ServerTimeMs int64      `json:"server_time_ms"`
+}
+
+// CommandEvent describes a playback state-changing command for multi-room leader propagation.
+type CommandEvent struct {
+	Action     string     `json:"action"`
+	PositionMs int64      `json:"position_ms"`
+	State      State      `json:"state"`
+	IssuedAtMs int64      `json:"issued_at_ms"`
 }
 
 // Player defines the server-side audio playback and queue control contract.

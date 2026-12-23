@@ -1,5 +1,23 @@
 # Release Notes
 
+## v0.16.0
+
+### Highlights
+- **Server-to-Server Sync & Deletion Tombstones**:
+  - Added pure-Go pull sync (`backend/internal/sync/service.go`) allowing the active server to sync tracks, cover art, playlists, starred tracks, hidden items, and optional radio favorites / audio analysis cache directly to another DropDeck instance without duplicating files.
+  - Added `sync_peers` and `sync_tombstones` SQLite tables (`backend/internal/db/db.go`, `backend/internal/db/sync.go`) to track paired servers and record deletions indefinitely so deleted items are never re-synced back; re-uploading or re-adding clears the matching tombstone.
+  - Supports three deletion policies for tracks hard-deleted on the source server: **Hide on target (soft delete, default)**, **Skip only**, and **Hard delete on target (mirror)**.
+  - Added `/api/sync/{clock,manifest,peers,peers/{id},pull,cancel}` endpoints (`backend/internal/server/sync.go`), OpenAPI documentation, and real-time `sync_state` WebSocket updates.
+- **Multi-Room Synced Playback (Leader–Follower)**:
+  - Added `/api/sync/multiroom` and `/api/sync/multiroom/command` with NTP-style `/api/sync/clock` offset estimation, scheduled `play_at_ms` start, 2-second heartbeats, and `250ms` drift correction with 2-heartbeat confirmation.
+  - Added `ServerTimeMs`, `LoadQueueAt`, and `SetOnCommand` hooks in `backend/internal/player/manager.go` and real-time `multiroom_state` WebSocket updates.
+  - Added a **Sync** button, live progress bar, **Synced** badge, and **Play on both (multi-room sync)** toggle to saved server tiles in **Settings** (`client/lib/features/settings/settings_screen.dart`), plus `SyncOptionsDialog`.
+- **Cross-Server Playback Transfer (Handoff)**:
+  - Added `POST /api/player/transfer` to transfer queue, playback modes, EQ settings, and exact playback position to another server, skipping any unsynced tracks gracefully.
+  - Added `TransferPlaybackDialog` when switching servers in **Settings** while a track is playing or paused, with **Transfer & Resume**, **Play on Both**, **Switch Only**, and **Cancel** options.
+
+---
+
 ## v0.15.4
 
 ### Fixes & Improvements

@@ -20,11 +20,15 @@ class WsClient {
 
   final _stateController = StreamController<PlayerState>.broadcast();
   final _cdStateController = StreamController<CdState>.broadcast();
+  final _syncStateController = StreamController<SyncStateSnapshot>.broadcast();
+  final _multiRoomController = StreamController<MultiRoomSnapshot>.broadcast();
   final _libraryUpdates = StreamController<String>.broadcast();
   final _connectedController = StreamController<bool>.broadcast();
 
   Stream<PlayerState> get playerStateStream => _stateController.stream;
   Stream<CdState> get cdStateStream => _cdStateController.stream;
+  Stream<SyncStateSnapshot> get syncStateStream => _syncStateController.stream;
+  Stream<MultiRoomSnapshot> get multiRoomStateStream => _multiRoomController.stream;
   Stream<String> get libraryUpdatedStream => _libraryUpdates.stream;
   Stream<bool> get connectedStream => _connectedController.stream;
 
@@ -93,6 +97,10 @@ class WsClient {
             _stateController.add(PlayerState.fromJson(data));
           } else if (type == 'cd_state' && data != null) {
             _cdStateController.add(CdState.fromJson(data));
+          } else if (type == 'sync_state' && data != null) {
+            _syncStateController.add(SyncStateSnapshot.fromJson(data));
+          } else if (type == 'multiroom_state' && data != null) {
+            _multiRoomController.add(MultiRoomSnapshot.fromJson(data));
           } else if (type == 'library_updated' && data != null) {
             final sha = data['sha256'] as String? ?? '';
             if (sha.isNotEmpty) _libraryUpdates.add(sha);
@@ -138,6 +146,8 @@ class WsClient {
     disconnect();
     _stateController.close();
     _cdStateController.close();
+    _syncStateController.close();
+    _multiRoomController.close();
     _libraryUpdates.close();
     _connectedController.close();
   }

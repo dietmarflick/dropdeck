@@ -670,6 +670,100 @@ class ApiClient {
     return PlayerState.fromJson(_decode(resp));
   }
 
+  Future<SyncStateSnapshot> getSyncPeers() async {
+    final resp = await http.get(_uri('/api/sync/peers'), headers: _headers);
+    return SyncStateSnapshot.fromJson(_decode(resp));
+  }
+
+  Future<void> deleteSyncPeer(String peerId) async {
+    final resp = await http.delete(
+      _uri('/api/sync/peers/${Uri.encodeComponent(peerId)}'),
+      headers: _headers,
+    );
+    _decode(resp);
+  }
+
+  Future<SyncJobState> startPullSync({
+    required String targetBaseUrl,
+    required String targetToken,
+    required String peerId,
+    required String sourceUrl,
+    required String sourceToken,
+    required String sourceName,
+    SyncOptions options = const SyncOptions(),
+  }) async {
+    final cleanTarget = targetBaseUrl.replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$cleanTarget/api/sync/pull');
+    final resp = await http.post(
+      uri,
+      headers: {
+        'Content-Type': 'application/json',
+        if (targetToken.isNotEmpty) 'Authorization': 'Bearer $targetToken',
+      },
+      body: jsonEncode({
+        'peer_id': peerId,
+        'source_url': sourceUrl.replaceAll(RegExp(r'/+$'), ''),
+        'source_token': sourceToken,
+        'source_name': sourceName,
+        'include_playlists': options.includePlaylists,
+        'include_stars': options.includeStars,
+        'include_hidden': options.includeHidden,
+        'include_radio': options.includeRadio,
+        'include_analysis': options.includeAnalysis,
+        'deletion_mode': options.deletionMode.value,
+      }),
+    );
+    return SyncJobState.fromJson(_decode(resp));
+  }
+
+  Future<void> cancelSync() async {
+    final resp = await http.post(_uri('/api/sync/cancel'), headers: _headers);
+    _decode(resp);
+  }
+
+  Future<MultiRoomSnapshot> setMultiRoom(List<String> peerIds, bool enabled) async {
+    final resp = await http.post(
+      _uri('/api/sync/multiroom'),
+      headers: _headers,
+      body: jsonEncode({
+        'peer_ids': peerIds,
+        'enabled': enabled,
+      }),
+    );
+    return MultiRoomSnapshot.fromJson(_decode(resp));
+  }
+
+  Future<TransferPlaybackResult> transferPlayback({
+    required List<String> trackSha256s,
+    required int startIndex,
+    required int positionMs,
+    required bool resume,
+    bool? shuffle,
+    String? repeat,
+    bool? gapless,
+    bool? optimize,
+    String? eqPreset,
+    List<double>? eqBands,
+  }) async {
+    final resp = await http.post(
+      _uri('/api/player/transfer'),
+      headers: _headers,
+      body: jsonEncode({
+        'track_sha256s': trackSha256s,
+        'start_index': startIndex,
+        'position_ms': positionMs,
+        'resume': resume,
+        if (shuffle != null) 'shuffle': shuffle,
+        if (repeat != null) 'repeat': repeat,
+        if (gapless != null) 'gapless': gapless,
+        if (optimize != null) 'optimize': optimize,
+        if (eqPreset != null) 'eq_preset': eqPreset,
+        if (eqBands != null) 'eq_bands': eqBands,
+      }),
+    );
+    return TransferPlaybackResult.fromJson(_decode(resp));
+  }
+
   Map<String, dynamic> _decode(http.Response resp) =>
       _decodeRaw(resp.statusCode, resp.body);
 

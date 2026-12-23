@@ -35,6 +35,8 @@ tags:
     description: Optical CD drive status, playback, metadata lookup, and ripping
   - name: Radio
     description: Internet radio search, favourites, and playback
+  - name: Sync
+    description: Server-to-server library sync, tombstones, and multi-room playback
   - name: WebSocket
     description: Real-time state synchronization stream
   - name: Docs
@@ -1628,6 +1630,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebSocketEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/player/transfer:
+    post:
+      tags: [Player]
+      summary: Transfer playback queue and position from another server
+      responses:
+        '200':
+          description: Playback transferred
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/sync/clock:
+    get:
+      tags: [Sync]
+      summary: Get server Unix timestamp in milliseconds for clock sync
+      responses:
+        '200':
+          description: Server clock timestamp
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/sync/manifest:
+    get:
+      tags: [Sync]
+      summary: Export library, tombstone, and optional user data manifest for sync
+      responses:
+        '200':
+          description: Sync manifest
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/sync/peers:
+    get:
+      tags: [Sync]
+      summary: List paired sync peers and current sync job state
+      responses:
+        '200':
+          description: Sync peers and job state
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/sync/peers/{id}:
+    delete:
+      tags: [Sync]
+      summary: Unpair a sync peer server
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Peer removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/sync/pull:
+    post:
+      tags: [Sync]
+      summary: Start one-way pull sync from a source DropDeck server
+      responses:
+        '202':
+          description: Sync job started
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Sync already in progress
+
+  /api/sync/cancel:
+    post:
+      tags: [Sync]
+      summary: Cancel active sync job
+      responses:
+        '200':
+          description: Cancellation requested
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/sync/multiroom:
+    post:
+      tags: [Sync]
+      summary: Enable or disable multi-room playback for peer servers
+      responses:
+        '200':
+          description: Updated multi-room state
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/sync/multiroom/command:
+    post:
+      tags: [Sync]
+      summary: Execute a playback or heartbeat command from a multi-room leader
+      responses:
+        '200':
+          description: Command applied
         '401':
           $ref: '#/components/responses/Unauthorized'
 

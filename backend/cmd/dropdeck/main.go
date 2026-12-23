@@ -22,6 +22,7 @@ import (
 	"github.com/dropdeck/backend/internal/playlist"
 	"github.com/dropdeck/backend/internal/radio"
 	"github.com/dropdeck/backend/internal/server"
+	ddsync "github.com/dropdeck/backend/internal/sync"
 	"github.com/dropdeck/backend/internal/ws"
 )
 
@@ -178,10 +179,43 @@ func main() {
 		log.Printf("DropDeck LAN discovery listening on udp :%d", disco.Port())
 	}
 
+	syncSvc := ddsync.NewService(store, libSvc, plSvc, pm)
+	defer syncSvc.Close()
+	syncSvc.SetOnLibraryUpdated(hub.BroadcastLibraryUpdated)
+	hub.SetSyncStateProvider(
+		func() any { return syncSvc.State(context.Background()) },
+		func() (<-chan any, func()) {
+			src, unsub := syncSvc.Subscribe()
+			out := make(chan any, 16)
+			go func() {
+				defer close(out)
+				for st := range src {
+					out <- st
+				}
+			}()
+			return out, unsub
+		},
+	)
+	hub.SetMultiRoomStateProvider(
+		func() any { return syncSvc.MultiRoomState(context.Background()) },
+		func() (<-chan any, func()) {
+			src, unsub := syncSvc.SubscribeMultiRoom()
+			out := make(chan any, 16)
+			go func() {
+				defer close(out)
+				for st := range src {
+					out <- st
+				}
+			}()
+			return out, unsub
+		},
+	)
+
 	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, audioMode)
 	srv.SetCDService(cdSvc)
 	srv.SetLyricsService(lyricsSvc)
 	srv.SetRadioService(radioSvc)
+	srv.SetSyncService(syncSvc)
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

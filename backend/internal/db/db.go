@@ -297,6 +297,31 @@ CREATE TABLE IF NOT EXISTS user_radio_favorites (
 	PRIMARY KEY (username, station_uuid)
 );
 
+CREATE TABLE IF NOT EXISTS sync_peers (
+	id                TEXT PRIMARY KEY,
+	name              TEXT NOT NULL DEFAULT '',
+	base_url          TEXT NOT NULL,
+	auth_token        TEXT NOT NULL DEFAULT '',
+	last_synced_at    DATETIME,
+	last_status       TEXT NOT NULL DEFAULT 'idle',
+	synced_count      INTEGER NOT NULL DEFAULT 0,
+	total_count       INTEGER NOT NULL DEFAULT 0,
+	last_error        TEXT NOT NULL DEFAULT '',
+	multiroom_enabled INTEGER NOT NULL DEFAULT 0,
+	deletion_mode     TEXT NOT NULL DEFAULT 'hide',
+	updated_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+	entity_type      TEXT NOT NULL,
+	entity_id        TEXT NOT NULL,
+	scope            TEXT NOT NULL DEFAULT '',
+	deleted_at       DATETIME NOT NULL,
+	deleted_by       TEXT NOT NULL DEFAULT '',
+	origin_server_id TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (entity_type, entity_id, scope)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
 CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_by ON tracks(uploaded_by);
@@ -305,6 +330,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_user_stars_username ON user_stars(username);
 CREATE INDEX IF NOT EXISTS idx_user_hidden_items_username ON user_hidden_items(username);
 CREATE INDEX IF NOT EXISTS idx_user_radio_favorites_username ON user_radio_favorites(username);
+CREATE INDEX IF NOT EXISTS idx_sync_tombstones_type ON sync_tombstones(entity_type);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
@@ -519,6 +545,10 @@ func (s *Store) InsertTrack(ctx context.Context, t Track) (Track, error) {
 	if err != nil {
 		return Track{}, err
 	}
+	_, _ = tx.ExecContext(ctx,
+		`DELETE FROM sync_tombstones WHERE entity_type = ? AND entity_id = ? AND scope = ''`,
+		TombstoneTrack, strings.ToLower(strings.TrimSpace(t.SHA256)),
+	)
 	if err := tx.Commit(); err != nil {
 		return Track{}, err
 	}
@@ -1184,6 +1214,15 @@ func (s *Store) deleteTracksWhere(ctx context.Context, where string, args []any)
 		if _, err := tx.ExecContext(ctx, deleteQuery, args...); err != nil {
 			return nil, err
 		}
+		deletedAt := time.Now().UTC().Format(time.RFC3339Nano)
+		for _, t := range deleted {
+			_, _ = tx.ExecContext(ctx, `
+				INSERT INTO sync_tombstones(entity_type, entity_id, scope, deleted_at, deleted_by, origin_server_id)
+				VALUES (?, ?, '', ?, '', '')
+				ON CONFLICT(entity_type, entity_id, scope) DO UPDATE SET deleted_at = excluded.deleted_at`,
+				TombstoneTrack, strings.ToLower(strings.TrimSpace(t.SHA256)), deletedAt,
+			)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -1208,12 +1247,24 @@ func (s *Store) SetTrackStar(ctx context.Context, username, sha256 string, starr
 			ON CONFLICT(username, track_sha256) DO UPDATE SET starred_at = CURRENT_TIMESTAMP`,
 			username, sha,
 		)
+		if err == nil {
+			_ = s.ClearTombstone(ctx, TombstoneStar, sha, username)
+		}
 		return err
 	}
 	_, err := s.db.ExecContext(ctx,
 		`DELETE FROM user_stars WHERE username = ? AND track_sha256 = ?`,
 		username, sha,
 	)
+	if err == nil {
+		_ = s.RecordTombstone(ctx, SyncTombstone{
+			EntityType: TombstoneStar,
+			EntityID:   sha,
+			Scope:      username,
+			DeletedAt:  time.Now().UTC(),
+			DeletedBy:  username,
+		})
+	}
 	return err
 }
 
@@ -1408,6 +1459,7 @@ func (s *Store) AddHiddenItem(ctx context.Context, username string, raw HiddenIt
 	if err != nil {
 		return HiddenItem{}, err
 	}
+	_ = s.ClearTombstone(ctx, TombstoneHidden, it.Kind+":"+it.Key, username)
 
 	var stored HiddenItem
 	err = s.db.QueryRowContext(ctx, `
@@ -1437,6 +1489,15 @@ func (s *Store) DeleteHiddenItem(ctx context.Context, username string, raw Hidde
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		_ = s.RecordTombstone(ctx, SyncTombstone{
+			EntityType: TombstoneHidden,
+			EntityID:   it.Kind + ":" + it.Key,
+			Scope:      username,
+			DeletedAt:  time.Now().UTC(),
+			DeletedBy:  username,
+		})
+	}
 	return n > 0, nil
 }
 
@@ -1580,6 +1641,9 @@ func (s *Store) UpsertRadioFavorite(ctx context.Context, username string, st Rad
 		strings.TrimSpace(st.Codec),
 		st.Bitrate,
 	)
+	if err == nil {
+		_ = s.ClearTombstone(ctx, TombstoneRadioFavorite, uuid, username)
+	}
 	return err
 }
 
@@ -1594,6 +1658,15 @@ func (s *Store) DeleteRadioFavorite(ctx context.Context, username, stationUUID s
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		_ = s.RecordTombstone(ctx, SyncTombstone{
+			EntityType: TombstoneRadioFavorite,
+			EntityID:   uuid,
+			Scope:      username,
+			DeletedAt:  time.Now().UTC(),
+			DeletedBy:  username,
+		})
+	}
 	return n > 0, nil
 }
 

@@ -133,10 +133,16 @@ class DropDeckController extends ChangeNotifier {
   final Map<String, RadioStation> _knownRadioStations = {};
   List<RadioCountry>? _radioCountriesCache;
 
+  // Server-to-server sync & multi-room state (updated reactively via WebSocket)
+  SyncStateSnapshot syncState = const SyncStateSnapshot();
+  MultiRoomSnapshot multiRoomState = const MultiRoomSnapshot();
+
   StreamSubscription? _stateSub;
   StreamSubscription? _wsConnSub;
   StreamSubscription? _libSub;
   StreamSubscription? _cdSub;
+  StreamSubscription? _syncSub;
+  StreamSubscription? _mrSub;
 
   DropDeckController({
     ApiClient? apiClient,
@@ -165,6 +171,14 @@ class DropDeckController extends ChangeNotifier {
       cdState = st;
       notifyListeners();
     });
+    _syncSub = ws.syncStateStream.listen((st) {
+      syncState = st;
+      notifyListeners();
+    });
+    _mrSub = ws.multiRoomStateStream.listen((st) {
+      multiRoomState = st;
+      notifyListeners();
+    });
     _wsConnSub = ws.connectedStream.listen((c) {
       connected = c;
       reconnecting = !c && ws.shouldReconnect;
@@ -180,6 +194,7 @@ class DropDeckController extends ChangeNotifier {
         unawaited(refreshRadioFavorites());
         unawaited(refreshCdState());
         unawaited(loadCdSettings());
+        unawaited(refreshSyncPeers());
       } else {
         _clearRemoteContextQueue();
         if (!reconnecting) {
@@ -187,6 +202,8 @@ class DropDeckController extends ChangeNotifier {
           remoteTracks = const [];
           loadingRemoteLibrary = false;
           cdState = const CdState();
+          syncState = const SyncStateSnapshot();
+          multiRoomState = const MultiRoomSnapshot();
           radioFavorites = const [];
           _radioFavoriteUuids = {};
         }
@@ -2569,6 +2586,186 @@ class DropDeckController extends ChangeNotifier {
     backgroundSync.setEnabled(connected, tracks: localTracks);
   }
 
+  Future<void> refreshSyncPeers() async {
+    if (!connected) return;
+    try {
+      syncState = await api.getSyncPeers();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Finds the sync peer entry matching [profile] (checks current server's sync list).
+  SyncPeer? syncPeerForProfile(ServerProfile profile) {
+    return syncState.peerByIdOrUrl(profile.id, profile.normalizedUrl);
+  }
+
+  /// Starts a one-way server-to-server pull sync from the active server into [target].
+  /// Authenticates to [target] directly, then asks [target] to pull from the active server.
+  Future<void> startSyncToProfile(
+    ServerProfile target, {
+    SyncOptions options = const SyncOptions(),
+  }) async {
+    if (!connected) {
+      throw StateError('Connect to a source server before syncing');
+    }
+    final active = settings.activeServer;
+    final sourceUrl = settings.baseUrl;
+    final sourceToken = settings.token;
+    final sourceName = active?.displayName ?? sourceUrl;
+    final sourceId = active?.id ?? sourceUrl;
+
+    // Login to the target server using a temporary client so we don't disrupt the active session.
+    final targetApi = ApiClient(baseUrl: target.normalizedUrl);
+    final targetToken = await targetApi.login(target.username, target.password);
+
+    // Start pull on the target server (source = active server).
+    await api.startPullSync(
+      targetBaseUrl: target.normalizedUrl,
+      targetToken: targetToken,
+      peerId: sourceId,
+      sourceUrl: sourceUrl,
+      sourceToken: sourceToken,
+      sourceName: sourceName,
+      options: options,
+    );
+
+    // Also record the target as a known peer on the active server by initiating a
+    // metadata-light refresh or optimistic state so Settings can show status immediately.
+    syncState = SyncStateSnapshot(
+      job: SyncJobState(
+        status: 'transferring',
+        peerId: target.id,
+        peerName: target.displayName,
+        peerUrl: target.normalizedUrl,
+      ),
+      peers: syncState.peers,
+    );
+    notifyListeners();
+
+    // Poll target server briefly until completed so the active server can track completion.
+    unawaited(_watchTargetSync(targetApi, target, sourceId, sourceUrl, sourceToken, sourceName));
+  }
+
+  Future<void> _watchTargetSync(
+    ApiClient targetApi,
+    ServerProfile target,
+    String sourceId,
+    String sourceUrl,
+    String sourceToken,
+    String sourceName,
+  ) async {
+    for (var i = 0; i < 600; i++) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      try {
+        final snap = await targetApi.getSyncPeers();
+        final job = snap.job;
+        syncState = SyncStateSnapshot(
+          job: SyncJobState(
+            status: job.status,
+            peerId: target.id,
+            peerName: target.displayName,
+            peerUrl: target.normalizedUrl,
+            totalTracks: job.totalTracks,
+            syncedTracks: job.syncedTracks,
+            skippedTracks: job.skippedTracks,
+            hiddenTracks: job.hiddenTracks,
+            deletedTracks: job.deletedTracks,
+            totalBytes: job.totalBytes,
+            transferredBytes: job.transferredBytes,
+            currentTrack: job.currentTrack,
+            error: job.error,
+          ),
+          peers: [
+            ...syncState.peers.where((p) => p.id != target.id),
+            SyncPeer(
+              id: target.id,
+              name: target.displayName,
+              baseUrl: target.normalizedUrl,
+              lastStatus: job.status == 'completed' ? 'completed' : job.status,
+              lastSyncedAt: job.status == 'completed' ? DateTime.now().toUtc() : null,
+              syncedCount: job.syncedTracks,
+              totalCount: job.totalTracks,
+              lastError: job.error,
+            ),
+          ],
+        );
+        notifyListeners();
+        if (!job.isActive) {
+          // If completed, also register target on active server as a ready multi-room peer.
+          if (job.status == 'completed' && connected) {
+            try {
+              await api.startPullSync(
+                targetBaseUrl: settings.baseUrl,
+                targetToken: settings.token,
+                peerId: target.id,
+                sourceUrl: target.normalizedUrl,
+                sourceToken: targetApi.token ?? '',
+                sourceName: target.displayName,
+                options: const SyncOptions(
+                  includePlaylists: false,
+                  includeStars: false,
+                  includeHidden: false,
+                  deletionMode: SyncDeletionMode.skip,
+                ),
+              );
+            } catch (_) {}
+          }
+          break;
+        }
+      } catch (_) {
+        break;
+      }
+    }
+  }
+
+  Future<void> toggleMultiRoomPeer(String peerId, bool enabled) async {
+    if (!connected) return;
+    multiRoomState = await api.setMultiRoom([peerId], enabled);
+    await refreshSyncPeers();
+    notifyListeners();
+  }
+
+  Future<TransferPlaybackResult?> switchAndTransferPlayback(
+    ServerProfile target, {
+    required bool resumeOnTarget,
+    required bool keepPlayingSource,
+  }) async {
+    final prevState = remotePlayerState;
+    final shas = prevState.queue.map((t) => t.sha256).toList();
+    final startIdx = prevState.queueIndex < 0 ? 0 : prevState.queueIndex;
+    final posMs = prevState.positionMs;
+    final startedAt = DateTime.now();
+
+    final ok = await connectToServer(
+      target.id,
+      stopRemotePlayback: !keepPlayingSource,
+    );
+    if (!ok || !connected) return null;
+    if (shas.isEmpty) return null;
+
+    final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+    final adjustedPos = prevState.isPlaying ? posMs + elapsedMs : posMs;
+    try {
+      final result = await api.transferPlayback(
+        trackSha256s: shas,
+        startIndex: startIdx,
+        positionMs: adjustedPos < 0 ? 0 : adjustedPos,
+        resume: resumeOnTarget,
+        shuffle: prevState.shuffle,
+        repeat: prevState.repeat,
+        gapless: prevState.gapless,
+        optimize: prevState.optimize,
+        eqPreset: prevState.eqPreset,
+        eqBands: prevState.eqBands.toList(),
+      );
+      remotePlayerState = result.state;
+      notifyListeners();
+      return result;
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   void dispose() {
     backgroundSync.removeListener(notifyListeners);
@@ -2581,6 +2778,8 @@ class DropDeckController extends ChangeNotifier {
     _wsConnSub?.cancel();
     _libSub?.cancel();
     _cdSub?.cancel();
+    _syncSub?.cancel();
+    _mrSub?.cancel();
     ws.dispose();
     super.dispose();
   }
