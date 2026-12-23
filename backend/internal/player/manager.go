@@ -437,6 +437,7 @@ func (m *Manager) Pause() error {
 			m.status = StatusPaused
 			m.mu.Unlock()
 			m.notify()
+			m.emitCommand("pause")
 			return nil
 		}
 		if err := m.backend.Pause(); err != nil {
@@ -462,6 +463,7 @@ func (m *Manager) Resume() error {
 			}
 			m.mu.Unlock()
 			m.notify()
+			m.emitCommand("resume")
 			return nil
 		}
 		if err := m.backend.Resume(); err != nil {

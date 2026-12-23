@@ -721,13 +721,22 @@ class ApiClient {
     _decode(resp);
   }
 
-  Future<MultiRoomSnapshot> setMultiRoom(List<String> peerIds, bool enabled) async {
+  Future<MultiRoomSnapshot> setMultiRoom(
+    List<String> peerIds,
+    bool enabled, {
+    String? peerName,
+    String? peerUrl,
+    String? peerToken,
+  }) async {
     final resp = await http.post(
       _uri('/api/sync/multiroom'),
       headers: _headers,
       body: jsonEncode({
         'peer_ids': peerIds,
         'enabled': enabled,
+        if (peerName != null && peerName.isNotEmpty) 'peer_name': peerName,
+        if (peerUrl != null && peerUrl.isNotEmpty) 'peer_url': peerUrl,
+        if (peerToken != null && peerToken.isNotEmpty) 'peer_token': peerToken,
       }),
     );
     return MultiRoomSnapshot.fromJson(_decode(resp));

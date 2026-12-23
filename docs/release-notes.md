@@ -1,5 +1,20 @@
 # Release Notes
 
+## v0.16.2
+
+### Fixes & Improvements
+- **Multi-Room "Play on Both" Pairing on Server Switch**:
+  - Updated `switchAndTransferPlayback` (`client/lib/core/controller.dart`) to keep the previous server's token alive (`logoutSource: false`) when choosing **Play on Both** and immediately pair/enable multi-room on the new active server pointing back to the previous server so next, previous, pause, stop, and seek control both instances.
+  - Extended `POST /api/sync/multiroom` (`backend/internal/server/sync.go`, `backend/internal/sync/service.go`, `client/lib/core/api_client.dart`) with optional `peer_name`, `peer_url`, and `peer_token` fields for one-shot pairing & enable.
+- **Stop / Pause Ordering in Multi-Room Sync**:
+  - Added a monotonically increasing `Seq` field on `RemoteCommand` (`backend/internal/sync/service.go`) so delayed in-flight heartbeats can never restart a follower after a newer `stop` or `pause` command.
+  - Emitted `pause`/`resume` commands for radio tracks in `backend/internal/player/manager.go`.
+  - Extended `TestMultiRoomNextAndHeartbeatSelfHeal` to assert stale heartbeats are ignored after `stop`.
+- **Artist View Images**:
+  - Parsed `uploaded_at` on `Track` (`client/lib/core/models.dart`) and updated `_buildArtistsList` (`client/lib/features/library/library_screen.dart`) to display the cover art of each artist's latest song inside a circular avatar (falling back to `Icons.person`).
+
+---
+
 ## v0.16.1
 
 ### Fixes & Improvements

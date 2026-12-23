@@ -114,14 +114,25 @@ func (s *Server) handleSyncMultiRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PeerIDs []string `json:"peer_ids"`
-		Enabled bool     `json:"enabled"`
+		PeerIDs   []string `json:"peer_ids"`
+		Enabled   bool     `json:"enabled"`
+		PeerName  string   `json:"peer_name,omitempty"`
+		PeerURL   string   `json:"peer_url,omitempty"`
+		PeerToken string   `json:"peer_token,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	snap, err := s.sync.SetMultiRoom(r.Context(), req.PeerIDs, req.Enabled)
+	var (
+		snap ddsync.MultiRoomSnapshot
+		err  error
+	)
+	if req.PeerURL != "" && len(req.PeerIDs) == 1 {
+		snap, err = s.sync.EnableMultiRoomPeer(r.Context(), req.PeerIDs[0], req.PeerName, req.PeerURL, req.PeerToken, req.Enabled)
+	} else {
+		snap, err = s.sync.SetMultiRoom(r.Context(), req.PeerIDs, req.Enabled)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

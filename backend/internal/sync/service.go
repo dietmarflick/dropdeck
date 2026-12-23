@@ -103,8 +103,9 @@ type MultiRoomSnapshot struct {
 
 // RemoteCommand is sent from Leader to Follower via POST /api/sync/multiroom/command.
 type RemoteCommand struct {
-	Action       string            `json:"action"` // play | pause | resume | stop | seek | mode | replace_queue | heartbeat
-	TrackSHA256s []string          `json:"track_sha256s,omitempty"`
+	Seq          uint64             `json:"seq,omitempty"`
+	Action       string             `json:"action"` // play | pause | resume | stop | seek | mode | replace_queue | heartbeat
+	TrackSHA256s []string           `json:"track_sha256s,omitempty"`
 	StartIndex   int               `json:"start_index"`
 	PositionMs   int64             `json:"position_ms"`
 	PlayAtMs     int64             `json:"play_at_ms,omitempty"`
@@ -136,6 +137,8 @@ type Service struct {
 	subs          map[chan StateSnapshot]struct{}
 	mrSubs        map[chan MultiRoomSnapshot]struct{}
 	executingRem  atomic.Bool
+	cmdSeq        atomic.Uint64
+	lastSeq       uint64
 	driftStreak   int
 	lastDriftSign int
 
@@ -792,6 +795,42 @@ func tombstoneKey(entityType, entityID, scope string) string {
 
 // --- Multi-Room Leader & Follower ---
 
+// EnableMultiRoomPeer upserts a peer record if baseURL is provided and sets multiroom_enabled.
+func (s *Service) EnableMultiRoomPeer(ctx context.Context, id, name, baseURL, token string, enabled bool) (MultiRoomSnapshot, error) {
+	id = strings.TrimSpace(id)
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if id != "" && baseURL != "" {
+		existing, err := s.store.GetSyncPeer(ctx, id)
+		status := "completed"
+		delMode := db.DeletionModeHide
+		if err == nil {
+			if existing.LastStatus != "" {
+				status = existing.LastStatus
+			}
+			delMode = existing.DeletionMode
+			if name == "" {
+				name = existing.Name
+			}
+		}
+		_, _ = s.store.UpsertSyncPeer(ctx, db.SyncPeer{
+			ID:               id,
+			Name:             name,
+			BaseURL:          baseURL,
+			AuthToken:        token,
+			LastStatus:       status,
+			MultiRoomEnabled: enabled,
+			DeletionMode:     delMode,
+		})
+		if enabled {
+			go s.refreshClockOffset(id, baseURL, token)
+		}
+		snap := s.MultiRoomState(ctx)
+		s.notifyMultiRoom()
+		return snap, nil
+	}
+	return s.SetMultiRoom(ctx, []string{id}, enabled)
+}
+
 func (s *Service) SetMultiRoom(ctx context.Context, peerIDs []string, enabled bool) (MultiRoomSnapshot, error) {
 	if len(peerIDs) == 0 {
 		return s.MultiRoomState(ctx), nil
@@ -896,12 +935,14 @@ func (s *Service) HandleLeaderCommand(ev player.CommandEvent) {
 	optimize := ev.State.Optimize
 	eqPreset := ev.State.EQPreset
 
+	seq := s.cmdSeq.Add(1)
 	for _, peer := range enabled {
 		s.mu.Lock()
 		offset := s.clockOffsets[peer.ID]
 		s.mu.Unlock()
 
 		cmd := RemoteCommand{
+			Seq:          seq,
 			Action:       ev.Action,
 			TrackSHA256s: shas,
 			StartIndex:   ev.State.QueueIndex,
@@ -942,6 +983,7 @@ func (s *Service) heartbeatLoop() {
 			for _, t := range st.Queue {
 				shas = append(shas, t.SHA256)
 			}
+			seq := s.cmdSeq.Add(1)
 			for _, peer := range peers {
 				if !peer.MultiRoomEnabled {
 					continue
@@ -951,6 +993,7 @@ func (s *Service) heartbeatLoop() {
 				s.mu.Unlock()
 
 				cmd := RemoteCommand{
+					Seq:          seq,
 					Action:       "heartbeat",
 					TrackSHA256s: shas,
 					StartIndex:   st.QueueIndex,
@@ -1005,6 +1048,17 @@ func (s *Service) sendRemoteCommand(peer db.SyncPeer, cmd RemoteCommand) {
 func (s *Service) ApplyRemoteCommand(ctx context.Context, cmd RemoteCommand) error {
 	if s.player == nil {
 		return nil
+	}
+	// Ignore stale out-of-order commands/heartbeats so a delayed heartbeat
+	// can never restart playback after a newer pause or stop.
+	if cmd.Seq > 0 {
+		s.mu.Lock()
+		if cmd.Seq < s.lastSeq {
+			s.mu.Unlock()
+			return nil
+		}
+		s.lastSeq = cmd.Seq
+		s.mu.Unlock()
 	}
 	s.executingRem.Store(true)
 	defer s.executingRem.Store(false)

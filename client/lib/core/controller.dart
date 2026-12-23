@@ -513,6 +513,7 @@ class DropDeckController extends ChangeNotifier {
   Future<bool> connectToServer(
     String serverId, {
     bool stopRemotePlayback = false,
+    bool logoutSource = true,
   }) async {
     final profile = settings.servers.cast<ServerProfile?>().firstWhere(
           (s) => s?.id == serverId,
@@ -528,16 +529,20 @@ class DropDeckController extends ChangeNotifier {
           await api.stop();
         } catch (_) {}
       }
-      try {
-        await api.logout();
-      } catch (_) {}
+      if (logoutSource) {
+        try {
+          await api.logout();
+        } catch (_) {}
+      }
       ws.disconnect();
       // Clear token on previous active profile so it won't hold a stale token.
-      final oldId = settings.activeServerId;
-      final cleanedServers = settings.servers
-          .map((s) => s.id == oldId ? s.copyWith(token: '') : s)
-          .toList();
-      settings = settings.copyWith(servers: cleanedServers);
+      if (logoutSource) {
+        final oldId = settings.activeServerId;
+        final cleanedServers = settings.servers
+            .map((s) => s.id == oldId ? s.copyWith(token: '') : s)
+            .toList();
+        settings = settings.copyWith(servers: cleanedServers);
+      }
       connected = false;
       reconnecting = false;
       _clearRemoteContextQueue();
@@ -2731,6 +2736,8 @@ class DropDeckController extends ChangeNotifier {
     required bool keepPlayingSource,
   }) async {
     final prevState = remotePlayerState;
+    final prevProfile = settings.activeServer;
+    final prevToken = settings.token;
     final shas = prevState.queue.map((t) => t.sha256).toList();
     final startIdx = prevState.queueIndex < 0 ? 0 : prevState.queueIndex;
     final posMs = prevState.positionMs;
@@ -2739,6 +2746,7 @@ class DropDeckController extends ChangeNotifier {
     final ok = await connectToServer(
       target.id,
       stopRemotePlayback: !keepPlayingSource,
+      logoutSource: !keepPlayingSource,
     );
     if (!ok || !connected) return null;
     if (shas.isEmpty) return null;
@@ -2759,6 +2767,20 @@ class DropDeckController extends ChangeNotifier {
         eqBands: prevState.eqBands.toJson(),
       );
       remotePlayerState = result.state;
+      // When choosing "Play on Both", pair & enable multi-room on the new active
+      // server pointing back to the previous server so next/prev/pause/stop stay linked.
+      if (keepPlayingSource && prevProfile != null) {
+        try {
+          multiRoomState = await api.setMultiRoom(
+            [prevProfile.id],
+            true,
+            peerName: prevProfile.displayName,
+            peerUrl: prevProfile.normalizedUrl,
+            peerToken: prevToken,
+          );
+          await refreshSyncPeers();
+        } catch (_) {}
+      }
       notifyListeners();
       return result;
     } catch (_) {
