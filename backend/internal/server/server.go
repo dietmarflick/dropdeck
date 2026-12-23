@@ -23,6 +23,7 @@ import (
 	"github.com/dropdeck/backend/internal/player"
 	"github.com/dropdeck/backend/internal/playlist"
 	"github.com/dropdeck/backend/internal/radio"
+	ddsync "github.com/dropdeck/backend/internal/sync"
 	"github.com/dropdeck/backend/internal/webui"
 	"github.com/dropdeck/backend/internal/ws"
 )
@@ -42,6 +43,7 @@ type Server struct {
 	cd        *cd.Service
 	lyrics    *lyrics.Service
 	radio     *radio.Service
+	sync      *ddsync.Service
 	webFS     fs.FS
 }
 
@@ -79,6 +81,11 @@ func (s *Server) SetLyricsService(lyricsSvc *lyrics.Service) {
 // SetRadioService attaches an Internet Radio service to the HTTP server.
 func (s *Server) SetRadioService(radioSvc *radio.Service) {
 	s.radio = radioSvc
+}
+
+// SetSyncService attaches a server-to-server sync & multi-room service to the HTTP server.
+func (s *Server) SetSyncService(syncSvc *ddsync.Service) {
+	s.sync = syncSvc
 }
 
 // SetWebFS overrides the embedded web UI filesystem (primarily for testing).
@@ -143,6 +150,16 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/player/volume", s.handlePlayerVolume)
 	protected.HandleFunc("POST /api/player/mode", s.handlePlayerMode)
 	protected.HandleFunc("POST /api/player/queue", s.handlePlayerQueue)
+	protected.HandleFunc("POST /api/player/transfer", s.handlePlayerTransfer)
+
+	protected.HandleFunc("GET /api/sync/clock", s.handleSyncClock)
+	protected.HandleFunc("GET /api/sync/manifest", s.handleSyncManifest)
+	protected.HandleFunc("GET /api/sync/peers", s.handleSyncPeers)
+	protected.HandleFunc("DELETE /api/sync/peers/{id}", s.handleDeleteSyncPeer)
+	protected.HandleFunc("POST /api/sync/pull", s.handleSyncPull)
+	protected.HandleFunc("POST /api/sync/cancel", s.handleSyncCancel)
+	protected.HandleFunc("POST /api/sync/multiroom", s.handleSyncMultiRoom)
+	protected.HandleFunc("POST /api/sync/multiroom/command", s.handleSyncMultiRoomCommand)
 
 	protected.HandleFunc("GET /api/cd/state", s.handleCDState)
 	protected.HandleFunc("POST /api/cd/lookup", s.handleCDLookup)

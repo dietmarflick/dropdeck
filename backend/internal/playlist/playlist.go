@@ -155,7 +155,47 @@ func (s *Service) Delete(ctx context.Context, username, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.store.DeletePlaylistIndex(ctx, id, username)
+	if err := s.store.DeletePlaylistIndex(ctx, id, username); err != nil {
+		return err
+	}
+	_ = s.store.RecordTombstone(ctx, db.SyncTombstone{
+		EntityType: db.TombstonePlaylist,
+		EntityID:   id,
+		Scope:      username,
+		DeletedAt:  time.Now().UTC(),
+		DeletedBy:  username,
+	})
+	return nil
+}
+
+// UpsertFromSync writes a playlist received during server-to-server sync if it is newer
+// than any existing local copy, and clears any older deletion tombstone.
+func (s *Service) UpsertFromSync(ctx context.Context, pl Playlist) (bool, error) {
+	if !idPattern.MatchString(pl.ID) || strings.TrimSpace(pl.Name) == "" || strings.TrimSpace(pl.Username) == "" {
+		return false, ErrInvalidName
+	}
+	pl.Name = strings.TrimSpace(pl.Name)
+	pl.Username = strings.TrimSpace(pl.Username)
+	if pl.TrackSHA256s == nil {
+		pl.TrackSHA256s = []string{}
+	}
+	if pl.UpdatedAt.IsZero() {
+		pl.UpdatedAt = time.Now().UTC()
+	}
+
+	if existing, err := s.Get(ctx, pl.Username, pl.ID); err == nil {
+		if !pl.UpdatedAt.After(existing.UpdatedAt) {
+			return false, nil
+		}
+	}
+	if err := s.saveFile(pl); err != nil {
+		return false, err
+	}
+	if err := s.syncIndex(ctx, pl); err != nil {
+		return false, err
+	}
+	_ = s.store.ClearTombstone(ctx, db.TombstonePlaylist, pl.ID, pl.Username)
+	return true, nil
 }
 
 func (s *Service) List(ctx context.Context, username, q string) ([]db.PlaylistSummary, error) {

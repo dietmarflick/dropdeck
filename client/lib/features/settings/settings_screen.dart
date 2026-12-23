@@ -7,6 +7,8 @@ import '../../core/models.dart';
 import '../../core/settings_service.dart';
 import '../../widgets/local_folders_dialog.dart';
 import '../../widgets/server_profile_dialog.dart';
+import '../../widgets/sync_options_dialog.dart';
+import '../../widgets/transfer_playback_dialog.dart';
 import 'hidden_items_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -252,7 +254,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
     var stopPlayback = false;
     final switchingFromOther =
         c.connected && c.settings.activeServerId != profile.id;
-    if (switchingFromOther && c.remotePlayerState.isPlaying) {
+    final hasLoadedTrack = c.remotePlayerState.currentTrack != null &&
+        (c.remotePlayerState.isPlaying || c.remotePlayerState.isPaused);
+
+    if (switchingFromOther && hasLoadedTrack) {
+      final choice = await showTransferPlaybackDialog(
+        context,
+        targetName: profile.displayName,
+        currentState: c.remotePlayerState,
+      );
+      if (choice == null || choice == TransferPlaybackChoice.cancel || !mounted) {
+        return;
+      }
+      if (choice == TransferPlaybackChoice.transferAndResume ||
+          choice == TransferPlaybackChoice.playOnBoth) {
+        final keepSource = choice == TransferPlaybackChoice.playOnBoth;
+        setState(() => _saving = true);
+        final res = await c.switchAndTransferPlayback(
+          profile,
+          resumeOnTarget: true,
+          keepPlayingSource: keepSource,
+        );
+        if (!mounted) return;
+        setState(() => _saving = false);
+        final msg = !c.connected
+            ? 'Connection failed: ${c.lastError ?? "unknown"}'
+            : (res != null && res.skippedTracks > 0
+                ? 'Transferred playback to ${profile.displayName} (skipped ${res.skippedTracks} unsynced track(s))'
+                : 'Transferred playback to ${profile.displayName}');
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        return;
+      }
+      // Switch only: ask nothing further, leave source as-is.
+      stopPlayback = false;
+    } else if (switchingFromOther && c.remotePlayerState.isPlaying) {
       final choice = await _confirmStopPlayback(confirmLabel: 'Stop & Switch');
       if (choice == null || !mounted) return;
       stopPlayback = choice;
@@ -274,6 +309,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _syncToProfile(ServerProfile profile) async {
+    final c = widget.controller;
+    if (!c.connected) return;
+    final sourceName = c.settings.activeServer?.displayName ?? c.settings.baseUrl;
+    final options = await showSyncOptionsDialog(
+      context,
+      sourceName: sourceName,
+      target: profile,
+    );
+    if (options == null || !mounted) return;
+
+    try {
+      await c.startSyncToProfile(profile, options: options);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Syncing library to ${profile.displayName}...')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Sync failed to start: $e')),
+      );
+    }
   }
 
   Future<void> _openAddServerDialog({String? prefillName, String? prefillUrl}) async {
@@ -831,41 +891,143 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ? ' • Connected'
         : (isReconnecting ? ' • Reconnecting...' : '');
 
-    return ListTile(
-      leading: Icon(
-        isConnected
-            ? Icons.cloud_done
-            : (isReconnecting ? Icons.sync : Icons.dns),
-        color: isConnected
-            ? Colors.greenAccent
-            : (isReconnecting ? Colors.amberAccent : null),
-      ),
-      title: Text(profile.displayName),
-      subtitle: Text('${profile.username} • ${profile.normalizedUrl}$statusSuffix'),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (!isConnected && !isReconnecting)
-            TextButton(
-              onPressed: _saving ? null : () => _connectToProfile(profile),
-              child: const Text('Connect'),
-            ),
-          PopupMenuButton<String>(
-            enabled: !_saving,
-            onSelected: (action) {
-              if (action == 'edit') {
-                _openEditServerDialog(profile);
-              } else if (action == 'delete') {
-                _deleteProfile(profile);
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'edit', child: Text('Edit')),
-              PopupMenuItem(value: 'delete', child: Text('Remove')),
+    final peer = c.connected && !isActive ? c.syncPeerForProfile(profile) : null;
+    final job = c.syncState.job;
+    final isSyncingThis = !isActive &&
+        job.isActive &&
+        (job.peerId == profile.id ||
+            job.peerUrl.replaceAll(RegExp(r'/+$'), '') == profile.normalizedUrl);
+    final isSynced = peer != null && peer.isCompleted;
+    final mrEnabled = peer?.multiRoomEnabled ?? false;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          leading: Icon(
+            isConnected
+                ? Icons.cloud_done
+                : (isReconnecting ? Icons.sync : Icons.dns),
+            color: isConnected
+                ? Colors.greenAccent
+                : (isReconnecting ? Colors.amberAccent : null),
+          ),
+          title: Row(
+            children: [
+              Flexible(child: Text(profile.displayName)),
+              if (isSynced) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: Colors.greenAccent.withValues(alpha: 0.5),
+                    ),
+                  ),
+                  child: Text(
+                    'Synced',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Colors.greenAccent,
+                        ),
+                  ),
+                ),
+              ],
             ],
           ),
-        ],
-      ),
+          subtitle: Text('${profile.username} • ${profile.normalizedUrl}$statusSuffix'),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (c.connected && !isActive && !isSyncingThis)
+                IconButton(
+                  tooltip: 'Sync active server to ${profile.displayName}',
+                  icon: const Icon(Icons.sync, size: 20),
+                  onPressed: _saving ? null : () => _syncToProfile(profile),
+                ),
+              if (!isConnected && !isReconnecting)
+                TextButton(
+                  onPressed: _saving ? null : () => _connectToProfile(profile),
+                  child: const Text('Connect'),
+                ),
+              PopupMenuButton<String>(
+                enabled: !_saving,
+                onSelected: (action) {
+                  if (action == 'edit') {
+                    _openEditServerDialog(profile);
+                  } else if (action == 'delete') {
+                    _deleteProfile(profile);
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'edit', child: Text('Edit')),
+                  PopupMenuItem(value: 'delete', child: Text('Remove')),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (isSyncingThis)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LinearProgressIndicator(
+                  value: job.totalTracks > 0 || job.totalBytes > 0
+                      ? job.progress
+                      : null,
+                  minHeight: 4,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  job.currentTrack.isNotEmpty
+                      ? 'Syncing ${job.syncedTracks}/${job.totalTracks}: ${job.currentTrack}'
+                      : 'Syncing (${job.status})...',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Colors.white70,
+                      ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        if (isSynced && !isSyncingThis)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+            child: Row(
+              children: [
+                const Icon(Icons.speaker_group_outlined, size: 18, color: Colors.white70),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Play on both (multi-room sync)',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Colors.white70,
+                        ),
+                  ),
+                ),
+                Switch(
+                  value: mrEnabled,
+                  onChanged: _saving
+                      ? null
+                      : (v) async {
+                          try {
+                            await c.toggleMultiRoomPeer(peer.id, v);
+                          } catch (e) {
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Multi-room toggle failed: $e')),
+                            );
+                          }
+                        },
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

@@ -20,9 +20,11 @@ type Envelope struct {
 type Hub struct {
 	player player.Player
 
-	mu         sync.Mutex
-	clients    map[*client]struct{}
-	cdSnapshot func() any
+	mu                sync.Mutex
+	clients           map[*client]struct{}
+	cdSnapshot        func() any
+	syncSnapshot      func() any
+	multiRoomSnapshot func() any
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -98,6 +100,56 @@ func (h *Hub) SetCDStateProvider(snapshot func() any, subscribe func() (<-chan a
 	}()
 }
 
+func (h *Hub) SetSyncStateProvider(snapshot func() any, subscribe func() (<-chan any, func())) {
+	h.mu.Lock()
+	h.syncSnapshot = snapshot
+	h.mu.Unlock()
+
+	if subscribe == nil {
+		return
+	}
+	go func() {
+		sub, unsub := subscribe()
+		defer unsub()
+		for {
+			select {
+			case <-h.stopCh:
+				return
+			case st, ok := <-sub:
+				if !ok {
+					return
+				}
+				h.broadcast(Envelope{Type: "sync_state", Data: st})
+			}
+		}
+	}()
+}
+
+func (h *Hub) SetMultiRoomStateProvider(snapshot func() any, subscribe func() (<-chan any, func())) {
+	h.mu.Lock()
+	h.multiRoomSnapshot = snapshot
+	h.mu.Unlock()
+
+	if subscribe == nil {
+		return
+	}
+	go func() {
+		sub, unsub := subscribe()
+		defer unsub()
+		for {
+			select {
+			case <-h.stopCh:
+				return
+			case st, ok := <-sub:
+				if !ok {
+					return
+				}
+				h.broadcast(Envelope{Type: "multiroom_state", Data: st})
+			}
+		}
+	}()
+}
+
 func (h *Hub) BroadcastError(msg string) {
 	h.broadcast(Envelope{
 		Type: "error",
@@ -135,9 +187,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.send <- Envelope{Type: "player_state", Data: h.player.State()}
 	h.mu.Lock()
 	cdSnap := h.cdSnapshot
+	syncSnap := h.syncSnapshot
+	mrSnap := h.multiRoomSnapshot
 	h.mu.Unlock()
 	if cdSnap != nil {
 		c.send <- Envelope{Type: "cd_state", Data: cdSnap()}
+	}
+	if syncSnap != nil {
+		c.send <- Envelope{Type: "sync_state", Data: syncSnap()}
+	}
+	if mrSnap != nil {
+		c.send <- Envelope{Type: "multiroom_state", Data: mrSnap()}
 	}
 
 	h.mu.Lock()

@@ -48,6 +48,7 @@ type Manager struct {
 	closed     bool
 
 	onTrackStarted func(db.Track)
+	onCommand      func(CommandEvent)
 	analysisLookup func(sha256 string) (db.TrackAnalysis, bool)
 }
 
@@ -79,6 +80,31 @@ func (m *Manager) SetOnTrackStarted(fn func(db.Track)) {
 	m.mu.Lock()
 	m.onTrackStarted = fn
 	m.mu.Unlock()
+}
+
+// SetOnCommand registers a listener invoked after explicit playback commands.
+// Used by the multi-room leader to propagate state changes to follower servers.
+func (m *Manager) SetOnCommand(fn func(CommandEvent)) {
+	m.mu.Lock()
+	m.onCommand = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) emitCommand(action string) {
+	m.mu.Lock()
+	fn := m.onCommand
+	if fn == nil {
+		m.mu.Unlock()
+		return
+	}
+	st := m.snapshotLocked()
+	m.mu.Unlock()
+	go fn(CommandEvent{
+		Action:     action,
+		PositionMs: st.PositionMs,
+		State:      st,
+		IssuedAtMs: st.ServerTimeMs,
+	})
 }
 
 // SetAnalysisLookup registers an optional lookup function providing stored per-track
@@ -189,6 +215,7 @@ func (m *Manager) snapshotLocked() State {
 		EQBands:      m.eqBands,
 		QueueIndex:   m.queueIndex,
 		Queue:        qCopy,
+		ServerTimeMs: time.Now().UnixMilli(),
 	}
 }
 
@@ -249,6 +276,9 @@ func (m *Manager) PlayTrack(track db.Track) error {
 	err := m.startAtLocked(idx)
 	m.mu.Unlock()
 	m.notify()
+	if err == nil {
+		m.emitCommand("play")
+	}
 	return err
 }
 
@@ -412,6 +442,7 @@ func (m *Manager) Pause() error {
 	}
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("pause")
 	return nil
 }
 
@@ -449,6 +480,7 @@ func (m *Manager) Resume() error {
 	}
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("resume")
 	return nil
 }
 
@@ -459,6 +491,9 @@ func (m *Manager) Stop() error {
 	m.status = StatusStopped
 	m.mu.Unlock()
 	m.notify()
+	if err == nil {
+		m.emitCommand("stop")
+	}
 	return err
 }
 
@@ -508,6 +543,9 @@ func (m *Manager) Previous() error {
 	err := m.startAtLocked(prevIdx)
 	m.mu.Unlock()
 	m.notify()
+	if err == nil {
+		m.emitCommand("play")
+	}
 	return err
 }
 
@@ -527,6 +565,9 @@ func (m *Manager) SeekTo(positionMs int64) error {
 	err := m.backend.SeekTo(positionMs)
 	m.mu.Unlock()
 	m.notify()
+	if err == nil {
+		m.emitCommand("seek")
+	}
 	return err
 }
 
@@ -567,6 +608,7 @@ func (m *Manager) SetMode(shuffle *bool, repeat *RepeatMode, gapless *bool, opti
 	m.syncPreparedNextLocked()
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("mode")
 	return nil
 }
 
@@ -605,6 +647,7 @@ func (m *Manager) QueueAdd(tracks ...db.Track) error {
 	m.syncPreparedNextLocked()
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("mode")
 	return nil
 }
 
@@ -621,6 +664,7 @@ func (m *Manager) QueuePlayNext(track db.Track) error {
 	m.syncPreparedNextLocked()
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("mode")
 	return nil
 }
 
@@ -657,6 +701,7 @@ func (m *Manager) QueueRemove(index int) error {
 	m.syncPreparedNextLocked()
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("mode")
 	return nil
 }
 
@@ -769,11 +814,42 @@ func (m *Manager) QueueClear() error {
 	m.durationMs = 0
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("stop")
 	return nil
 }
 
 func (m *Manager) ReplaceQueueAndPlay(tracks []db.Track) error {
 	return m.ReplaceQueueAndPlayAt(tracks, 0)
+}
+
+func (m *Manager) LoadQueueAt(tracks []db.Track, startIndex int, positionMs int64, resume bool) error {
+	m.mu.Lock()
+	m.playGen++
+	_ = m.backend.Stop()
+	m.queue = make([]db.Track, len(tracks))
+	copy(m.queue, tracks)
+	if len(m.queue) == 0 {
+		m.status = StatusStopped
+		m.queueIndex = -1
+		m.durationMs = 0
+		m.mu.Unlock()
+		m.notify()
+		return nil
+	}
+	if startIndex < 0 || startIndex >= len(m.queue) {
+		startIndex = 0
+	}
+	err := m.startAtLocked(startIndex)
+	if err == nil && positionMs > 0 && !isRadioTrack(m.queue[startIndex]) {
+		_ = m.backend.SeekTo(positionMs)
+	}
+	if err == nil && !resume {
+		_ = m.backend.Pause()
+		m.status = StatusPaused
+	}
+	m.mu.Unlock()
+	m.notify()
+	return err
 }
 
 func (m *Manager) ReplaceQueueAndPlayAt(tracks []db.Track, startIndex int) error {
@@ -796,6 +872,9 @@ func (m *Manager) ReplaceQueueAndPlayAt(tracks []db.Track, startIndex int) error
 	err := m.startAtLocked(startIndex)
 	m.mu.Unlock()
 	m.notify()
+	if err == nil {
+		m.emitCommand("replace_queue")
+	}
 	return err
 }
 

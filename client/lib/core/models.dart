@@ -1258,3 +1258,260 @@ class HiddenItem {
         if (includeLocalFields && pendingSync) 'pending_sync': true,
       };
 }
+
+enum SyncDeletionMode {
+  hide('hide', 'Hide on target (soft delete)'),
+  skip('skip', 'Skip only (keep visible on target)'),
+  delete('delete', 'Hard delete on target (mirror)');
+
+  final String value;
+  final String label;
+  const SyncDeletionMode(this.value, this.label);
+
+  static SyncDeletionMode fromString(String? raw) {
+    switch ((raw ?? '').trim().toLowerCase()) {
+      case 'skip':
+        return SyncDeletionMode.skip;
+      case 'delete':
+        return SyncDeletionMode.delete;
+      default:
+        return SyncDeletionMode.hide;
+    }
+  }
+}
+
+class SyncPeer {
+  final String id;
+  final String name;
+  final String baseUrl;
+  final DateTime? lastSyncedAt;
+  final String lastStatus;
+  final int syncedCount;
+  final int totalCount;
+  final String lastError;
+  final bool multiRoomEnabled;
+  final SyncDeletionMode deletionMode;
+
+  const SyncPeer({
+    required this.id,
+    this.name = '',
+    this.baseUrl = '',
+    this.lastSyncedAt,
+    this.lastStatus = 'idle',
+    this.syncedCount = 0,
+    this.totalCount = 0,
+    this.lastError = '',
+    this.multiRoomEnabled = false,
+    this.deletionMode = SyncDeletionMode.hide,
+  });
+
+  bool get isCompleted => lastStatus == 'completed';
+  bool get isSyncing => lastStatus == 'syncing';
+
+  factory SyncPeer.fromJson(Map<String, dynamic> json) {
+    final lastRaw = json['last_synced_at'] as String?;
+    return SyncPeer(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      baseUrl: json['base_url'] as String? ?? '',
+      lastSyncedAt: lastRaw != null && lastRaw.isNotEmpty
+          ? DateTime.tryParse(lastRaw)
+          : null,
+      lastStatus: json['last_status'] as String? ?? 'idle',
+      syncedCount: (json['synced_count'] as num?)?.toInt() ?? 0,
+      totalCount: (json['total_count'] as num?)?.toInt() ?? 0,
+      lastError: json['last_error'] as String? ?? '',
+      multiRoomEnabled: json['multiroom_enabled'] as bool? ?? false,
+      deletionMode: SyncDeletionMode.fromString(json['deletion_mode'] as String?),
+    );
+  }
+}
+
+class SyncJobState {
+  final String status;
+  final String peerId;
+  final String peerName;
+  final String peerUrl;
+  final int totalTracks;
+  final int syncedTracks;
+  final int skippedTracks;
+  final int hiddenTracks;
+  final int deletedTracks;
+  final int totalBytes;
+  final int transferredBytes;
+  final String currentTrack;
+  final String error;
+
+  const SyncJobState({
+    this.status = 'idle',
+    this.peerId = '',
+    this.peerName = '',
+    this.peerUrl = '',
+    this.totalTracks = 0,
+    this.syncedTracks = 0,
+    this.skippedTracks = 0,
+    this.hiddenTracks = 0,
+    this.deletedTracks = 0,
+    this.totalBytes = 0,
+    this.transferredBytes = 0,
+    this.currentTrack = '',
+    this.error = '',
+  });
+
+  bool get isActive =>
+      status == 'diffing' ||
+      status == 'transferring' ||
+      status == 'syncing_metadata';
+
+  double get progress {
+    if (totalBytes > 0) {
+      return (transferredBytes / totalBytes).clamp(0.0, 1.0);
+    }
+    if (totalTracks > 0) {
+      return (syncedTracks / totalTracks).clamp(0.0, 1.0);
+    }
+    return 0.0;
+  }
+
+  factory SyncJobState.fromJson(Map<String, dynamic> json) {
+    return SyncJobState(
+      status: json['status'] as String? ?? 'idle',
+      peerId: json['peer_id'] as String? ?? '',
+      peerName: json['peer_name'] as String? ?? '',
+      peerUrl: json['peer_url'] as String? ?? '',
+      totalTracks: (json['total_tracks'] as num?)?.toInt() ?? 0,
+      syncedTracks: (json['synced_tracks'] as num?)?.toInt() ?? 0,
+      skippedTracks: (json['skipped_tracks'] as num?)?.toInt() ?? 0,
+      hiddenTracks: (json['hidden_tracks'] as num?)?.toInt() ?? 0,
+      deletedTracks: (json['deleted_tracks'] as num?)?.toInt() ?? 0,
+      totalBytes: (json['total_bytes'] as num?)?.toInt() ?? 0,
+      transferredBytes: (json['transferred_bytes'] as num?)?.toInt() ?? 0,
+      currentTrack: json['current_track'] as String? ?? '',
+      error: json['error'] as String? ?? '',
+    );
+  }
+}
+
+class SyncStateSnapshot {
+  final SyncJobState job;
+  final List<SyncPeer> peers;
+
+  const SyncStateSnapshot({
+    this.job = const SyncJobState(),
+    this.peers = const [],
+  });
+
+  SyncPeer? peerByIdOrUrl(String id, String url) {
+    final normUrl = url.trim().replaceAll(RegExp(r'/+$'), '').toLowerCase();
+    for (final p in peers) {
+      if (p.id == id) return p;
+      final pUrl = p.baseUrl.trim().replaceAll(RegExp(r'/+$'), '').toLowerCase();
+      if (normUrl.isNotEmpty && pUrl == normUrl) return p;
+    }
+    return null;
+  }
+
+  factory SyncStateSnapshot.fromJson(Map<String, dynamic> json) {
+    return SyncStateSnapshot(
+      job: json['job'] is Map<String, dynamic>
+          ? SyncJobState.fromJson(json['job'] as Map<String, dynamic>)
+          : const SyncJobState(),
+      peers: (json['peers'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(SyncPeer.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class MultiRoomPeerState {
+  final String peerId;
+  final String name;
+  final String baseUrl;
+  final bool enabled;
+  final int clockOffsetMs;
+  final String lastError;
+  final bool online;
+
+  const MultiRoomPeerState({
+    required this.peerId,
+    this.name = '',
+    this.baseUrl = '',
+    this.enabled = false,
+    this.clockOffsetMs = 0,
+    this.lastError = '',
+    this.online = false,
+  });
+
+  factory MultiRoomPeerState.fromJson(Map<String, dynamic> json) {
+    return MultiRoomPeerState(
+      peerId: json['peer_id'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      baseUrl: json['base_url'] as String? ?? '',
+      enabled: json['enabled'] as bool? ?? false,
+      clockOffsetMs: (json['clock_offset_ms'] as num?)?.toInt() ?? 0,
+      lastError: json['last_error'] as String? ?? '',
+      online: json['online'] as bool? ?? false,
+    );
+  }
+}
+
+class MultiRoomSnapshot {
+  final bool enabled;
+  final List<MultiRoomPeerState> peers;
+
+  const MultiRoomSnapshot({
+    this.enabled = false,
+    this.peers = const [],
+  });
+
+  factory MultiRoomSnapshot.fromJson(Map<String, dynamic> json) {
+    return MultiRoomSnapshot(
+      enabled: json['enabled'] as bool? ?? false,
+      peers: (json['peers'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(MultiRoomPeerState.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class TransferPlaybackResult {
+  final PlayerState state;
+  final int matchedTracks;
+  final int skippedTracks;
+
+  const TransferPlaybackResult({
+    required this.state,
+    this.matchedTracks = 0,
+    this.skippedTracks = 0,
+  });
+
+  factory TransferPlaybackResult.fromJson(Map<String, dynamic> json) {
+    return TransferPlaybackResult(
+      state: json['state'] is Map<String, dynamic>
+          ? PlayerState.fromJson(json['state'] as Map<String, dynamic>)
+          : const PlayerState(),
+      matchedTracks: (json['matched_tracks'] as num?)?.toInt() ?? 0,
+      skippedTracks: (json['skipped_tracks'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class SyncOptions {
+  final bool includePlaylists;
+  final bool includeStars;
+  final bool includeHidden;
+  final bool includeRadio;
+  final bool includeAnalysis;
+  final SyncDeletionMode deletionMode;
+
+  const SyncOptions({
+    this.includePlaylists = true,
+    this.includeStars = true,
+    this.includeHidden = true,
+    this.includeRadio = false,
+    this.includeAnalysis = false,
+    this.deletionMode = SyncDeletionMode.hide,
+  });
+}
