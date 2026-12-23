@@ -743,7 +743,7 @@ class ApiClient {
     bool? gapless,
     bool? optimize,
     String? eqPreset,
-    List<double>? eqBands,
+    Map<String, dynamic>? eqBands,
   }) async {
     final resp = await http.post(
       _uri('/api/player/transfer'),
