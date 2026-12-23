@@ -2756,7 +2756,7 @@ class DropDeckController extends ChangeNotifier {
         gapless: prevState.gapless,
         optimize: prevState.optimize,
         eqPreset: prevState.eqPreset,
-        eqBands: prevState.eqBands.toList(),
+        eqBands: prevState.eqBands.toJson(),
       );
       remotePlayerState = result.state;
       notifyListeners();
