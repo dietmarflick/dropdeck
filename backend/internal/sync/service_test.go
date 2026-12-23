@@ -210,3 +210,85 @@ func TestPullSyncAndTombstoneSoftDelete(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestMultiRoomNextAndHeartbeatSelfHeal(t *testing.T) {
+	ctx := context.Background()
+	leader := newTestInstance(t, "leader")
+	follower := newTestInstance(t, "follower")
+
+	tr1, _, err := leader.lib.SaveUpload(ctx, bytes.NewReader(makeWAV(8000, 1)), "one.wav", "alice")
+	if err != nil {
+		t.Fatalf("upload tr1: %v", err)
+	}
+	tr2, _, err := leader.lib.SaveUpload(ctx, bytes.NewReader(makeWAV(8000, 2)), "two.wav", "alice")
+	if err != nil {
+		t.Fatalf("upload tr2: %v", err)
+	}
+	if _, _, err := follower.lib.SaveUpload(ctx, bytes.NewReader(makeWAV(8000, 1)), "one.wav", "alice"); err != nil {
+		t.Fatalf("follower upload tr1: %v", err)
+	}
+	if _, _, err := follower.lib.SaveUpload(ctx, bytes.NewReader(makeWAV(8000, 2)), "two.wav", "alice"); err != nil {
+		t.Fatalf("follower upload tr2: %v", err)
+	}
+
+	if _, err := leader.store.UpsertSyncPeer(ctx, db.SyncPeer{
+		ID:               "follower",
+		Name:             "Follower",
+		BaseURL:          follower.httpSrv.URL,
+		AuthToken:        follower.token,
+		LastStatus:       "completed",
+		MultiRoomEnabled: true,
+	}); err != nil {
+		t.Fatalf("upsert peer: %v", err)
+	}
+
+	// Start queue on leader -> follower should start tr1 quickly (no 700ms sleep)
+	if err := leader.pm.ReplaceQueueAndPlayAt([]db.Track{tr1, tr2}, 0); err != nil {
+		t.Fatalf("leader replace queue: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := follower.pm.State()
+		if st.Status == player.StatusPlaying && st.CurrentTrack != nil && st.CurrentTrack.SHA256 == tr1.SHA256 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := follower.pm.State(); st.Status != player.StatusPlaying || st.CurrentTrack == nil || st.CurrentTrack.SHA256 != tr1.SHA256 {
+		t.Fatalf("expected follower playing tr1, got status=%s track=%+v", st.Status, st.CurrentTrack)
+	}
+
+	// Switch to next song on leader -> follower must switch to tr2
+	if err := leader.pm.Next(); err != nil {
+		t.Fatalf("leader next: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := follower.pm.State()
+		if st.Status == player.StatusPlaying && st.CurrentTrack != nil && st.CurrentTrack.SHA256 == tr2.SHA256 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := follower.pm.State(); st.Status != player.StatusPlaying || st.CurrentTrack == nil || st.CurrentTrack.SHA256 != tr2.SHA256 {
+		t.Fatalf("expected follower playing tr2 after Next(), got status=%s track=%+v", st.Status, st.CurrentTrack)
+	}
+
+	// Simulate follower falling out of sync onto tr1; heartbeat must self-heal back to tr2
+	if err := follower.pm.LoadQueueAt([]db.Track{tr1, tr2}, 0, 0, true); err != nil {
+		t.Fatalf("force follower back to tr1: %v", err)
+	}
+	if err := follower.syncSvc.ApplyRemoteCommand(ctx, ddsync.RemoteCommand{
+		Action:       "heartbeat",
+		TrackSHA256s: []string{tr1.SHA256, tr2.SHA256},
+		StartIndex:   1,
+		PositionMs:   500,
+		LeaderTimeMs: time.Now().UnixMilli(),
+		Status:       player.StatusPlaying,
+	}); err != nil {
+		t.Fatalf("heartbeat apply: %v", err)
+	}
+	if st := follower.pm.State(); st.CurrentTrack == nil || st.CurrentTrack.SHA256 != tr2.SHA256 {
+		t.Fatalf("expected heartbeat self-heal to tr2, got %+v", st.CurrentTrack)
+	}
+}

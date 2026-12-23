@@ -502,6 +502,8 @@ func (s *Service) runPullSync(ctx context.Context, username string, req PullRequ
 	for _, rt := range manifest.Tracks {
 		sha := strings.ToLower(rt.SHA256)
 		if _, exists := localTrackMap[sha]; exists {
+			// Ensure co-uploaders/claimants that exist on this server are also attributed.
+			s.syncTrackUploaders(ctx, sha, rt.Uploaders)
 			skipped++
 			continue
 		}
@@ -764,7 +766,24 @@ func (s *Service) downloadAndSaveTrack(
 		}
 	}
 	_, _, err = s.library.SaveUpload(ctx, resp.Body, filename, uploader)
-	return err
+	if err != nil {
+		return err
+	}
+	s.syncTrackUploaders(ctx, strings.ToLower(rt.SHA256), rt.Uploaders)
+	return nil
+}
+
+func (s *Service) syncTrackUploaders(ctx context.Context, sha string, uploaders []string) {
+	for _, raw := range uploaders {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if _, err := s.store.GetUser(ctx, u); err != nil {
+			continue
+		}
+		_, _ = s.store.AddTrackUploader(ctx, sha, u)
+	}
 }
 
 func tombstoneKey(entityType, entityID, scope string) string {
@@ -878,24 +897,23 @@ func (s *Service) HandleLeaderCommand(ev player.CommandEvent) {
 	eqPreset := ev.State.EQPreset
 
 	for _, peer := range enabled {
+		s.mu.Lock()
+		offset := s.clockOffsets[peer.ID]
+		s.mu.Unlock()
+
 		cmd := RemoteCommand{
 			Action:       ev.Action,
 			TrackSHA256s: shas,
 			StartIndex:   ev.State.QueueIndex,
 			PositionMs:   ev.PositionMs,
-			LeaderTimeMs: ev.IssuedAtMs,
+			// Convert leader timestamp into the follower's clock domain using the estimated offset.
+			LeaderTimeMs: ev.IssuedAtMs + offset,
 			Status:       ev.State.Status,
 			Shuffle:      &shuffle,
 			Repeat:       &repeat,
 			Gapless:      &gapless,
 			Optimize:     &optimize,
 			EQPreset:     &eqPreset,
-		}
-		if ev.Action == "play" || ev.Action == "replace_queue" || ev.Action == "resume" {
-			s.mu.Lock()
-			offset := s.clockOffsets[peer.ID]
-			s.mu.Unlock()
-			cmd.PlayAtMs = ev.IssuedAtMs + DefaultLeadMs + offset
 		}
 		go s.sendRemoteCommand(peer, cmd)
 	}
@@ -920,17 +938,27 @@ func (s *Service) heartbeatLoop() {
 			if err != nil {
 				continue
 			}
+			shas := make([]string, 0, len(st.Queue))
+			for _, t := range st.Queue {
+				shas = append(shas, t.SHA256)
+			}
 			for _, peer := range peers {
 				if !peer.MultiRoomEnabled {
 					continue
 				}
+				s.mu.Lock()
+				offset := s.clockOffsets[peer.ID]
+				s.mu.Unlock()
+
 				cmd := RemoteCommand{
 					Action:       "heartbeat",
+					TrackSHA256s: shas,
+					StartIndex:   st.QueueIndex,
 					PositionMs:   st.PositionMs,
-					LeaderTimeMs: st.ServerTimeMs,
+					LeaderTimeMs: st.ServerTimeMs + offset,
 					Status:       st.Status,
 				}
-				if st.CurrentTrack != nil {
+				if len(cmd.TrackSHA256s) == 0 && st.CurrentTrack != nil {
 					cmd.TrackSHA256s = []string{st.CurrentTrack.SHA256}
 				}
 				go s.sendRemoteCommand(peer, cmd)
@@ -983,13 +1011,13 @@ func (s *Service) ApplyRemoteCommand(ctx context.Context, cmd RemoteCommand) err
 
 	switch cmd.Action {
 	case "pause":
-		s.driftStreak = 0
+		s.resetDrift()
 		return s.player.Pause()
 	case "stop":
-		s.driftStreak = 0
+		s.resetDrift()
 		return s.player.Stop()
 	case "seek":
-		s.driftStreak = 0
+		s.resetDrift()
 		return s.player.SeekTo(cmd.PositionMs)
 	case "mode":
 		if err := s.player.SetMode(cmd.Shuffle, cmd.Repeat, cmd.Gapless, cmd.Optimize); err != nil {
@@ -1000,62 +1028,57 @@ func (s *Service) ApplyRemoteCommand(ctx context.Context, cmd RemoteCommand) err
 		}
 		return nil
 	case "play", "replace_queue", "resume":
-		s.driftStreak = 0
+		s.resetDrift()
+		targetPos := s.compensatedPosition(cmd)
 		if len(cmd.TrackSHA256s) > 0 {
-			tracks := make([]db.Track, 0, len(cmd.TrackSHA256s))
-			idx := cmd.StartIndex
-			for i, sha := range cmd.TrackSHA256s {
-				tr, err := s.store.GetTrack(ctx, strings.ToLower(strings.TrimSpace(sha)))
-				if err != nil {
-					if i < cmd.StartIndex && idx > 0 {
-						idx--
-					}
-					continue
-				}
-				tracks = append(tracks, tr)
-			}
+			tracks, idx := s.resolveQueue(ctx, cmd.TrackSHA256s, cmd.StartIndex)
 			if len(tracks) == 0 {
 				return nil
 			}
-			if cmd.PlayAtMs > 0 {
-				if err := s.player.LoadQueueAt(tracks, idx, cmd.PositionMs, false); err != nil {
-					return err
-				}
-				wait := time.Until(time.UnixMilli(cmd.PlayAtMs))
-				if wait > 0 && wait < 5*time.Second {
-					time.Sleep(wait)
-				}
-				return s.player.Resume()
+			// Start immediately at the leader's elapsed position (no artificial 700ms lag).
+			if err := s.player.LoadQueueAt(tracks, idx, targetPos, true); err != nil {
+				return err
 			}
-			return s.player.LoadQueueAt(tracks, idx, cmd.PositionMs, true)
+			// Compensate for any local decoder/open latency so follower catches up right away.
+			if after := s.compensatedPosition(cmd); after-targetPos > 40 {
+				_ = s.player.SeekTo(after)
+			}
+			return nil
 		}
-		if cmd.PlayAtMs > 0 {
-			wait := time.Until(time.UnixMilli(cmd.PlayAtMs))
-			if wait > 0 && wait < 5*time.Second {
-				time.Sleep(wait)
+		if err := s.player.Resume(); err != nil {
+			return err
+		}
+		if cmd.LeaderTimeMs > 0 {
+			if after := s.compensatedPosition(cmd); after-cmd.PositionMs > 40 {
+				_ = s.player.SeekTo(after)
 			}
 		}
-		return s.player.Resume()
+		return nil
 
 	case "heartbeat":
 		st := s.player.State()
-		if st.Status != player.StatusPlaying || cmd.Status != player.StatusPlaying {
-			s.driftStreak = 0
+		if cmd.Status != player.StatusPlaying {
+			s.resetDrift()
 			return nil
 		}
-		if len(cmd.TrackSHA256s) > 0 && st.CurrentTrack != nil &&
-			!strings.EqualFold(st.CurrentTrack.SHA256, cmd.TrackSHA256s[0]) {
-			s.driftStreak = 0
-			return nil
+		expectedPos := s.compensatedPosition(cmd)
+
+		// Self-heal if follower is stopped or on a different track than the leader.
+		leaderSHA := ""
+		if cmd.StartIndex >= 0 && cmd.StartIndex < len(cmd.TrackSHA256s) {
+			leaderSHA = cmd.TrackSHA256s[cmd.StartIndex]
+		} else if len(cmd.TrackSHA256s) > 0 {
+			leaderSHA = cmd.TrackSHA256s[0]
 		}
-		elapsedMs := int64(0)
-		if cmd.LeaderTimeMs > 0 {
-			nowMs := time.Now().UnixMilli()
-			if d := nowMs - cmd.LeaderTimeMs; d > 0 && d < 5000 {
-				elapsedMs = d
+		if leaderSHA != "" && (st.Status != player.StatusPlaying || st.CurrentTrack == nil || !strings.EqualFold(st.CurrentTrack.SHA256, leaderSHA)) {
+			s.resetDrift()
+			tracks, idx := s.resolveQueue(ctx, cmd.TrackSHA256s, cmd.StartIndex)
+			if len(tracks) == 0 {
+				return nil
 			}
+			return s.player.LoadQueueAt(tracks, idx, expectedPos, true)
 		}
-		expectedPos := cmd.PositionMs + elapsedMs
+
 		diff := expectedPos - st.PositionMs
 		absDiff := int64(math.Abs(float64(diff)))
 		if absDiff > DriftThresholdMs {
@@ -1063,20 +1086,65 @@ func (s *Service) ApplyRemoteCommand(ctx context.Context, cmd RemoteCommand) err
 			if diff < 0 {
 				sign = -1
 			}
+			s.mu.Lock()
 			if s.lastDriftSign == sign {
 				s.driftStreak++
 			} else {
 				s.lastDriftSign = sign
 				s.driftStreak = 1
 			}
-			if s.driftStreak >= DriftConfirmHeartbeats {
+			shouldSeek := s.driftStreak >= DriftConfirmHeartbeats
+			if shouldSeek {
 				s.driftStreak = 0
+			}
+			s.mu.Unlock()
+			if shouldSeek {
 				return s.player.SeekTo(expectedPos)
 			}
 		} else {
-			s.driftStreak = 0
+			s.resetDrift()
 		}
 		return nil
 	}
 	return nil
+}
+
+func (s *Service) resetDrift() {
+	s.mu.Lock()
+	s.driftStreak = 0
+	s.lastDriftSign = 0
+	s.mu.Unlock()
+}
+
+func (s *Service) compensatedPosition(cmd RemoteCommand) int64 {
+	pos := cmd.PositionMs
+	if cmd.LeaderTimeMs > 0 {
+		elapsed := time.Now().UnixMilli() - cmd.LeaderTimeMs
+		if elapsed > 0 && elapsed < 5000 {
+			pos += elapsed
+		}
+	}
+	if pos < 0 {
+		return 0
+	}
+	return pos
+}
+
+func (s *Service) resolveQueue(ctx context.Context, shas []string, startIndex int) ([]db.Track, int) {
+	tracks := make([]db.Track, 0, len(shas))
+	idx := startIndex
+	for i, sha := range shas {
+		tr, err := s.store.GetTrack(ctx, strings.ToLower(strings.TrimSpace(sha)))
+		if err != nil {
+			if i < startIndex && idx > 0 {
+				idx--
+			}
+			continue
+		}
+		tracks = append(tracks, tr)
+	}
+	if idx < 0 || idx >= len(tracks) {
+		idx = 0
+	}
+	return tracks, idx
 }

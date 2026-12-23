@@ -365,6 +365,7 @@ func (m *Manager) onGaplessAdvanced(gen uint64, nextIdx int, durMs int64) {
 	}
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("play")
 }
 
 func (m *Manager) onTrackFinished(gen uint64) {
@@ -378,12 +379,14 @@ func (m *Manager) onTrackFinished(gen uint64) {
 		m.mu.Unlock()
 		_ = m.backend.Stop()
 		m.notify()
+		m.emitCommand("stop")
 		return
 	}
 	if m.repeat == RepeatOne && m.queueIndex >= 0 && m.queueIndex < len(m.queue) {
 		_ = m.startAtLocked(m.queueIndex)
 		m.mu.Unlock()
 		m.notify()
+		m.emitCommand("play")
 		return
 	}
 	nextIdx := m.nextIndexLocked()
@@ -392,11 +395,13 @@ func (m *Manager) onTrackFinished(gen uint64) {
 		m.mu.Unlock()
 		_ = m.backend.Stop()
 		m.notify()
+		m.emitCommand("stop")
 		return
 	}
 	_ = m.startAtLocked(nextIdx)
 	m.mu.Unlock()
 	m.notify()
+	m.emitCommand("play")
 }
 
 func (m *Manager) nextIndexLocked() int {
@@ -510,11 +515,15 @@ func (m *Manager) Next() error {
 		m.status = StatusStopped
 		m.mu.Unlock()
 		m.notify()
+		m.emitCommand("stop")
 		return nil
 	}
 	err := m.startAtLocked(nextIdx)
 	m.mu.Unlock()
 	m.notify()
+	if err == nil {
+		m.emitCommand("play")
+	}
 	return err
 }
 
@@ -530,6 +539,9 @@ func (m *Manager) Previous() error {
 		err := m.backend.SeekTo(0)
 		m.mu.Unlock()
 		m.notify()
+		if err == nil {
+			m.emitCommand("seek")
+		}
 		return err
 	}
 	prevIdx := m.queueIndex - 1

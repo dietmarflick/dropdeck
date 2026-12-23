@@ -914,7 +914,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           title: Row(
             children: [
-              Flexible(child: Text(profile.displayName)),
+              Flexible(
+                child: Text(
+                  profile.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
               if (isSynced) ...[
                 const SizedBox(width: 8),
                 Container(
@@ -936,38 +942,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ],
           ),
-          subtitle: Text('${profile.username} • ${profile.normalizedUrl}$statusSuffix'),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (c.connected && !isActive && !isSyncingThis)
-                IconButton(
-                  tooltip: 'Sync active server to ${profile.displayName}',
-                  icon: const Icon(Icons.sync, size: 20),
-                  onPressed: _saving ? null : () => _syncToProfile(profile),
-                ),
-              if (!isConnected && !isReconnecting)
-                TextButton(
-                  onPressed: _saving ? null : () => _connectToProfile(profile),
-                  child: const Text('Connect'),
-                ),
-              PopupMenuButton<String>(
-                enabled: !_saving,
-                onSelected: (action) {
-                  if (action == 'edit') {
-                    _openEditServerDialog(profile);
-                  } else if (action == 'delete') {
-                    _deleteProfile(profile);
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'edit', child: Text('Edit')),
-                  PopupMenuItem(value: 'delete', child: Text('Remove')),
-                ],
-              ),
+          subtitle: Text(
+            '${profile.username} • ${profile.normalizedUrl}$statusSuffix',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: PopupMenuButton<String>(
+            enabled: !_saving,
+            onSelected: (action) {
+              if (action == 'edit') {
+                _openEditServerDialog(profile);
+              } else if (action == 'delete') {
+                _deleteProfile(profile);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'edit', child: Text('Edit')),
+              PopupMenuItem(value: 'delete', child: Text('Remove')),
             ],
           ),
         ),
+        if (!isConnected && !isReconnecting)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (c.connected && !isActive && !isSyncingThis) ...[
+                  OutlinedButton.icon(
+                    onPressed: _saving ? null : () => _syncToProfile(profile),
+                    icon: const Icon(Icons.sync, size: 16),
+                    label: const Text('Sync'),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                FilledButton.tonal(
+                  onPressed: _saving ? null : () => _connectToProfile(profile),
+                  child: const Text('Connect'),
+                ),
+              ],
+            ),
+          ),
         if (isSyncingThis)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),

@@ -1,5 +1,20 @@
 # Release Notes
 
+## v0.16.1
+
+### Fixes & Improvements
+- **Multi-Room Track Switching & Playback Delay**:
+  - Emitted missing multi-room commands in `Manager.Next()`, `onTrackFinished()`, `onGaplessAdvanced()`, and `Previous()` (when restarting past 3s) in `backend/internal/player/manager.go` so switching tracks and auto-advancing stay in sync on follower servers.
+  - Updated `heartbeat` in `backend/internal/sync/service.go` to carry the full queue/index and self-heal if a follower is stopped or on a different track.
+  - Removed the artificial 700ms follower start delay in favor of immediate elapsed-time start with post-load seek compensation, applied `clockOffsets` to `LeaderTimeMs` on commands and heartbeats, and guarded drift streak state with `s.mu`.
+  - Added `TestMultiRoomNextAndHeartbeatSelfHeal` in `backend/internal/sync/service_test.go`.
+- **Co-Uploader Attribution Sync**:
+  - Added `syncTrackUploaders` in `backend/internal/sync/service.go` to preserve additional claimants from `track_uploaders` for users that exist on the target server (both newly downloaded and skipped existing tracks).
+- **Saved Server Card Layout (Mobile)**:
+  - Moved the **Sync** and **Connect** buttons onto their own right-aligned row below the `ListTile` in `client/lib/features/settings/settings_screen.dart` and added single-line ellipsis truncation so server names and URLs get the full card width.
+
+---
+
 ## v0.16.0
 
 ### Highlights
