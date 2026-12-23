@@ -1029,6 +1029,19 @@ class _LibraryScreenState extends State<LibraryScreen>
           final artistTracks = allTracks
               .where((t) => t.artist.toLowerCase() == a.artist.toLowerCase())
               .toList();
+          LibraryTrack? latestTrack;
+          for (final t in artistTracks) {
+            if (latestTrack == null) {
+              latestTrack = t;
+              continue;
+            }
+            final tAt = t.remoteTrack?.uploadedAt;
+            final lAt = latestTrack.remoteTrack?.uploadedAt;
+            if (tAt != null && (lAt == null || tAt.isAfter(lAt))) {
+              latestTrack = t;
+            }
+          }
+          latestTrack ??= artistTracks.isNotEmpty ? artistTracks.last : null;
           final canSync = _hasSyncableTracks(artistTracks);
           final canDownload = _hasDownloadableTracks(artistTracks);
           final canDelete = _hasDeletableTracks(artistTracks);
@@ -1038,7 +1051,18 @@ class _LibraryScreenState extends State<LibraryScreen>
           return Opacity(
             opacity: (_showHidden && isHidden) ? 0.55 : 1.0,
             child: ListTile(
-            leading: const CircleAvatar(child: Icon(Icons.person)),
+            leading: latestTrack != null
+                ? ClipOval(
+                    child: SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: _buildCoverArt(
+                        latestTrack,
+                        fallbackIcon: Icons.person,
+                      ),
+                    ),
+                  )
+                : const CircleAvatar(child: Icon(Icons.person)),
             title: Text(a.artist),
             subtitle: Text('${a.albumCount} albums • ${a.trackCount} tracks'),
             trailing: (!_selectionMode)

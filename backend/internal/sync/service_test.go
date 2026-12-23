@@ -291,4 +291,26 @@ func TestMultiRoomNextAndHeartbeatSelfHeal(t *testing.T) {
 	if st := follower.pm.State(); st.CurrentTrack == nil || st.CurrentTrack.SHA256 != tr2.SHA256 {
 		t.Fatalf("expected heartbeat self-heal to tr2, got %+v", st.CurrentTrack)
 	}
+
+	// Out-of-order stale heartbeat must NOT restart follower after a newer stop command.
+	if err := follower.syncSvc.ApplyRemoteCommand(ctx, ddsync.RemoteCommand{
+		Seq:    100,
+		Action: "stop",
+	}); err != nil {
+		t.Fatalf("stop command: %v", err)
+	}
+	if err := follower.syncSvc.ApplyRemoteCommand(ctx, ddsync.RemoteCommand{
+		Seq:          99,
+		Action:       "heartbeat",
+		TrackSHA256s: []string{tr1.SHA256, tr2.SHA256},
+		StartIndex:   1,
+		PositionMs:   1000,
+		LeaderTimeMs: time.Now().UnixMilli(),
+		Status:       player.StatusPlaying,
+	}); err != nil {
+		t.Fatalf("stale heartbeat apply: %v", err)
+	}
+	if st := follower.pm.State(); st.Status != player.StatusStopped {
+		t.Fatalf("expected stale heartbeat to be ignored and follower to stay stopped, got %s", st.Status)
+	}
 }

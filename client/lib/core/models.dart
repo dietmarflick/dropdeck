@@ -12,6 +12,7 @@ class Track {
   final int fileSize;
   final String uploadedBy;
   final List<String> uploaders;
+  final DateTime? uploadedAt;
 
   const Track({
     required this.sha256,
@@ -27,6 +28,7 @@ class Track {
     required this.fileSize,
     required this.uploadedBy,
     required this.uploaders,
+    this.uploadedAt,
   });
 
   bool get isCdTrack => sha256.startsWith('cd:');
@@ -63,6 +65,9 @@ class Track {
       uploaders: (json['uploaders'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(),
+      uploadedAt: json['uploaded_at'] is String
+          ? DateTime.tryParse(json['uploaded_at'] as String)
+          : null,
     );
   }
 }
