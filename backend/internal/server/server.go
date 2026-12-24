@@ -112,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/tracks/check", s.handleCheckTrack)
 	protected.HandleFunc("POST /api/tracks/upload", s.handleUploadTrack)
 	protected.HandleFunc("GET /api/tracks", s.handleListTracks)
+	protected.HandleFunc("GET /api/tracks/most-played", s.handleListMostPlayedTracks)
 	protected.HandleFunc("PATCH /api/tracks/{sha256}", s.handleUpdateTrackMetadata)
 	protected.HandleFunc("POST /api/tracks/metadata", s.handleBatchUpdateTrackMetadata)
 	protected.HandleFunc("DELETE /api/tracks/{sha256}", s.handleDeleteTrack)
@@ -433,6 +434,26 @@ func (s *Server) handleListTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": tracks})
+}
+
+func (s *Server) handleListMostPlayedTracks(w http.ResponseWriter, r *http.Request) {
+	username := auth.UsernameFromContext(r.Context())
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 50
+	}
+	tracks, err := s.store.ListMostPlayedTracks(r.Context(), username, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tracks": tracks})
+}
+
+func (s *Server) setActivePlayerUser(r *http.Request) {
+	if setter, ok := s.player.(interface{ SetActiveUser(string) }); ok {
+		setter.SetActiveUser(auth.UsernameFromContext(r.Context()))
+	}
 }
 
 func (s *Server) handleDownloadTrack(w http.ResponseWriter, r *http.Request) {
@@ -919,6 +940,7 @@ func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePlayPlaylist(w http.ResponseWriter, r *http.Request) {
 	username := auth.UsernameFromContext(r.Context())
+	s.setActivePlayerUser(r)
 	id := r.PathValue("id")
 	var req struct {
 		ReplaceQueue *bool `json:"replace_queue"`
@@ -999,6 +1021,7 @@ func (s *Server) handlePlayerPlay(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.setActivePlayerUser(r)
 	if err := s.player.PlayTrack(track); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1015,6 +1038,7 @@ func (s *Server) handlePlayerPause(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePlayerResume(w http.ResponseWriter, r *http.Request) {
+	s.setActivePlayerUser(r)
 	if err := s.player.Resume(); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1031,6 +1055,7 @@ func (s *Server) handlePlayerStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePlayerNext(w http.ResponseWriter, r *http.Request) {
+	s.setActivePlayerUser(r)
 	if err := s.player.Next(); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1039,6 +1064,7 @@ func (s *Server) handlePlayerNext(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePlayerPrevious(w http.ResponseWriter, r *http.Request) {
+	s.setActivePlayerUser(r)
 	if err := s.player.Previous(); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1149,6 +1175,7 @@ func (s *Server) handlePlayerQueue(w http.ResponseWriter, r *http.Request) {
 			}
 			tracks = append(tracks, tr)
 		}
+		s.setActivePlayerUser(r)
 		if err := s.player.ReplaceQueueAndPlayAt(tracks, req.StartIndex); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return

@@ -273,3 +273,94 @@ func TestRadioFavoritesCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("expected bob's favorite untouched, got %+v err=%v", gotBob, err)
 	}
 }
+
+func TestUserPlayCountsAndMostPlayed(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(filepath.Join(t.TempDir(), "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	if _, err := store.CreateUser(ctx, "alice", ""); err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+	if _, err := store.CreateUser(ctx, "bob", ""); err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+
+	tracks := []db.Track{
+		{SHA256: "aaa111", Ext: ".mp3", OriginalFilename: "a.mp3", Title: "Alpha", Artist: "Art", Album: "Alb", UploadedBy: "alice"},
+		{SHA256: "bbb222", Ext: ".mp3", OriginalFilename: "b.mp3", Title: "Beta", Artist: "Art", Album: "Alb", UploadedBy: "alice"},
+		{SHA256: "ccc333", Ext: ".mp3", OriginalFilename: "c.mp3", Title: "Gamma", Artist: "Art", Album: "Alb", UploadedBy: "alice"},
+	}
+	for _, tr := range tracks {
+		if _, err := store.InsertTrack(ctx, tr); err != nil {
+			t.Fatalf("insert %s: %v", tr.SHA256, err)
+		}
+	}
+
+	// Alice plays Beta twice, Alpha once, Gamma never.
+	if err := store.RecordUserTrackPlay(ctx, "alice", "aaa111"); err != nil {
+		t.Fatalf("record play alpha: %v", err)
+	}
+	if err := store.RecordUserTrackPlay(ctx, "alice", "bbb222"); err != nil {
+		t.Fatalf("record play beta 1: %v", err)
+	}
+	if err := store.RecordUserTrackPlay(ctx, "alice", "bbb222"); err != nil {
+		t.Fatalf("record play beta 2: %v", err)
+	}
+
+	// Bob plays Gamma once.
+	if err := store.RecordUserTrackPlay(ctx, "bob", "ccc333"); err != nil {
+		t.Fatalf("record play gamma bob: %v", err)
+	}
+
+	aliceTop, err := store.ListMostPlayedTracks(ctx, "alice", 50)
+	if err != nil {
+		t.Fatalf("ListMostPlayedTracks alice: %v", err)
+	}
+	if len(aliceTop) != 2 {
+		t.Fatalf("expected 2 played tracks for alice, got %d", len(aliceTop))
+	}
+	if aliceTop[0].SHA256 != "bbb222" || aliceTop[0].PlayCount != 2 {
+		t.Fatalf("expected bbb222 with play_count=2 first, got %+v", aliceTop[0])
+	}
+	if aliceTop[1].SHA256 != "aaa111" || aliceTop[1].PlayCount != 1 {
+		t.Fatalf("expected aaa111 with play_count=1 second, got %+v", aliceTop[1])
+	}
+	if aliceTop[0].LastPlayedAt == nil {
+		t.Fatal("expected last_played_at populated for played track")
+	}
+
+	// Limit is respected.
+	aliceLimited, err := store.ListMostPlayedTracks(ctx, "alice", 1)
+	if err != nil || len(aliceLimited) != 1 || aliceLimited[0].SHA256 != "bbb222" {
+		t.Fatalf("expected limit=1 to return [bbb222], got %+v err=%v", aliceLimited, err)
+	}
+
+	// Hidden tracks are excluded per user.
+	if _, err := store.AddHiddenItem(ctx, "alice", db.HiddenItem{Kind: "track", SHA256: "bbb222"}); err != nil {
+		t.Fatalf("hide bbb222: %v", err)
+	}
+	aliceAfterHide, err := store.ListMostPlayedTracks(ctx, "alice", 50)
+	if err != nil || len(aliceAfterHide) != 1 || aliceAfterHide[0].SHA256 != "aaa111" {
+		t.Fatalf("expected hidden track excluded, got %+v err=%v", aliceAfterHide, err)
+	}
+
+	// Bob's most played is isolated from Alice's.
+	bobTop, err := store.ListMostPlayedTracks(ctx, "bob", 50)
+	if err != nil || len(bobTop) != 1 || bobTop[0].SHA256 != "ccc333" || bobTop[0].PlayCount != 1 {
+		t.Fatalf("expected bob [ccc333:1], got %+v err=%v", bobTop, err)
+	}
+
+	// Rekeying a track preserves user_play_counts.
+	newTitle := "Alpha Remastered"
+	if _, err := store.RekeyAndUpdateTrack(ctx, "aaa111", "aaa999", 1234, db.TrackMetadataUpdate{Title: &newTitle}); err != nil {
+		t.Fatalf("RekeyAndUpdateTrack: %v", err)
+	}
+	aliceAfterRekey, err := store.ListMostPlayedTracks(ctx, "alice", 50)
+	if err != nil || len(aliceAfterRekey) != 1 || aliceAfterRekey[0].SHA256 != "aaa999" || aliceAfterRekey[0].PlayCount != 1 {
+		t.Fatalf("expected play count preserved on rekeyed track aaa999, got %+v err=%v", aliceAfterRekey, err)
+	}
+}

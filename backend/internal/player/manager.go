@@ -47,7 +47,8 @@ type Manager struct {
 	stopTicker chan struct{}
 	closed     bool
 
-	onTrackStarted func(db.Track)
+	activeUser     string
+	onTrackStarted func(db.Track, string)
 	onCommand      func(CommandEvent)
 	analysisLookup func(sha256 string) (db.TrackAnalysis, bool)
 }
@@ -76,9 +77,17 @@ func NewManager(backend AudioBackend, resolvePath TrackPathResolver) *Manager {
 	return m
 }
 
-func (m *Manager) SetOnTrackStarted(fn func(db.Track)) {
+func (m *Manager) SetOnTrackStarted(fn func(db.Track, string)) {
 	m.mu.Lock()
 	m.onTrackStarted = fn
+	m.mu.Unlock()
+}
+
+// SetActiveUser records the username that last initiated playback so per-user
+// play counts can be attributed even across queue auto-advance and gapless transitions.
+func (m *Manager) SetActiveUser(username string) {
+	m.mu.Lock()
+	m.activeUser = strings.TrimSpace(username)
 	m.mu.Unlock()
 }
 
@@ -308,7 +317,7 @@ func (m *Manager) startAtLocked(idx int) error {
 	m.status = StatusPlaying
 	m.syncPreparedNextLocked()
 	if m.onTrackStarted != nil {
-		go m.onTrackStarted(track)
+		go m.onTrackStarted(track, m.activeUser)
 	}
 	return nil
 }
@@ -361,7 +370,7 @@ func (m *Manager) onGaplessAdvanced(gen uint64, nextIdx int, durMs int64) {
 	}
 	m.syncPreparedNextLocked()
 	if m.onTrackStarted != nil {
-		go m.onTrackStarted(m.queue[nextIdx])
+		go m.onTrackStarted(m.queue[nextIdx], m.activeUser)
 	}
 	m.mu.Unlock()
 	m.notify()

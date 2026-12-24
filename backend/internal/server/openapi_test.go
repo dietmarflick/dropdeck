@@ -47,6 +47,7 @@ func TestOpenAPISpecAndSwaggerUI(t *testing.T) {
 			"/api/tracks/check",
 			"/api/tracks/upload",
 			"/api/tracks",
+			"/api/tracks/most-played",
 			"/api/tracks/{sha256}",
 			"/api/tracks/metadata",
 			"/api/tracks/delete",

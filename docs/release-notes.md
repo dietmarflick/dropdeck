@@ -1,5 +1,21 @@
 # Release Notes
 
+## v0.17.0
+
+### Highlights
+- **New Dynamic Playlists ("New added" & "Most played")**:
+  - Added two new connected-only dynamic playlists beneath **Starred** in **My Playlists** (`client/lib/features/playlists/playlists_screen.dart`), each capped at **50 tracks**.
+  - **New added** lists the 50 most recently uploaded tracks via `GET /api/tracks?sort=uploaded_at&order=desc&limit=50`, respecting per-user hidden items.
+  - **Most played** ranks the authenticated user's played tracks by play count descending (tie-broken by `last_played_at` and title), displaying per-track play counts and excluding unplayed and hidden tracks.
+  - Refactored `_StarredPlaylistDetailPage` into a reusable `_DynamicPlaylistDetailPage` shared by **Starred**, **New added**, and **Most played**.
+- **Per-User Play Count Tracking**:
+  - Added a `user_play_counts` SQLite table (`backend/internal/db/db.go`) with `RecordUserTrackPlay` and `ListMostPlayedTracks` while keeping `tracks.last_played_at` intact for `WipeStaleTracks`.
+  - Added `play_count` preservation on metadata edits in `RekeyAndUpdateTrack` and added indexes `idx_tracks_uploaded_at` and `idx_user_play_counts_user_rank`.
+  - Added `activeUser` tracking and `SetActiveUser` on `player.Manager` (`backend/internal/player/manager.go`) so both direct playback and gapless/auto-advanced transitions attribute plays to the user who initiated playback.
+  - Added `GET /api/tracks/most-played` (`backend/internal/server/server.go`), updated `backend/internal/openapi/openapi.yaml` (including `Track.play_count`), and added unit, HTTP, and widget tests.
+
+---
+
 ## v0.16.2
 
 ### Fixes & Improvements
