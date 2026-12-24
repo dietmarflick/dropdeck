@@ -453,6 +453,61 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   }
 }
 
+Widget _buildPlaylistTrackCover(
+  BuildContext context,
+  DropDeckController controller,
+  Track t, {
+  required bool isCurrent,
+  required VoidCallback onPlay,
+}) {
+  final localMatch = controller.localTrackForSha(t.sha256) ??
+      (!controller.connected
+          ? controller.localTracks.where((lt) => lt.filePath == t.sha256).firstOrNull
+          : null);
+  final art = localMatch != null
+      ? CoverArtWidget.local(
+          filePath: localMatch.filePath,
+          api: controller.connected ? controller.api : null,
+          remoteSha256: controller.connected ? t.sha256 : null,
+          size: 44,
+          borderRadius: 6,
+          fallbackIcon: Icons.music_note,
+        )
+      : CoverArtWidget.remote(
+          api: controller.api,
+          sha256: t.sha256,
+          size: 44,
+          borderRadius: 6,
+          fallbackIcon: Icons.music_note,
+        );
+  return Tooltip(
+    message: 'Play from here',
+    child: InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onPlay,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          art,
+          if (isCurrent)
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Icon(
+                Icons.play_arrow,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
 class _DynamicPlaylistDetailPage extends StatelessWidget {
   final DropDeckController controller;
   final String title;
@@ -611,15 +666,24 @@ class _DynamicPlaylistDetailPage extends StatelessWidget {
                     final current = controller.playerState.currentTrack;
                     final isCurrent = current != null && current.sha256 == t.sha256;
                     return ListTile(
-                      leading: IconButton(
-                        tooltip: 'Play from here',
-                        icon: Icon(
-                          isCurrent ? Icons.play_circle_filled : Icons.play_arrow,
-                          color: isCurrent ? Theme.of(context).colorScheme.primary : null,
-                        ),
-                        onPressed: () => onPlayAt(controller, index),
+                      leading: _buildPlaylistTrackCover(
+                        context,
+                        controller,
+                        t,
+                        isCurrent: isCurrent,
+                        onPlay: () => onPlayAt(controller, index),
                       ),
-                      title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      title: Text(
+                        t.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: isCurrent
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.primary,
+                                fontWeight: FontWeight.w600,
+                              )
+                            : null,
+                      ),
                       subtitle: Text(_subtitleFor(t), maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -894,18 +958,27 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                               current.sha256 == t.sha256;
                           return ListTile(
                             key: _itemKeyForIndex(index),
-                            leading: IconButton(
-                              tooltip: 'Play from here',
-                              icon: Icon(
-                                isCurrent ? Icons.play_circle_filled : Icons.play_arrow,
-                                color: isCurrent ? Theme.of(context).colorScheme.primary : null,
-                              ),
-                              onPressed: () => widget.controller.playRemotePlaylist(
+                            leading: _buildPlaylistTrackCover(
+                              context,
+                              widget.controller,
+                              t,
+                              isCurrent: isCurrent,
+                              onPlay: () => widget.controller.playRemotePlaylist(
                                 _detail.id,
                                 startIndex: index,
                               ),
                             ),
-                            title: Text(t.title),
+                            title: Text(
+                              t.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: isCurrent
+                                  ? TextStyle(
+                                      color: Theme.of(context).colorScheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    )
+                                  : null,
+                            ),
                             subtitle: Text('${t.artist} • ${t.album}'),
                             onTap: () => widget.controller.playRemotePlaylist(
                               _detail.id,

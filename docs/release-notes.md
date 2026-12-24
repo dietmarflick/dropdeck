@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.17.1
+
+### Fixes & Improvements
+- **Cover Art in All Playlists**:
+  - Added a shared `_buildPlaylistTrackCover` helper in `client/lib/features/playlists/playlists_screen.dart` so track rows in **Starred**, **New added**, **Most played**, and user server playlists display cover art (`CoverArtWidget.local` with remote fallback, or `CoverArtWidget.remote`).
+  - Added a play-icon scrim overlay and highlighted title styling for the currently playing track while preserving the `'Play from here'` tap target and tooltip.
+  - Extended widget tests in `client/test/playlists_screen_test.dart` to verify cover art renders in both dynamic and user playlists.
+
+---
+
 ## v0.17.0
 
 ### Highlights

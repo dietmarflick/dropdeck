@@ -6,6 +6,7 @@ import 'package:dropdeck_client/core/models.dart';
 import 'package:dropdeck_client/core/settings_service.dart';
 import 'package:dropdeck_client/features/player/mini_player.dart';
 import 'package:dropdeck_client/features/playlists/playlists_screen.dart';
+import 'package:dropdeck_client/widgets/cover_art.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -166,6 +167,13 @@ void main() {
     expect(find.text('2'), findsNothing);
     final playButtons = find.byTooltip('Play from here');
     expect(playButtons, findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byType(ListTile),
+        matching: find.byType(CoverArtWidget),
+      ),
+      findsNWidgets(2),
+    );
 
     // Tapping the second track's play button starts playing Second Song.
     await tester.tap(playButtons.at(1));
@@ -343,6 +351,13 @@ void main() {
     // Open detail page: all tracks are now downloaded so Download button is disabled.
     await tester.tap(find.text('Road Trip'));
     await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(ListTile),
+        matching: find.byType(CoverArtWidget),
+      ),
+      findsNWidgets(2),
+    );
     final detailDlBtn = tester.widget<IconButton>(
       find.descendant(
         of: find.byType(AppBar),
