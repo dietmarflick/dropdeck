@@ -131,12 +131,17 @@ func main() {
 		}
 		return a, true
 	})
-	pm.SetOnTrackStarted(func(t db.Track) {
+	pm.SetOnTrackStarted(func(t db.Track, username string) {
 		if strings.HasPrefix(t.SHA256, "cd:") || strings.HasPrefix(t.SHA256, "radio:") {
 			return
 		}
 		if err := store.MarkTrackPlayed(context.Background(), t.SHA256); err != nil {
 			log.Printf("warning: mark track played %s: %v", t.SHA256, err)
+		}
+		if username != "" {
+			if err := store.RecordUserTrackPlay(context.Background(), username, t.SHA256); err != nil {
+				log.Printf("warning: record user track play %s (%s): %v", t.SHA256, username, err)
+			}
 		}
 		analyzerSvc.EnqueueTrack(t)
 	})

@@ -58,6 +58,8 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   Future<void> _load({bool silent = false}) async {
     await Future.wait([
       widget.controller.refreshStarredTracks(),
+      widget.controller.refreshNewAddedTracks(),
+      widget.controller.refreshMostPlayedTracks(),
       widget.controller.refreshRadioFavorites(),
     ]);
     if (!mounted || !widget.controller.connected) {
@@ -127,7 +129,49 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   void _openStarredPlaylist() {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => _StarredPlaylistDetailPage(controller: widget.controller),
+        builder: (_) => _DynamicPlaylistDetailPage(
+          controller: widget.controller,
+          title: 'Starred',
+          emptyMessage: 'No starred songs yet. Tap the star icon during playback!',
+          downloadTooltip: 'Download starred',
+          downloadNoun: 'starred',
+          tracksBuilder: (c) => c.starredPlaylistTracks,
+          onPlayAt: (c, index) => c.playStarredPlaylist(startIndex: index),
+          showUnstarButton: true,
+        ),
+      ),
+    );
+  }
+
+  void _openNewAddedPlaylist() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _DynamicPlaylistDetailPage(
+          controller: widget.controller,
+          title: 'New added',
+          emptyMessage: 'No recently added tracks yet.',
+          downloadTooltip: 'Download new added',
+          downloadNoun: 'new added',
+          tracksBuilder: (c) => c.newAddedPlaylistTracks,
+          onPlayAt: (c, index) => c.playNewAddedPlaylist(startIndex: index),
+        ),
+      ),
+    );
+  }
+
+  void _openMostPlayedPlaylist() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _DynamicPlaylistDetailPage(
+          controller: widget.controller,
+          title: 'Most played',
+          emptyMessage: 'No played tracks yet. Play some songs to build this list!',
+          downloadTooltip: 'Download most played',
+          downloadNoun: 'most played',
+          tracksBuilder: (c) => c.mostPlayedPlaylistTracks,
+          onPlayAt: (c, index) => c.playMostPlayedPlaylist(startIndex: index),
+          showPlayCount: true,
+        ),
       ),
     );
   }
@@ -208,6 +252,8 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       animation: c,
       builder: (context, _) {
         final starred = c.starredPlaylistTracks;
+        final newAdded = c.newAddedPlaylistTracks;
+        final mostPlayed = c.mostPlayedPlaylistTracks;
         final radioFavs = c.radioFavorites;
         final current = c.playerState.currentTrack;
 
@@ -235,6 +281,34 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                         ),
                         onTap: _openStarredPlaylist,
                       ),
+                      if (c.connected) ...[
+                        ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor: Colors.tealAccent.withAlpha(40),
+                            child: const Icon(Icons.schedule, color: Colors.tealAccent),
+                          ),
+                          title: const Text('New added'),
+                          subtitle: Text('Dynamic • ${newAdded.length} tracks'),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.play_arrow),
+                            onPressed: newAdded.isEmpty ? null : () => c.playNewAddedPlaylist(),
+                          ),
+                          onTap: _openNewAddedPlaylist,
+                        ),
+                        ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor: Colors.deepOrangeAccent.withAlpha(45),
+                            child: const Icon(Icons.trending_up, color: Colors.deepOrangeAccent),
+                          ),
+                          title: const Text('Most played'),
+                          subtitle: Text('Dynamic • ${mostPlayed.length} tracks'),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.play_arrow),
+                            onPressed: mostPlayed.isEmpty ? null : () => c.playMostPlayedPlaylist(),
+                          ),
+                          onTap: _openMostPlayedPlaylist,
+                        ),
+                      ],
                       const Divider(height: 1),
                       if (c.hasRemoteConnection || radioFavs.isNotEmpty) ...[
                         Padding(
@@ -379,12 +453,30 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   }
 }
 
-class _StarredPlaylistDetailPage extends StatelessWidget {
+class _DynamicPlaylistDetailPage extends StatelessWidget {
   final DropDeckController controller;
+  final String title;
+  final String emptyMessage;
+  final String downloadTooltip;
+  final String downloadNoun;
+  final List<Track> Function(DropDeckController) tracksBuilder;
+  final Future<void> Function(DropDeckController, int index) onPlayAt;
+  final bool showUnstarButton;
+  final bool showPlayCount;
 
-  const _StarredPlaylistDetailPage({required this.controller});
+  const _DynamicPlaylistDetailPage({
+    required this.controller,
+    required this.title,
+    required this.emptyMessage,
+    required this.downloadTooltip,
+    required this.downloadNoun,
+    required this.tracksBuilder,
+    required this.onPlayAt,
+    this.showUnstarButton = false,
+    this.showPlayCount = false,
+  });
 
-  Future<void> _queueStarredTrack(
+  Future<void> _queueTrack(
     BuildContext context,
     Track track,
     LocalTrack? localMatch, {
@@ -428,12 +520,12 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
       controller: controller,
       localTrack: localMatch,
       remoteTrack: localMatch == null ? t : null,
-      onPlay: () => controller.playStarredPlaylist(startIndex: index),
+      onPlay: () => onPlayAt(controller, index),
       onPlayNext: canQueue
-          ? () => _queueStarredTrack(context, t, localMatch, playNext: true)
+          ? () => _queueTrack(context, t, localMatch, playNext: true)
           : null,
       onAddToQueue: canQueue
-          ? () => _queueStarredTrack(context, t, localMatch, playNext: false)
+          ? () => _queueTrack(context, t, localMatch, playNext: false)
           : null,
       onAddToPlaylist: canAddPlaylist
           ? () => showAddToPlaylistDialog(
@@ -446,7 +538,7 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
     );
   }
 
-  Future<void> _downloadStarred(
+  Future<void> _downloadTracks(
     BuildContext context,
     List<Track> tracks,
   ) async {
@@ -456,17 +548,24 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
     if (res.error != null && res.error!.isNotEmpty) {
       msg = res.error!;
     } else if (res.queued == 0 && res.alreadyLocal > 0) {
-      msg = 'All starred tracks are already on this device.';
+      msg = 'All $downloadNoun tracks are already on this device.';
     } else if (res.queued == 0) {
-      msg = 'No starred tracks to download.';
+      msg = 'No $downloadNoun tracks to download.';
     } else {
       final noun = res.queued == 1 ? 'track' : 'tracks';
       final skipped = res.alreadyLocal > 0
           ? ' (${res.alreadyLocal} already on device)'
           : '';
-      msg = 'Downloading ${res.queued} starred $noun$skipped';
+      msg = 'Downloading ${res.queued} $downloadNoun $noun$skipped';
     }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  String _subtitleFor(Track t) {
+    final base = '${t.artist} • ${t.album}';
+    if (!showPlayCount || t.playCount <= 0) return base;
+    final label = t.playCount == 1 ? '1 play' : '${t.playCount} plays';
+    return '$base • $label';
   }
 
   @override
@@ -474,7 +573,7 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
-        final tracks = controller.starredPlaylistTracks;
+        final tracks = tracksBuilder(controller);
         final hasPlayer = controller.playerState.currentTrack != null ||
             controller.playerState.queue.isNotEmpty;
         final canDownload = controller.connected &&
@@ -486,17 +585,17 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
             );
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Starred'),
+            title: Text(title),
             actions: [
               if (controller.connected)
                 IconButton(
-                  tooltip: 'Download starred',
+                  tooltip: downloadTooltip,
                   icon: const Icon(Icons.download_outlined),
                   onPressed:
-                      canDownload ? () => _downloadStarred(context, tracks) : null,
+                      canDownload ? () => _downloadTracks(context, tracks) : null,
                 ),
               FilledButton.icon(
-                onPressed: tracks.isEmpty ? null : () => controller.playStarredPlaylist(),
+                onPressed: tracks.isEmpty ? null : () => onPlayAt(controller, 0),
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('Play All'),
               ),
@@ -504,9 +603,7 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
             ],
           ),
           body: tracks.isEmpty
-              ? const Center(
-                  child: Text('No starred songs yet. Tap the star icon during playback!'),
-                )
+              ? Center(child: Text(emptyMessage))
               : ListView.builder(
                   itemCount: tracks.length,
                   itemBuilder: (context, index) {
@@ -520,18 +617,19 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
                           isCurrent ? Icons.play_circle_filled : Icons.play_arrow,
                           color: isCurrent ? Theme.of(context).colorScheme.primary : null,
                         ),
-                        onPressed: () => controller.playStarredPlaylist(startIndex: index),
+                        onPressed: () => onPlayAt(controller, index),
                       ),
                       title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${t.artist} • ${t.album}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(_subtitleFor(t), maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          IconButton(
-                            tooltip: 'Unstar song',
-                            icon: const Icon(Icons.star, color: Colors.amber),
-                            onPressed: () => controller.toggleTrackStar(t),
-                          ),
+                          if (showUnstarButton)
+                            IconButton(
+                              tooltip: 'Unstar song',
+                              icon: const Icon(Icons.star, color: Colors.amber),
+                              onPressed: () => controller.toggleTrackStar(t),
+                            ),
                           IconButton(
                             tooltip: 'Track options',
                             icon: const Icon(Icons.more_vert),
@@ -539,7 +637,7 @@ class _StarredPlaylistDetailPage extends StatelessWidget {
                           ),
                         ],
                       ),
-                      onTap: () => controller.playStarredPlaylist(startIndex: index),
+                      onTap: () => onPlayAt(controller, index),
                     );
                   },
                 ),

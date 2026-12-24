@@ -46,6 +46,7 @@ type Track struct {
 	Uploaders        []string   `json:"uploaders"`
 	UploadedAt       time.Time  `json:"uploaded_at"`
 	LastPlayedAt     *time.Time `json:"last_played_at,omitempty"`
+	PlayCount        int        `json:"play_count,omitempty"`
 }
 
 type TrackLyrics struct {
@@ -244,6 +245,14 @@ CREATE TABLE IF NOT EXISTS user_stars (
 	PRIMARY KEY (username, track_sha256)
 );
 
+CREATE TABLE IF NOT EXISTS user_play_counts (
+	username       TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+	track_sha256   TEXT NOT NULL REFERENCES tracks(sha256) ON DELETE CASCADE,
+	play_count     INTEGER NOT NULL DEFAULT 0,
+	last_played_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (username, track_sha256)
+);
+
 CREATE TABLE IF NOT EXISTS user_hidden_items (
 	username   TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
 	kind       TEXT NOT NULL CHECK (kind IN ('track', 'album', 'artist')),
@@ -325,9 +334,11 @@ CREATE TABLE IF NOT EXISTS sync_tombstones (
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
 CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_by ON tracks(uploaded_by);
+CREATE INDEX IF NOT EXISTS idx_tracks_uploaded_at ON tracks(uploaded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_playlists_username ON playlists(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_user_stars_username ON user_stars(username);
+CREATE INDEX IF NOT EXISTS idx_user_play_counts_user_rank ON user_play_counts(username, play_count DESC, last_played_at DESC);
 CREATE INDEX IF NOT EXISTS idx_user_hidden_items_username ON user_hidden_items(username);
 CREATE INDEX IF NOT EXISTS idx_user_radio_favorites_username ON user_radio_favorites(username);
 CREATE INDEX IF NOT EXISTS idx_sync_tombstones_type ON sync_tombstones(entity_type);
@@ -666,6 +677,9 @@ func (s *Store) RekeyAndUpdateTrack(ctx context.Context, oldSHA, newSHA string, 
 			return Track{}, err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE user_stars SET track_sha256 = ? WHERE track_sha256 = ?`, newSHA, oldSHA); err != nil {
+			return Track{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE OR REPLACE user_play_counts SET track_sha256 = ? WHERE track_sha256 = ?`, newSHA, oldSHA); err != nil {
 			return Track{}, err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE track_lyrics SET track_sha256 = ? WHERE track_sha256 = ?`, newSHA, oldSHA); err != nil {
@@ -1111,6 +1125,88 @@ func (s *Store) MarkTrackPlayed(ctx context.Context, sha256 string) error {
 		strings.ToLower(strings.TrimSpace(sha256)),
 	)
 	return err
+}
+
+// RecordUserTrackPlay increments the per-user play count and updates last_played_at.
+func (s *Store) RecordUserTrackPlay(ctx context.Context, username, sha256 string) error {
+	username = strings.TrimSpace(username)
+	sha := strings.ToLower(strings.TrimSpace(sha256))
+	if username == "" || sha == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO user_play_counts(username, track_sha256, play_count, last_played_at)
+		VALUES (?, ?, 1, CURRENT_TIMESTAMP)
+		ON CONFLICT(username, track_sha256) DO UPDATE SET
+			play_count = play_count + 1,
+			last_played_at = CURRENT_TIMESTAMP`,
+		username, sha,
+	)
+	return err
+}
+
+// ListMostPlayedTracks returns tracks played by username ordered by play_count descending,
+// excluding tracks hidden by username and tracks with zero plays.
+func (s *Store) ListMostPlayedTracks(ctx context.Context, username string, limit int) ([]Track, error) {
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 500 {
+		limit = 500
+	}
+	pred, predArgs := hiddenTrackPredicate("t", username)
+	query := fmt.Sprintf(`
+		SELECT t.sha256, t.ext, t.original_filename, t.title, t.artist, t.album, t.album_artist, t.comment,
+		       t.track_number, t.duration_ms, t.file_size, t.uploaded_by, t.uploaded_at,
+		       upc.play_count, upc.last_played_at
+		FROM tracks t
+		JOIN user_play_counts upc ON upc.track_sha256 = t.sha256
+		WHERE upc.username = ?
+		  AND upc.play_count > 0
+		  AND %s
+		ORDER BY upc.play_count DESC, upc.last_played_at DESC, t.title COLLATE NOCASE ASC
+		LIMIT ?`, pred)
+	args := make([]any, 0, 2+len(predArgs))
+	args = append(args, username)
+	args = append(args, predArgs...)
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	tracks := []Track{}
+	for rows.Next() {
+		var (
+			t            Track
+			lastPlayedAt sql.NullTime
+		)
+		if err := rows.Scan(
+			&t.SHA256, &t.Ext, &t.OriginalFilename, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist, &t.Comment,
+			&t.TrackNumber, &t.DurationMs, &t.FileSize, &t.UploadedBy, &t.UploadedAt,
+			&t.PlayCount, &lastPlayedAt,
+		); err != nil {
+			return nil, err
+		}
+		if lastPlayedAt.Valid {
+			lp := lastPlayedAt.Time
+			t.LastPlayedAt = &lp
+		}
+		tracks = append(tracks, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range tracks {
+		uploaders, err := s.getTrackUploaders(ctx, tracks[i].SHA256)
+		if err != nil {
+			return nil, err
+		}
+		tracks[i].Uploaders = uploaders
+	}
+	return tracks, nil
 }
 
 // WipeAllTracks deletes every track from the database and returns the deleted track stubs.

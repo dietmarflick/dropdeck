@@ -402,6 +402,17 @@ class ApiClient {
         .toList();
   }
 
+  Future<List<Track>> listMostPlayedTracks({int limit = 50}) async {
+    final resp = await http.get(
+      _uri('/api/tracks/most-played', {'limit': '$limit'}),
+      headers: _headers,
+    );
+    final data = _decode(resp);
+    return (data['tracks'] as List<dynamic>? ?? const [])
+        .map((e) => Track.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
   Future<void> setTrackStar(String sha256, bool starred) async {
     final resp = await http.put(
       _uri('/api/stars/$sha256'),

@@ -13,6 +13,8 @@ class Track {
   final String uploadedBy;
   final List<String> uploaders;
   final DateTime? uploadedAt;
+  final DateTime? lastPlayedAt;
+  final int playCount;
 
   const Track({
     required this.sha256,
@@ -29,6 +31,8 @@ class Track {
     required this.uploadedBy,
     required this.uploaders,
     this.uploadedAt,
+    this.lastPlayedAt,
+    this.playCount = 0,
   });
 
   bool get isCdTrack => sha256.startsWith('cd:');
@@ -68,6 +72,10 @@ class Track {
       uploadedAt: json['uploaded_at'] is String
           ? DateTime.tryParse(json['uploaded_at'] as String)
           : null,
+      lastPlayedAt: json['last_played_at'] is String
+          ? DateTime.tryParse(json['last_played_at'] as String)
+          : null,
+      playCount: (json['play_count'] as num?)?.toInt() ?? 0,
     );
   }
 }

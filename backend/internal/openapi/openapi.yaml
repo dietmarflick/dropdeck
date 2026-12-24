@@ -312,6 +312,32 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Track'
+
+  /api/tracks/most-played:
+    get:
+      tags: [Tracks]
+      summary: List most played tracks for authenticated user
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 500
+      responses:
+        '200':
+          description: Most played tracks for the authenticated user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tracks]
+                properties:
+                  tracks:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Track'
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -1958,6 +1984,9 @@ components:
           type: string
           format: date-time
           nullable: true
+        play_count:
+          type: integer
+          minimum: 0
 
     UploadTrackResponse:
       type: object

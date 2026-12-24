@@ -100,10 +100,16 @@ class DropDeckController extends ChangeNotifier {
   static final RegExp _sha256Pattern = RegExp(r'^[0-9a-fA-F]{64}$');
   static bool _isRemoteSha(String value) => _sha256Pattern.hasMatch(value);
 
+  static const int dynamicPlaylistLimit = 50;
+
   // Starred songs state (persisted locally + synced per-user on server)
   Set<String> starredSha256s = {};
   Set<String> starredLocalPaths = {};
   List<Track> remoteStarredTracks = const [];
+
+  // Connected-only dynamic playlists
+  List<Track> remoteNewAddedTracks = const [];
+  List<Track> remoteMostPlayedTracks = const [];
 
   // Hidden items state (rule-based, persisted locally + synced per-user on server)
   List<HiddenItem> hiddenItems = const [];
@@ -190,6 +196,8 @@ class DropDeckController extends ChangeNotifier {
         unawaited(refreshRemotePlayerState());
         unawaited(refreshRemoteLibrary());
         unawaited(refreshStarredTracks());
+        unawaited(refreshNewAddedTracks());
+        unawaited(refreshMostPlayedTracks());
         unawaited(refreshHiddenItems());
         unawaited(refreshRadioFavorites());
         unawaited(refreshCdState());
@@ -200,6 +208,8 @@ class DropDeckController extends ChangeNotifier {
         if (!reconnecting) {
           _remoteLibraryGen++;
           remoteTracks = const [];
+          remoteNewAddedTracks = const [];
+          remoteMostPlayedTracks = const [];
           loadingRemoteLibrary = false;
           cdState = const CdState();
           syncState = const SyncStateSnapshot();
@@ -383,6 +393,8 @@ class DropDeckController extends ChangeNotifier {
           _updateBackgroundSync();
           unawaited(refreshRemoteLibrary());
           unawaited(refreshStarredTracks());
+          unawaited(refreshNewAddedTracks());
+          unawaited(refreshMostPlayedTracks());
           unawaited(refreshHiddenItems());
           unawaited(refreshRadioFavorites());
           unawaited(refreshCdState());
@@ -612,6 +624,8 @@ class DropDeckController extends ChangeNotifier {
       unawaited(settingsService.saveHiddenItems(hiddenItems));
       starredSha256s = {};
       remoteStarredTracks = const [];
+      remoteNewAddedTracks = const [];
+      remoteMostPlayedTracks = const [];
       unawaited(settingsService.saveStars(const {}, starredLocalPaths));
       cdSettings = null;
     }
@@ -662,6 +676,8 @@ class DropDeckController extends ChangeNotifier {
       );
       _updateBackgroundSync();
       unawaited(refreshStarredTracks());
+      unawaited(refreshNewAddedTracks());
+      unawaited(refreshMostPlayedTracks());
       unawaited(refreshHiddenItems());
       unawaited(refreshRadioFavorites());
       unawaited(refreshCdState());
@@ -744,6 +760,8 @@ class DropDeckController extends ChangeNotifier {
     loadingRemoteLibrary = false;
     remotePlayerState = const PlayerState();
     remoteStarredTracks = const [];
+    remoteNewAddedTracks = const [];
+    remoteMostPlayedTracks = const [];
     cdState = const CdState();
     radioFavorites = const [];
     _radioFavoriteUuids = {};
@@ -1788,6 +1806,40 @@ class DropDeckController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> refreshNewAddedTracks() async {
+    if (!connected) {
+      if (remoteNewAddedTracks.isNotEmpty) {
+        remoteNewAddedTracks = const [];
+        notifyListeners();
+      }
+      return;
+    }
+    try {
+      final tracks = await api.listTracks(
+        sort: 'uploaded_at',
+        order: 'desc',
+        limit: dynamicPlaylistLimit,
+      );
+      remoteNewAddedTracks = tracks;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> refreshMostPlayedTracks() async {
+    if (!connected) {
+      if (remoteMostPlayedTracks.isNotEmpty) {
+        remoteMostPlayedTracks = const [];
+        notifyListeners();
+      }
+      return;
+    }
+    try {
+      final tracks = await api.listMostPlayedTracks(limit: dynamicPlaylistLimit);
+      remoteMostPlayedTracks = tracks;
+      notifyListeners();
+    } catch (_) {}
+  }
+
   void _rebuildHiddenIndexes() {
     _hiddenBySha.clear();
     _hiddenByLocalPath.clear();
@@ -2166,6 +2218,44 @@ class DropDeckController extends ChangeNotifier {
         .where((t) => isSupportedAudioExt(t.ext))
         .toList();
   }
+
+  /// Dynamic list of most recently added tracks (connected-only, capped at 50).
+  List<Track> get newAddedPlaylistTracks {
+    if (!connected) return const [];
+    return remoteNewAddedTracks
+        .where((t) => isSupportedAudioExt(t.ext))
+        .take(dynamicPlaylistLimit)
+        .toList();
+  }
+
+  /// Dynamic list of the authenticated user's most played tracks (connected-only, capped at 50).
+  List<Track> get mostPlayedPlaylistTracks {
+    if (!connected) return const [];
+    return remoteMostPlayedTracks
+        .where((t) => isSupportedAudioExt(t.ext))
+        .take(dynamicPlaylistLimit)
+        .toList();
+  }
+
+  Future<void> playDynamicPlaylist(List<Track> tracks, {int startIndex = 0}) async {
+    if (!connected || tracks.isEmpty) return;
+    final idx = startIndex.clamp(0, tracks.length - 1);
+    if (localPlayer.state.isPlaying) {
+      await localPlayer.pause();
+    }
+    _clearRemoteContextQueue();
+    remotePlayerState = await api.replaceQueue(
+      tracks.map((t) => t.sha256).toList(),
+      startIndex: idx,
+    );
+    notifyListeners();
+  }
+
+  Future<void> playNewAddedPlaylist({int startIndex = 0}) =>
+      playDynamicPlaylist(newAddedPlaylistTracks, startIndex: startIndex);
+
+  Future<void> playMostPlayedPlaylist({int startIndex = 0}) =>
+      playDynamicPlaylist(mostPlayedPlaylistTracks, startIndex: startIndex);
 
   Future<void> playStarredPlaylist({int startIndex = 0}) async {
     final tracks = starredPlaylistTracks;

@@ -14,6 +14,8 @@ class _FakePlaylistsRadioApi extends ApiClient {
   final List<RadioStation> favorites;
   final List<PlaylistSummary> playlists;
   final Map<String, PlaylistDetail> playlistDetails;
+  final List<Track> newAddedTracks;
+  final List<Track> mostPlayedTracks;
   RadioStation? played;
   List<RadioStation>? playedQueue;
 
@@ -21,10 +23,27 @@ class _FakePlaylistsRadioApi extends ApiClient {
     this.favorites, {
     this.playlists = const [],
     this.playlistDetails = const {},
+    this.newAddedTracks = const [],
+    this.mostPlayedTracks = const [],
   });
 
   @override
   Future<List<Track>> listStarredTracks() async => const [];
+
+  @override
+  Future<List<Track>> listTracks({
+    String sort = 'uploaded_at',
+    String order = 'desc',
+    String? uploadedBy,
+    int? limit,
+    int? offset,
+    bool includeHidden = false,
+  }) async =>
+      newAddedTracks;
+
+  @override
+  Future<List<Track>> listMostPlayedTracks({int limit = 50}) async =>
+      mostPlayedTracks;
 
   @override
   Future<List<PlaylistSummary>> listPlaylists({String q = ''}) async => playlists;
@@ -331,5 +350,87 @@ void main() {
       ),
     );
     expect(detailDlBtn.onPressed, isNull);
+  });
+
+  testWidgets('New added and Most played are hidden when disconnected',
+      (tester) async {
+    final controller = DropDeckController(localEngine: NoopLocalPlaybackEngine());
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: PlaylistsScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Starred'), findsOneWidget);
+    expect(find.text('New added'), findsNothing);
+    expect(find.text('Most played'), findsNothing);
+  });
+
+  testWidgets('Connected PlaylistsScreen displays New added and Most played with play counts',
+      (tester) async {
+    final t1 = Track(
+      sha256: '1'.padRight(64, 'a'),
+      ext: '.mp3',
+      originalFilename: 'fresh.mp3',
+      title: 'Fresh Upload',
+      artist: 'Artist One',
+      album: 'Album One',
+      trackNumber: 1,
+      durationMs: 120000,
+      fileSize: 1024,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+    );
+    final t2 = Track(
+      sha256: '2'.padRight(64, 'b'),
+      ext: '.flac',
+      originalFilename: 'hit.flac',
+      title: 'Top Hit',
+      artist: 'Artist Two',
+      album: 'Album Two',
+      trackNumber: 2,
+      durationMs: 180000,
+      fileSize: 2048,
+      uploadedBy: 'alice',
+      uploaders: const ['alice'],
+      playCount: 7,
+    );
+
+    final fakeApi = _FakePlaylistsRadioApi(
+      const [],
+      newAddedTracks: [t1],
+      mostPlayedTracks: [t2],
+    );
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      localEngine: NoopLocalPlaybackEngine(),
+    )..connected = true;
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: PlaylistsScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('New added'), findsOneWidget);
+    expect(find.text('Most played'), findsOneWidget);
+
+    await tester.tap(find.text('New added'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fresh Upload'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Most played'));
+    await tester.pumpAndSettle();
+    expect(find.text('Top Hit'), findsOneWidget);
+    expect(find.textContaining('7 plays'), findsOneWidget);
   });
 }

@@ -472,6 +472,92 @@ func TestStarsAPI(t *testing.T) {
 	}
 }
 
+func TestMostPlayedEndpointPerUser(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	authSvc := auth.NewService(store, filepath.Join(dir, "users"))
+	libSvc, err := library.NewService(store, filepath.Join(dir, "tracks"), filepath.Join(dir, "covers"))
+	if err != nil {
+		t.Fatalf("init library: %v", err)
+	}
+	plSvc := playlist.NewService(store, filepath.Join(dir, "users"))
+	pm := player.NewManager(player.NewNoopBackend(), func(tr db.Track) string {
+		return libSvc.TrackFilePath(tr.SHA256, tr.Ext)
+	})
+	done := make(chan struct{}, 4)
+	pm.SetOnTrackStarted(func(tr db.Track, username string) {
+		if username != "" {
+			_ = store.RecordUserTrackPlay(context.Background(), username, tr.SHA256)
+		}
+		done <- struct{}{}
+	})
+	hub := ws.NewHub(pm)
+	srv := server.New(store, authSvc, libSvc, plSvc, pm, hub, "noop")
+	handler := srv.Handler()
+	defer func() {
+		hub.Close()
+		pm.Close()
+		store.Close()
+	}()
+
+	tokAlice := loginUser(t, handler, "alice", "")
+	tokBob := loginUser(t, handler, "bob", "")
+
+	wav := makeMinimalWAV()
+	upReq := httptest.NewRequest(http.MethodPost, "/api/tracks/upload", bytes.NewReader(wav))
+	upReq.Header.Set("Authorization", "Bearer "+tokAlice)
+	upReq.Header.Set("X-Filename", "played.wav")
+	upRec := httptest.NewRecorder()
+	handler.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct{ Track db.Track `json:"track"` }
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+	sha := upResp.Track.SHA256
+
+	// Alice plays the track twice via the HTTP player endpoint.
+	for i := 0; i < 2; i++ {
+		playReq := httptest.NewRequest(http.MethodPost, "/api/player/play", bytes.NewBufferString(`{"sha256":"`+sha+`"}`))
+		playReq.Header.Set("Authorization", "Bearer "+tokAlice)
+		playRec := httptest.NewRecorder()
+		handler.ServeHTTP(playRec, playReq)
+		if playRec.Code != http.StatusOK {
+			t.Fatalf("play %d failed: %d %s", i+1, playRec.Code, playRec.Body.String())
+		}
+		<-done
+	}
+
+	reqAlice := httptest.NewRequest(http.MethodGet, "/api/tracks/most-played?limit=50", nil)
+	reqAlice.Header.Set("Authorization", "Bearer "+tokAlice)
+	recAlice := httptest.NewRecorder()
+	handler.ServeHTTP(recAlice, reqAlice)
+	if recAlice.Code != http.StatusOK {
+		t.Fatalf("alice most-played failed: %d %s", recAlice.Code, recAlice.Body.String())
+	}
+	var respAlice struct{ Tracks []db.Track `json:"tracks"` }
+	_ = json.Unmarshal(recAlice.Body.Bytes(), &respAlice)
+	if len(respAlice.Tracks) != 1 || respAlice.Tracks[0].SHA256 != sha || respAlice.Tracks[0].PlayCount != 2 {
+		t.Fatalf("unexpected alice most-played: %+v", respAlice.Tracks)
+	}
+
+	reqBob := httptest.NewRequest(http.MethodGet, "/api/tracks/most-played?limit=50", nil)
+	reqBob.Header.Set("Authorization", "Bearer "+tokBob)
+	recBob := httptest.NewRecorder()
+	handler.ServeHTTP(recBob, reqBob)
+	if recBob.Code != http.StatusOK {
+		t.Fatalf("bob most-played failed: %d %s", recBob.Code, recBob.Body.String())
+	}
+	var respBob struct{ Tracks []db.Track `json:"tracks"` }
+	_ = json.Unmarshal(recBob.Body.Bytes(), &respBob)
+	if len(respBob.Tracks) != 0 {
+		t.Fatalf("expected bob most-played empty, got %+v", respBob.Tracks)
+	}
+}
+
 func TestWipeLibraryAndStaleTracks(t *testing.T) {
 	dir := t.TempDir()
 	store, err := db.Open(filepath.Join(dir, "dropdeck.db"))
