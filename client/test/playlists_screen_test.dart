@@ -242,19 +242,71 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Favourite Radio (2)'), findsOneWidget);
+    // Shown as a single dynamic playlist entry; stations are not expanded inline.
+    expect(find.text('Favourite Radio'), findsOneWidget);
+    expect(find.text('Dynamic • 2 stations'), findsOneWidget);
+    expect(find.text('ByteFM'), findsNothing);
+    expect(find.text('FIP Radio'), findsNothing);
+
+    // Opening the entry navigates to the detail page with both stations and actions.
+    await tester.tap(find.text('Favourite Radio'));
+    await tester.pumpAndSettle();
+
     expect(find.text('ByteFM'), findsOneWidget);
     expect(find.text('FIP Radio'), findsOneWidget);
+    expect(find.text('Play All'), findsOneWidget);
+    expect(find.byTooltip('Search Radio'), findsOneWidget);
 
     await tester.tap(find.text('ByteFM'));
     await tester.pumpAndSettle();
     expect(fakeApi.played?.stationUuid, 'fav-1');
     expect(fakeApi.playedQueue?.length, 2);
+    expect(find.byType(MiniPlayerBar), findsOneWidget);
 
     await tester.tap(find.byTooltip('Remove from favourite radio').first);
     await tester.pumpAndSettle();
     expect(find.text('ByteFM'), findsNothing);
     expect(find.text('FIP Radio'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Dynamic • 1 station'), findsOneWidget);
+  });
+
+  testWidgets('Empty Favourite Radio entry disables Play and opens empty detail view',
+      (tester) async {
+    final fakeApi = _FakePlaylistsRadioApi([]);
+    final controller = DropDeckController(
+      apiClient: fakeApi,
+      localEngine: NoopLocalPlaybackEngine(),
+    )..connected = true;
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: PlaylistsScreen(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Favourite Radio'), findsOneWidget);
+    expect(find.text('Dynamic • 0 stations'), findsOneWidget);
+    final playBtn = tester.widget<IconButton>(find.byTooltip('Play favourite radio'));
+    expect(playBtn.onPressed, isNull);
+
+    await tester.tap(find.text('Favourite Radio'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('No favourite radio stations yet'), findsOneWidget);
+    expect(find.text('Search Radio'), findsOneWidget);
+    final playAllBtn = tester.widget<FilledButton>(
+      find.ancestor(
+        of: find.text('Play All'),
+        matching: find.byWidgetPredicate((w) => w is FilledButton),
+      ),
+    );
+    expect(playAllBtn.onPressed, isNull);
   });
 
   testWidgets('PlaylistsScreen and PlaylistDetailPage download missing remote playlist tracks and skip local ones',
