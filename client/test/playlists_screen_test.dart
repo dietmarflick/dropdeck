@@ -265,7 +265,11 @@ void main() {
 
     await tester.tap(find.byTooltip('Remove from favourite radio').first);
     await tester.pumpAndSettle();
-    expect(find.text('ByteFM'), findsNothing);
+    // ByteFM is removed from the list (it may still appear in MiniPlayerBar as the current track).
+    expect(
+      find.descendant(of: find.byType(ListTile), matching: find.text('ByteFM')),
+      findsNothing,
+    );
     expect(find.text('FIP Radio'), findsOneWidget);
 
     await tester.pageBack();
@@ -292,7 +296,11 @@ void main() {
 
     expect(find.text('Favourite Radio'), findsOneWidget);
     expect(find.text('Dynamic • 0 stations'), findsOneWidget);
-    final playBtn = tester.widget<IconButton>(find.byTooltip('Play favourite radio'));
+    final playBtn = tester.widget<IconButton>(
+      find.byWidgetPredicate(
+        (w) => w is IconButton && w.tooltip == 'Play favourite radio',
+      ),
+    );
     expect(playBtn.onPressed, isNull);
 
     await tester.tap(find.text('Favourite Radio'));
