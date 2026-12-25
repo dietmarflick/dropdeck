@@ -3,18 +3,25 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'core/controller.dart';
+import 'core/update_service.dart';
 import 'features/cd/cd_screen.dart';
 import 'features/library/library_screen.dart';
 import 'features/player/mini_player.dart';
 import 'features/playlists/playlists_screen.dart';
 import 'features/radio/radio_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'widgets/update_available_dialog.dart';
 import 'widgets/web_login_dialog.dart';
 
 class DropDeckApp extends StatelessWidget {
   final DropDeckController controller;
+  final UpdateService? updateService;
 
-  const DropDeckApp({super.key, required this.controller});
+  const DropDeckApp({
+    super.key,
+    required this.controller,
+    this.updateService,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -32,7 +39,10 @@ class DropDeckApp extends StatelessWidget {
           elevation: 0,
         ),
       ),
-      home: HomeShell(controller: controller),
+      home: HomeShell(
+        controller: controller,
+        updateService: updateService,
+      ),
     );
   }
 }
@@ -46,8 +56,13 @@ class _ShellTab {
 
 class HomeShell extends StatefulWidget {
   final DropDeckController controller;
+  final UpdateService? updateService;
 
-  const HomeShell({super.key, required this.controller});
+  const HomeShell({
+    super.key,
+    required this.controller,
+    this.updateService,
+  });
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -59,25 +74,64 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Set<String> _lastVisibleTabKeys = const {'library', 'settings'};
   bool _wasConnected = false;
   DateTime? _backgroundedAt;
+  late UpdateService _updateService;
+  bool _updateCheckStarted = false;
+  bool _updateDialogShown = false;
+  ReleaseInfo? _pendingUpdate;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _updateService = widget.updateService ?? UpdateService();
     _wasConnected = widget.controller.connected;
     _lastVisibleTabKeys = _visibleTabKeys(widget.controller);
     widget.controller.addListener(_handleControllerChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_maybeCheckForUpdate());
+    });
   }
 
   @override
   void didUpdateWidget(covariant HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.updateService != widget.updateService) {
+      _updateService = widget.updateService ?? UpdateService();
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_handleControllerChanged);
       _wasConnected = widget.controller.connected;
       _lastVisibleTabKeys = _visibleTabKeys(widget.controller);
       widget.controller.addListener(_handleControllerChanged);
     }
+  }
+
+  Future<void> _maybeCheckForUpdate() async {
+    if (_updateCheckStarted || _updateDialogShown) return;
+    _updateCheckStarted = true;
+    final info = await _updateService.checkForUpdate();
+    if (!mounted || info == null || _updateDialogShown) return;
+    _pendingUpdate = info;
+    _maybeShowPendingUpdate();
+  }
+
+  void _maybeShowPendingUpdate() {
+    final info = _pendingUpdate;
+    if (info == null || _updateDialogShown || !mounted) return;
+    final c = widget.controller;
+    if (c.isWeb && (c.initializing || !c.hasRemoteConnection)) return;
+    _updateDialogShown = true;
+    _pendingUpdate = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        showUpdateAvailableDialog(
+          context,
+          currentVersion: _updateService.currentVersion,
+          release: info,
+        ),
+      );
+    });
   }
 
   @override
@@ -115,6 +169,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   void _handleControllerChanged() {
+    _maybeShowPendingUpdate();
+
     final isConnected = widget.controller.connected;
     final loggedOutOnWeb = widget.controller.isWeb &&
         _wasConnected &&
