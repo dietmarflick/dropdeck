@@ -176,6 +176,18 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     );
   }
 
+  void _openFavouriteRadioPlaylist() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _FavouriteRadioDetailPage(
+          controller: widget.controller,
+          onPlayAt: _playFavoriteRadio,
+          onSearchRadio: _openRadioSearch,
+        ),
+      ),
+    );
+  }
+
   void _openRadioSearch() {
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -255,7 +267,6 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
         final newAdded = c.newAddedPlaylistTracks;
         final mostPlayed = c.mostPlayedPlaylistTracks;
         final radioFavs = c.radioFavorites;
-        final current = c.playerState.currentTrack;
 
         return Scaffold(
           appBar: AppBar(
@@ -309,94 +320,24 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                           onTap: _openMostPlayedPlaylist,
                         ),
                       ],
-                      const Divider(height: 1),
-                      if (c.hasRemoteConnection || radioFavs.isNotEmpty) ...[
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.radio, size: 20),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Favourite Radio (${radioFavs.length})',
-                                style: Theme.of(context).textTheme.titleSmall,
-                              ),
-                              const Spacer(),
-                              TextButton.icon(
-                                onPressed: _openRadioSearch,
-                                icon: const Icon(Icons.search, size: 18),
-                                label: const Text('Search Radio'),
-                              ),
-                            ],
+                      if (c.hasRemoteConnection || radioFavs.isNotEmpty)
+                        ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor: Colors.pinkAccent.withAlpha(45),
+                            child: const Icon(Icons.radio, color: Colors.pinkAccent),
                           ),
+                          title: const Text('Favourite Radio'),
+                          subtitle: Text(
+                            'Dynamic • ${radioFavs.length} ${radioFavs.length == 1 ? 'station' : 'stations'}',
+                          ),
+                          trailing: IconButton(
+                            tooltip: 'Play favourite radio',
+                            icon: const Icon(Icons.play_arrow),
+                            onPressed: radioFavs.isEmpty ? null : () => _playFavoriteRadio(0),
+                          ),
+                          onTap: _openFavouriteRadioPlaylist,
                         ),
-                        if (radioFavs.isEmpty)
-                          ListTile(
-                            leading: const CircleAvatar(child: Icon(Icons.radio)),
-                            title: const Text('No favourite radio stations yet'),
-                            subtitle: const Text('Tap Search Radio to find and save stations'),
-                            onTap: _openRadioSearch,
-                          )
-                        else
-                          for (var i = 0; i < radioFavs.length; i++)
-                            ListTile(
-                              leading: CoverArtWidget.remote(
-                                api: c.api,
-                                sha256: radioFavs[i].favicon.isNotEmpty
-                                    ? 'radio:${radioFavs[i].stationUuid}'
-                                    : '',
-                                size: 40,
-                                borderRadius: 8,
-                                fallbackIcon: Icons.radio,
-                              ),
-                              title: Text(
-                                radioFavs[i].name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: (!c.isLocalActive &&
-                                        current != null &&
-                                        current.sha256 == 'radio:${radioFavs[i].stationUuid}')
-                                    ? TextStyle(
-                                        color: Theme.of(context).colorScheme.primary,
-                                        fontWeight: FontWeight.w600,
-                                      )
-                                    : null,
-                              ),
-                              subtitle: Text(
-                                radioFavs[i].subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: 'Play radio station',
-                                    icon: Icon(
-                                      (!c.isLocalActive &&
-                                              current != null &&
-                                              current.sha256 == 'radio:${radioFavs[i].stationUuid}')
-                                          ? Icons.play_circle_filled
-                                          : Icons.play_arrow,
-                                      color: (!c.isLocalActive &&
-                                              current != null &&
-                                              current.sha256 == 'radio:${radioFavs[i].stationUuid}')
-                                          ? Theme.of(context).colorScheme.primary
-                                          : null,
-                                    ),
-                                    onPressed: () => _playFavoriteRadio(i),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Remove from favourite radio',
-                                    icon: const Icon(Icons.favorite, color: Colors.pinkAccent),
-                                    onPressed: () => c.toggleRadioFavorite(radioFavs[i]),
-                                  ),
-                                ],
-                              ),
-                              onTap: () => _playFavoriteRadio(i),
-                            ),
-                        const Divider(height: 1),
-                      ],
+                      const Divider(height: 1),
                       if (!c.hasRemoteConnection && _playlists.isEmpty)
                         const Padding(
                           padding: EdgeInsets.all(24),
@@ -702,6 +643,128 @@ class _DynamicPlaylistDetailPage extends StatelessWidget {
                         ],
                       ),
                       onTap: () => onPlayAt(controller, index),
+                    );
+                  },
+                ),
+          bottomNavigationBar: hasPlayer
+              ? SafeArea(
+                  top: false,
+                  child: MiniPlayerBar(controller: controller),
+                )
+              : null,
+        );
+      },
+    );
+  }
+}
+
+class _FavouriteRadioDetailPage extends StatelessWidget {
+  final DropDeckController controller;
+  final Future<void> Function(int index) onPlayAt;
+  final VoidCallback onSearchRadio;
+
+  const _FavouriteRadioDetailPage({
+    required this.controller,
+    required this.onPlayAt,
+    required this.onSearchRadio,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final radioFavs = controller.radioFavorites;
+        final current = controller.playerState.currentTrack;
+        final hasPlayer = current != null || controller.playerState.queue.isNotEmpty;
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Favourite Radio'),
+            actions: [
+              IconButton(
+                tooltip: 'Search Radio',
+                icon: const Icon(Icons.search),
+                onPressed: onSearchRadio,
+              ),
+              FilledButton.icon(
+                onPressed: radioFavs.isEmpty ? null : () => onPlayAt(0),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Play All'),
+              ),
+              const SizedBox(width: 12),
+            ],
+          ),
+          body: radioFavs.isEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('No favourite radio stations yet'),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: onSearchRadio,
+                        icon: const Icon(Icons.search),
+                        label: const Text('Search Radio'),
+                      ),
+                    ],
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: radioFavs.length,
+                  itemBuilder: (context, i) {
+                    final station = radioFavs[i];
+                    final isCurrent = !controller.isLocalActive &&
+                        current != null &&
+                        current.sha256 == 'radio:${station.stationUuid}';
+
+                    return ListTile(
+                      leading: CoverArtWidget.remote(
+                        api: controller.api,
+                        sha256: station.favicon.isNotEmpty
+                            ? 'radio:${station.stationUuid}'
+                            : '',
+                        size: 40,
+                        borderRadius: 8,
+                        fallbackIcon: Icons.radio,
+                      ),
+                      title: Text(
+                        station.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: isCurrent
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.primary,
+                                fontWeight: FontWeight.w600,
+                              )
+                            : null,
+                      ),
+                      subtitle: Text(
+                        station.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Play radio station',
+                            icon: Icon(
+                              isCurrent ? Icons.play_circle_filled : Icons.play_arrow,
+                              color: isCurrent
+                                  ? Theme.of(context).colorScheme.primary
+                                  : null,
+                            ),
+                            onPressed: () => onPlayAt(i),
+                          ),
+                          IconButton(
+                            tooltip: 'Remove from favourite radio',
+                            icon: const Icon(Icons.favorite, color: Colors.pinkAccent),
+                            onPressed: () => controller.toggleRadioFavorite(station),
+                          ),
+                        ],
+                      ),
+                      onTap: () => onPlayAt(i),
                     );
                   },
                 ),

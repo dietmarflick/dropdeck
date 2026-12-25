@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.17.3
+
+### Fixes & Improvements
+- **Favourite Radio as a Single Playlist Entry**:
+  - Replaced the inline expanded **Favourite Radio** section on `PlaylistsScreen` (`client/lib/features/playlists/playlists_screen.dart`) with a single dynamic playlist entry (`Dynamic • N station(s)`) alongside **Starred**, **New added**, and **Most played**, with a trailing play button (disabled when empty).
+  - Added `_FavouriteRadioDetailPage` matching the other playlist detail pages with a **Search Radio** action, **Play All** button, empty state with search shortcut, live favourite removal, station favicon cover art, current-station highlight, and persistent `MiniPlayerBar`.
+  - Updated and expanded widget tests in `client/test/playlists_screen_test.dart` to cover the collapsed entry, detail navigation, playback queuing, live removal count updates, and empty state.
+
+---
+
 ## v0.17.2
 
 ### Fixes & Improvements
