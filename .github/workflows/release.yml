@@ -34,7 +34,13 @@ jobs:
         run: flutter pub get
 
       - name: Build Web assets
-        run: flutter build web --release
+        run: |
+          REF_NAME="${GITHUB_REF_NAME:-}"
+          DART_DEFINES=()
+          if [[ "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+            DART_DEFINES+=(--dart-define=APP_VERSION="${BASH_REMATCH[1]}")
+          fi
+          flutter build web --release "${DART_DEFINES[@]}"
 
       - name: Upload web assets
         uses: actions/upload-artifact@v4
@@ -178,6 +184,17 @@ jobs:
 
           import re
           text = re.sub(r'android:label="[^"]*"', 'android:label="DropDeck"', text, count=1)
+
+          if "android.intent.action.VIEW" not in text:
+              queries_block = (
+                  "    <queries>\n"
+                  "        <intent>\n"
+                  '            <action android:name="android.intent.action.VIEW"/>\n'
+                  '            <data android:scheme="https"/>\n'
+                  "        </intent>\n"
+                  "    </queries>\n"
+              )
+              text = text.replace("</manifest>", queries_block + "</manifest>", 1)
 
           manifest_path.write_text(text, encoding="utf-8")
 
@@ -343,8 +360,12 @@ jobs:
             BUILD_NAME="$(grep '^version:' pubspec.yaml | sed -E 's/version:\s*([^+]+).*/\1/' | tr -d '[:space:]')"
             BUILD_NUMBER=$((100000 + GITHUB_RUN_NUMBER))
           fi
+          DART_DEFINES=()
+          if [[ "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+            DART_DEFINES+=(--dart-define=APP_VERSION="${BUILD_NAME}")
+          fi
           echo "Building APK version ${BUILD_NAME}+${BUILD_NUMBER}"
-          flutter build apk --release --build-name="${BUILD_NAME}" --build-number="${BUILD_NUMBER}"
+          flutter build apk --release --build-name="${BUILD_NAME}" --build-number="${BUILD_NUMBER}" "${DART_DEFINES[@]}"
           mkdir -p ../dist
           cp build/app/outputs/flutter-apk/app-release.apk ../dist/dropdeck.apk
 

@@ -1,5 +1,17 @@
 # Release Notes
 
+## v0.17.2
+
+### Fixes & Improvements
+- **Client Update Check on Startup**:
+  - Added `UpdateService` (`client/lib/core/update_service.dart`) to check GitHub Releases (`dietmarflick/dropdeck`) on client startup using SemVer comparison, skipping silently when `APP_VERSION` is unset or on network/parsing errors.
+  - Added `UpdateAvailableDialog` (`client/lib/widgets/update_available_dialog.dart`) displaying the current and latest version, a clickable link that opens the release in the browser via `url_launcher`, collapsed-by-default release notes (`ExpansionTile`), and a session-only **Later** button.
+  - Wired the startup check into `HomeShell` (`client/lib/app.dart`), deferring the dialog on Web until initialization/login completes.
+  - Updated `.github/workflows/release.yml` to inject `--dart-define=APP_VERSION=...` into both Web and Android release builds and add Android 11+ `<queries>` intent for `https` links.
+  - Added unit and widget tests in `client/test/update_service_test.dart`.
+
+---
+
 ## v0.17.1
 
 ### Fixes & Improvements
